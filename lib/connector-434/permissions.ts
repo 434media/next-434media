@@ -7,12 +7,15 @@
  * the catalog (434-context `03 Skills/skills-index.json`). The roster is read on every call, so removing an entry or
  * deactivating the person takes effect on their next call.
  *
- * Least privilege: an entry naming a skill the catalog does not hold grants nothing, and no entry grants another. An
- * owner or an active super admin holds every catalog skill, as they hold "content" (lib/auth.ts rosterCanRunContent).
+ * Least privilege: an entry naming a skill the catalog does not hold grants nothing, and no entry grants another. Only
+ * the owner holds every catalog skill. Everyone else, super admins included, holds only the skills named in their own
+ * `skill:<name>` entries: a role grants nothing (founder, 2026-11-30, "approve"; Connector SOP §5; Polí slice 2).
+ * The owner is an address in ADMIN_OWNER_EMAILS (lib/auth.ts isOwnerEmail) or the founder's (ADMIN_FOUNDER_EMAIL).
  *
  * Pure apart from `readRosterRecord`.
  */
-import type { RosterRecord } from "../auth"
+import { isOwnerEmail, type RosterRecord } from "../auth"
+import { founderEmails } from "../founder-guard"
 
 export const SKILL_PERMISSION_PREFIX = "skill:"
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
@@ -31,7 +34,6 @@ export function permittedSkills(record: RosterRecord | null, catalog: readonly s
   const known = [...new Set(catalog.filter((s) => SKILL_NAME.test(s)))].sort()
   if (owner) return known
   if (!record || record.isActive === false) return []
-  if (record.role === "crm_super_admin") return known
   if (!Array.isArray(record.permissions)) return []
   const granted = new Set(
     record.permissions
@@ -41,15 +43,26 @@ export function permittedSkills(record: RosterRecord | null, catalog: readonly s
   return known.filter((s) => granted.has(s))
 }
 
-/** One roster read by address. A failed or empty lookup returns null, which grants nothing. */
-export async function readRosterRecord(email: string): Promise<RosterRecord | null> {
+/** Whether an address is the owner, who holds every catalog skill without a grant. */
+export function isConnectorOwner(email: string, env: Record<string, string | undefined> = process.env): boolean {
+  const e = email.trim().toLowerCase()
+  return !!e && (isOwnerEmail(e, env) || founderEmails(env).includes(e))
+}
+
+/** One roster read by address, with the record's id. A failed or empty lookup returns null, which grants nothing. */
+export async function readRosterEntry(email: string): Promise<{ id: string; record: RosterRecord } | null> {
   try {
     const { getDb } = await import("../firebase-admin")
     const snap = await getDb().collection("crm_team_members").where("email", "==", email.toLowerCase()).limit(2).get()
     // Two records for one address is the sign-in gate's `duplicate_roster_records`: grant nothing.
-    return snap.size === 1 ? (snap.docs[0].data() as RosterRecord) : null
+    return snap.size === 1 ? { id: snap.docs[0].id, record: snap.docs[0].data() as RosterRecord } : null
   } catch (error) {
     console.error("[connector-434] roster lookup failed; no skills granted:", error)
     return null
   }
+}
+
+/** The roster record alone (readRosterEntry). */
+export async function readRosterRecord(email: string): Promise<RosterRecord | null> {
+  return (await readRosterEntry(email))?.record ?? null
 }

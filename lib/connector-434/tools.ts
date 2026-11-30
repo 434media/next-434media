@@ -7,8 +7,11 @@
  * list holds only what they may call. (The system-of-record connector lists every tool to every caller because
  * mcp-handler 2.1.1 does not pass the caller to the server factory; building per request avoids that.)
  *
- * Slice 1 has one tool, the read-only 434 context, open to every active roster member. Slice 2 adds one tool per
- * permitted skill, generated from the catalog, each gated by lib/connector-434/permissions.ts.
+ * Slice 1 has one tool, the read-only 434 context, open to every active roster member. Slice 2 (Polí slice 2; founder,
+ * 2026-11-30, "approve") adds the working tools (WORK_TOOLS: my_open_tasks, create_task, save_draft) for a holder of
+ * `skill:chief-of-staff`, and one tool per permitted skill generated from the catalog (lib/connector-434/skills.ts),
+ * each gated by lib/connector-434/permissions.ts. `connectorToolsFor` is the route's list; the Ask panel's tools are
+ * never served on the connector.
  *
  * The Ask panel's tools (V1 item 4, Ask panel slice 1; founder approval 2026-11-18) live here too, so there is one
  * list for the panel, outside assistants and, at item 7, Slack: a person who holds `admin-ask` is offered them, and
@@ -19,6 +22,8 @@
  * Pure.
  */
 import type { ToolClass } from "../engine/tool-policy"
+import { POLI_SKILL } from "../agent/poli"
+import { skillToolName } from "./skills"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
@@ -33,7 +38,7 @@ export const CONNECTOR_434_ENV_PREFIX = "CONNECTOR_434"
 export interface Caller434 {
   email: string
   role: string
-  /** Catalog skills this person may run (lib/connector-434/permissions.ts). Unused until slice 2. */
+  /** Catalog skills this person may run (lib/connector-434/permissions.ts). */
   skills: string[]
 }
 
@@ -103,6 +108,62 @@ export const ASK_TOOLS: Tool434[] = [
     class: "draft",
   },
 ]
+
+/** The skill whose grant offers the working tools: the Chief of Staff (lib/connector-434/work.ts WORK_SKILL). */
+export const WORK_TOOLS_SKILL = POLI_SKILL
+
+/**
+ * The connector's working tools (Polí slice 2). Each acts as the caller, on the caller's own tasks only. No tool sends,
+ * posts or touches money: a saved draft is sent by the person, from their own mail.
+ */
+export const WORK_TOOLS: Tool434[] = [
+  {
+    name: "my_open_tasks",
+    title: "My open tasks",
+    description: "Your own open CRM tasks: reference (TSK-142), title, description, status, priority, due date, source and whether a draft is saved. Give a ref to read one task. Read this before creating tasks, so you never create a second task for an item that already has one.",
+    readOnly: true,
+    class: "read",
+  },
+  {
+    name: "create_task",
+    title: "Create a task",
+    description: "Create one CRM task assigned to you, for an item that needs your decision or action. Returns its reference (TSK-). Give skill_version (the chief-of-staff version you loaded) and, when the item has one, a source_key (e.g. the email thread id) so the same item is never raised twice. Cannot assign anyone else, send or change anything else.",
+    readOnly: false,
+    class: "write",
+  },
+  {
+    name: "save_draft",
+    title: "Save a reply draft",
+    description: "Save a reply draft on one of your own open tasks, by its reference (\"respond to TSK-142\"). It shows on that task's To do row, where you copy it and send it from your own mail. Never sends. A later save replaces it; the earlier one is kept. Give skill_version (the chief-of-staff version you loaded).",
+    readOnly: false,
+    class: "draft",
+  },
+]
+
+/** A catalog skill offered as a tool (lib/connector-434/skills.ts servableSkills). */
+export interface SkillTool434 extends Tool434 {
+  skill: string
+}
+
+/**
+ * The tools the 434 connector registers for one caller: the context tool to everyone; the working tools to a holder of
+ * `chief-of-staff`; and each servable catalog skill the caller holds. The Ask panel's tools are never served here.
+ */
+export function connectorToolsFor(caller: Caller434 | null, servable: { name: string; version: string | null; description: string }[] = []): (Tool434 | SkillTool434)[] {
+  if (!caller) return []
+  const work = caller.skills.includes(WORK_TOOLS_SKILL) ? WORK_TOOLS : []
+  const skills = servable
+    .filter((s) => caller.skills.includes(s.name))
+    .map((s): SkillTool434 => ({
+      name: skillToolName(s.name),
+      title: `Skill: ${s.name}${s.version ? ` ${s.version}` : ""}`,
+      description: `Load the ${s.name} skill's procedure at the pinned version. It runs nothing. ${s.description}`.slice(0, 1000),
+      readOnly: true,
+      class: "read",
+      skill: s.name,
+    }))
+  return [CONTEXT_TOOL, ...work, ...skills]
+}
 
 /** The tools one caller is offered: the context tool to everyone, the Ask tools only to a holder of `admin-ask`. */
 export function toolsFor(caller: Caller434 | null): Tool434[] {

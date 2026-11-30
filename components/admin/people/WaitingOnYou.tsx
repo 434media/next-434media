@@ -8,7 +8,7 @@
 
 import { useMemo, useState } from "react"
 import Link from "next/link"
-import { AlertTriangle, ClipboardList, Clock, FileText } from "lucide-react"
+import { AlertTriangle, Check, ClipboardList, Clock, Copy, FileText } from "lucide-react"
 import { OUTCOME_LABEL, Pill, STATUS_LABEL, when, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { waitingRows } from "@/lib/core-model/waiting"
 import type { InboxItem } from "@/types/core-model"
@@ -40,6 +40,8 @@ export interface PoliRow {
   createdAt: string | null
   /** A security To do row: one open finding (Security Policy 4.5), linked to its row in the security log. */
   security?: { finding: string; severity: string; due: string; link: string; overdue: boolean }
+  /** A reply draft his assistant saved on the task through the 434 connector (Polí slice 2). Copied, never sent here. */
+  draft?: { subject: string; body: string; savedAt: string; skillVersion: string }
 }
 
 export function WaitingOnYou({
@@ -109,7 +111,7 @@ export function WaitingOnYou({
               r.kind === "draft" ? (
                 <DraftRow key={r.key} item={r.draft} arrival={r.item} onOpen={onOpen} />
               ) : r.kind === "poli" ? (
-                r.poli.security ? <SecurityRow key={r.key} row={r.poli} security={r.poli.security} /> : <PoliTaskRow key={r.key} row={r.poli} />
+                r.poli.security ? <SecurityRow key={r.key} row={r.poli} security={r.poli.security} /> : r.poli.draft ? <DraftTaskRow key={r.key} row={r.poli} draft={r.poli.draft} /> : <PoliTaskRow key={r.key} row={r.poli} />
               ) : (
                 <li key={r.key} className="flex flex-col md:flex-row md:items-center gap-3 px-4 py-3">
                   <button onClick={() => onOpenArrival(r.item)} className="flex-1 min-w-0 text-left">
@@ -175,6 +177,48 @@ function PoliTaskRow({ row }: { row: PoliRow }) {
           <span>{row.createdAt ? when(row.createdAt) : "—"}</span>
         </div>
       </Link>
+    </li>
+  )
+}
+
+/**
+ * A task with a reply draft his assistant saved through the 434 connector (Polí slice 2; Display Standard 3.15,
+ * Provisional). The title opens the task; Copy puts the subject or the draft on the clipboard, and he sends it from his
+ * own mail, so the reply stays in its thread. Nothing here sends.
+ */
+function DraftTaskRow({ row, draft }: { row: PoliRow; draft: NonNullable<PoliRow["draft"]> }) {
+  const [copied, setCopied] = useState<"subject" | "body" | null>(null)
+  const copy = async (what: "subject" | "body") => {
+    try {
+      await navigator.clipboard.writeText(what === "subject" ? draft.subject : draft.body)
+      setCopied(what)
+      setTimeout(() => setCopied(null), 2000)
+    } catch {
+      setCopied(null)
+    }
+  }
+  const btn = "inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50"
+  return (
+    <li className="flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3">
+      <Link href={`/admin/tasks?openTask=${encodeURIComponent(row.id)}`} className="flex-1 min-w-0 text-left hover:underline-offset-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm font-medium text-neutral-900">{row.title}</span>
+          <Pill tone="dark"><FileText className="w-2.5 h-2.5" /> Draft ready</Pill>
+          {row.ref && <Pill>{row.ref}</Pill>}
+        </div>
+        <p className="mt-0.5 truncate text-xs text-neutral-500">{draft.subject ? `${draft.subject} · ` : ""}{draft.body.split("\n").find((l) => l.trim()) ?? ""}</p>
+      </Link>
+      <div className="flex flex-wrap items-center gap-1.5 md:justify-end">
+        {draft.subject && (
+          <button type="button" onClick={() => copy("subject")} className={btn} title="Copy the subject">
+            {copied === "subject" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} Subject
+          </button>
+        )}
+        <button type="button" onClick={() => copy("body")} className={`${btn} border-neutral-900 bg-neutral-900 text-white hover:bg-neutral-800`} title="Copy the draft, then send it from your own mail">
+          {copied === "body" ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />} {copied === "body" ? "Copied" : "Copy draft"}
+        </button>
+        <span className="text-xs text-neutral-500 md:w-28 md:text-right">{draft.savedAt ? when(draft.savedAt) : "—"}</span>
+      </div>
     </li>
   )
 }

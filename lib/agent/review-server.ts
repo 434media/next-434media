@@ -372,18 +372,41 @@ export interface PoliRow {
   createdAt: string | null
   /** Set on a security To do row (`source: "security-check"`, Security Policy 4.5): the finding's row in the log. */
   security?: { finding: string; severity: string; due: string; link: string; overdue: boolean }
+  /**
+   * A reply draft the founder's assistant saved on this task through the 434 connector (`save_draft`; Polí slice 2).
+   * To do shows it with Copy; he sends it from his own mail. Nothing here sends.
+   */
+  draft?: { subject: string; body: string; savedAt: string; skillVersion: string }
+}
+
+/** A saved reply draft as To do shows it, or undefined when the stored value is not one. */
+function draftOf(v: unknown): PoliRow["draft"] {
+  if (!v || typeof v !== "object") return undefined
+  const d = v as Record<string, unknown>
+  if (typeof d.body !== "string" || !d.body) return undefined
+  return { subject: typeof d.subject === "string" ? d.subject : "", body: d.body, savedAt: typeof d.saved_at === "string" ? d.saved_at : "", skillVersion: typeof d.skill_version === "string" ? d.skill_version : "" }
 }
 
 /**
  * Polí's open tasks, and the security check's overdue-finding rows (Security Policy 4.5; security build step 9),
- * oldest first. They live in `crm_tasks` (`source: "poli"` or `"security-check"`) and open on the Tasks page; To do is
- * a view over them, never a store. A read error leaves them out: they still show on the Tasks page.
+ * oldest first, and any open task the founder's assistant saved a reply draft on through the 434 connector (Polí slice 2).
+ * They live in `crm_tasks` (`source: "poli"` or `"security-check"`, or a `reply_draft`) and open on the Tasks page; To
+ * do is a view over them, never a store. A read error leaves them out: they still show on the Tasks page.
  */
 async function readPoliRows(): Promise<PoliRow[]> {
   try {
     const [{ getDb }, { taskView, toIso }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("../firebase-admin"), import("./poli-server"), import("./poli")])
-    const snap = await getDb().collection("crm_tasks").where("source", "in", [POLI_SOURCE, SECURITY_SOURCE]).limit(200).get()
-    return snap.docs
+    const tasks = getDb().collection("crm_tasks")
+    const [snap, drafted] = await Promise.all([
+      tasks.where("source", "in", [POLI_SOURCE, SECURITY_SOURCE]).limit(200).get(),
+      // Tasks the founder's assistant saved a reply draft on (save_draft, Polí slice 2), whatever their source.
+      tasks.where("reply_draft.by", "==", "founder").limit(100).get().catch((e: unknown) => {
+        console.error("[agent:waiting] saved drafts could not be read:", e instanceof Error ? e.message : e)
+        return null
+      }),
+    ])
+    const docs = new Map([...snap.docs, ...(drafted?.docs ?? [])].map((d) => [d.id, d]))
+    return [...docs.values()]
       .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
       .filter(({ v }) => v.status !== "completed" && v.status !== "deferred")
       .map(({ d, v }): PoliRow => {
@@ -393,7 +416,9 @@ async function readPoliRows(): Promise<PoliRow[]> {
           const security = securityFields(d.security)
           return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Row: ")[0], path: "security", createdAt: toIso(d.created_at), ...(security ? { security } : {}) }
         }
-        return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path: typeof poli.path === "string" ? poli.path : "", ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at) }
+        const draft = draftOf(d.reply_draft)
+        const path = typeof poli.path === "string" ? poli.path : d.source === POLI_SOURCE ? "" : "reply-draft"
+        return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path, ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at), ...(draft ? { draft } : {}) }
       })
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
   } catch (e) {
