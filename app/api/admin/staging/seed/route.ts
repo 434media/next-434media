@@ -21,35 +21,52 @@ function gate(): NextResponse | null {
   return null
 }
 
-async function requireSuperAdmin(): Promise<NextResponse | null> {
+async function requireSuperAdmin(): Promise<NextResponse | { email: string; name: string }> {
   const auth = await requireAdmin()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
   if (!(await isCrmSuperAdmin(auth.session.email))) return NextResponse.json({ error: "Forbidden: super admin required" }, { status: 403 })
-  return null
+  return { email: auth.session.email, name: auth.session.name }
+}
+
+/**
+ * The name tasks are assigned to for the person seeding, as the Tasks page's own filter reads it: their active roster
+ * record's name, else their session name, else their address. The seeded task with a saved draft is theirs, so it
+ * shows under the Tasks page's default filter, as a task their assistant created would.
+ */
+async function assigneeFor(person: { email: string; name: string }): Promise<string> {
+  try {
+    const { getDb } = await import("@/lib/firebase-admin")
+    const snap = await getDb().collection("crm_team_members").where("email", "==", person.email.toLowerCase()).limit(2).get()
+    const d = snap.size === 1 ? snap.docs[0].data() : null
+    if (d && d.isActive !== false && typeof d.name === "string" && d.name.trim()) return d.name.trim()
+  } catch (error) {
+    console.error("[staging-seed] roster lookup failed; using the session name:", error instanceof Error ? error.message : error)
+  }
+  return person.name?.trim() || person.email
 }
 
 export async function GET() {
   const refused = gate() ?? (await requireSuperAdmin())
-  if (refused) return refused
+  if (refused instanceof NextResponse) return refused
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Staging seed</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">
 <h1 style="font-size:1.25rem">Load made-up staging data</h1>
-<p>Writes invented content posts (one video), leads, contacts and two roster members to <b>c434-staging</b>. Running it again overwrites the same records.</p>
+<p>Writes invented content posts (one video), leads, contacts, two roster members, a website arrival with a reply draft, and one task assigned to you with a saved reply draft to <b>c434-staging</b>. Running it again overwrites the same records.</p>
 <form method="post"><button type="submit" style="padding:.6rem 1.2rem;font-size:1rem">Load staging data</button></form>
 </body></html>`
   return new NextResponse(html, { headers: { "content-type": "text/html; charset=utf-8" } })
 }
 
 export async function POST(request: NextRequest) {
-  const refused = gate() ?? (await requireSuperAdmin())
-  if (refused) return refused
+  const who = gate() ?? (await requireSuperAdmin())
+  if (who instanceof NextResponse) return who
   try {
     const { getDb } = await import("@/lib/firebase-admin")
     const { keylessProjectId } = await import("@/lib/gcp-keyless")
     const counts = await writeStagingSeed(
       getDb() as unknown as SeedDb,
       keylessProjectId(),
-      buildStagingSeed({ origin: request.nextUrl.origin }),
+      buildStagingSeed({ origin: request.nextUrl.origin, assignee: await assigneeFor(who) }),
     )
     console.log(`[staging-seed] wrote ${JSON.stringify(counts)}`)
     return NextResponse.json({ ok: true, project: keylessProjectId(), written: counts })

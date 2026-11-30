@@ -216,3 +216,14 @@ test("the seed is made-up data only, marked, warm-sourced, and includes a video 
   const roles = docs.filter((d) => d.collection === "crm_team_members").map((d) => d.data.role)
   assert.ok(!roles.includes("crm_super_admin") && !roles.includes("full_admin"), "seeded roster members hold narrow roles only")
 })
+
+test("the seed's saved-draft task belongs to whoever seeds it, so the Tasks page's own filter shows it", () => {
+  const find = (docs: ReturnType<typeof buildStagingSeed>) => docs.find((d) => d.collection === "crm_tasks" && d.id === "seed-task-saved-draft")!
+  const mine = find(buildStagingSeed({ origin: "https://preview.example.com", assignee: "434mediamgr+staging" }))
+  assert.equal(mine.data.assigned_to, "434mediamgr+staging")
+  assert.equal(mine.data.status, "not_started")
+  const draft = mine.data.reply_draft as Record<string, unknown>
+  assert.equal(draft.by, "founder")
+  assert.ok(String(draft.body).length > 20 && String(draft.subject).length > 5)
+  assert.equal(find(buildStagingSeed({ origin: "https://preview.example.com" })).data.assigned_to, "Founder")
+})

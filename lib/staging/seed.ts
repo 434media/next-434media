@@ -40,7 +40,7 @@ function claimId(email: string): string {
  * The seed records. `origin` is the deployment the video is served from (the site's own public hero clip), so the
  * video post plays on that preview; `now` fixes the dates for a test.
  */
-export function buildStagingSeed(opts: { origin: string; now?: Date }): SeedDoc[] {
+export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: string }): SeedDoc[] {
   const now = opts.now ?? new Date()
   const iso = now.toISOString()
   const day = (offset: number) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10)
@@ -140,14 +140,16 @@ export function buildStagingSeed(opts: { origin: string; now?: Date }): SeedDoc[
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), savedDraftTask(iso, day(2))]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), savedDraftTask(iso, day(2), opts.assignee?.trim() || "Founder")]
 }
 
 /**
  * One made-up open task with a reply draft saved through the 434 connector's `save_draft` (Polí slice 2), so To do on
- * a preview shows its draft-on-task row with Copy. The founder's actor is "founder", as the connector records it.
+ * a preview shows its draft-on-task row and drawer. It is assigned to the person who runs the seed (the route passes
+ * their roster name), so it shows under the Tasks page's default filter, as a task their assistant made would. The
+ * actor is "founder", as the connector records the founder; the founder's To do lists founder-saved drafts.
  */
-function savedDraftTask(iso: string, due: string): SeedDoc {
+function savedDraftTask(iso: string, due: string, assignee: string): SeedDoc {
   const subject = "Re: [Staging] Load-in time for Thursday"
   const body = "Hi Casey,\n\nThursday at 2 PM works for load-in. We'll have two crew on site.\n\nSent by Polí🧸"
   return {
@@ -158,8 +160,8 @@ function savedDraftTask(iso: string, due: string): SeedDoc {
       ref: "TSK-9001",
       title: "[Staging] Reply to Casey Example about load-in",
       description: "A made-up task with a saved reply draft, for the To do preview.",
-      assigned_to: "Founder",
-      assigned_by: "Founder",
+      assigned_to: assignee,
+      assigned_by: assignee,
       status: "not_started",
       priority: "medium",
       due_date: due,

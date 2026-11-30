@@ -10,6 +10,7 @@
  *
  * Every caller is a founder-only route. Nothing here decides who may act: the route's guard does.
  */
+import { savedDraftOf, type SavedDraftView } from "../connector-434/draft-view"
 import { randomUUID } from "node:crypto"
 import { CRM_COLLECTIONS } from "../../types/crm-types"
 import { decide, reviseDraft, ApprovalBlocked } from "../send-approval"
@@ -376,15 +377,7 @@ export interface PoliRow {
    * A reply draft the founder's assistant saved on this task through the 434 connector (`save_draft`; Polí slice 2).
    * To do shows it with Copy; he sends it from his own mail. Nothing here sends.
    */
-  draft?: { subject: string; body: string; savedAt: string; skillVersion: string }
-}
-
-/** A saved reply draft as To do shows it, or undefined when the stored value is not one. */
-function draftOf(v: unknown): PoliRow["draft"] {
-  if (!v || typeof v !== "object") return undefined
-  const d = v as Record<string, unknown>
-  if (typeof d.body !== "string" || !d.body) return undefined
-  return { subject: typeof d.subject === "string" ? d.subject : "", body: d.body, savedAt: typeof d.saved_at === "string" ? d.saved_at : "", skillVersion: typeof d.skill_version === "string" ? d.skill_version : "" }
+  draft?: SavedDraftView
 }
 
 /**
@@ -416,7 +409,7 @@ async function readPoliRows(): Promise<PoliRow[]> {
           const security = securityFields(d.security)
           return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Row: ")[0], path: "security", createdAt: toIso(d.created_at), ...(security ? { security } : {}) }
         }
-        const draft = draftOf(d.reply_draft)
+        const draft = savedDraftOf(d.reply_draft)
         const path = typeof poli.path === "string" ? poli.path : d.source === POLI_SOURCE ? "" : "reply-draft"
         return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path, ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at), ...(draft ? { draft } : {}) }
       })
