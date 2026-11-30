@@ -59,7 +59,7 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
 }
 
 /** The admin's data as this person may see and change it. */
-export function liveAskData(session: User, viewer: Viewer): AskData {
+export function liveAskData(session: User, viewer: Viewer, origin = "https://www.434media.com"): AskData {
   const crm = canAccessSection(session, "crm")
   return {
     async context() {
@@ -96,7 +96,29 @@ export function liveAskData(session: User, viewer: Viewer): AskData {
           .slice(0, 25)
           .map((d) => ({ draft_id: d.id, subject: d.subject, waiting_since: d.createdAt, decide_in: "/admin/todo" }))
       }
-      return { drafts, arrivals, note: "Drafts are decided in To do (/admin/todo); Ask never approves or sends them." }
+      return {
+        drafts,
+        arrivals,
+        note: viewer.founder
+          ? "Drafts are decided in To do (/admin/todo). On the owner's instruction, send_waiting_draft shows one on a Send card; his click sends it."
+          : "Drafts are decided in To do (/admin/todo); Ask never approves or sends them.",
+      }
+    },
+
+    // The owner's: one waiting draft exactly as it would go (lib/ask/send.ts sends it on his click).
+    async waitingDraft(id: string) {
+      if (!viewer.founder || !/^[A-Za-z0-9_-]{1,200}$/.test(id)) return null
+      const { readWaiting } = await import("../agent/review-server")
+      const d = (await readWaiting(viewer)).items.find((x) => x.id === id)
+      return d ? { id: d.id, status: d.status, to: d.to, subject: d.subject, text: d.text, hash: d.hash } : null
+    },
+
+    // The owner's: the Finance page's snapshot, read only (lib/quickbooks-server.ts readSnapshot).
+    async finance() {
+      if (!viewer.founder) return { error: "Finance is the owner's." }
+      const { readSnapshot } = await import("../quickbooks-server")
+      const r = await readSnapshot(origin, { fresh: false })
+      return r.state === "ok" ? { snapshot: r.snapshot } : { error: r.state === "error" ? r.message : `QuickBooks is ${r.state.replace(/_/g, " ")}; see /admin/finance.` }
     },
 
     async find(query, kinds: FindKind[]) {
@@ -234,7 +256,7 @@ export async function readAskMonthSpend(monthStart: string): Promise<number> {
   return askSpendOf(await readCallCostsSince(monthStart), monthStart)
 }
 
-export function liveAskDeps(session: User, viewer: Viewer): AskDeps {
+export function liveAskDeps(session: User, viewer: Viewer, origin?: string): AskDeps {
   return {
     db: firestoreAgentDb(),
     controls: () => readAgentControls(),
@@ -246,7 +268,9 @@ export function liveAskDeps(session: User, viewer: Viewer): AskDeps {
     taskSpend: async (root) => (await import("../engine/cost-ledger")).readTaskSpend(root),
     // A slug resolves through the guarded Gateway, the AI SDK's default provider (instrumentation.ts).
     model: (slug) => slug as LanguageModel,
-    data: liveAskData(session, viewer),
+    data: liveAskData(session, viewer, origin),
+    // The owner's own stage changes apply at once, with Undo (lib/ask/run.ts); everyone else's wait for Confirm.
+    ...(viewer.founder ? { applyStage: liveApply(session, viewer) } : {}),
     now: () => new Date().toISOString(),
     newId: () => randomUUID(),
   }

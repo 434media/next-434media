@@ -433,11 +433,17 @@ export async function readApproval(approvalId: string, store: AgentDb = db()): P
   return (await store.run((tx) => tx.getDoc<StoredApproval>(SEND_APPROVALS_COLLECTION, approvalId))) ?? null
 }
 
-/** The send, through every control in lib/agent/send-email.ts. */
-export async function sendApproval(approvalId: string, store: AgentDb = db()): Promise<SendResult> {
-  const { getResend } = await import("../resend")
+/**
+ * The send, through every control in lib/agent/send-email.ts. `instructed`: the founder's own click (To do's Approve and
+ * send, Ask's Send card), so his instruction is the approval: Stop all and suppression still apply, the path's send flag
+ * and the test-sink allow-list do not (founder, 2026-11-30, decision C of the Ask panel slice).
+ */
+export async function sendApproval(approvalId: string, store: AgentDb = db(), opts: { instructed?: boolean } = {}): Promise<SendResult> {
+  const [{ getResend }, { isSuppressed }] = await Promise.all([import("../resend"), import("../firestore-suppression")])
   return sendApprovedEmail(approvalId, {
     db: store,
+    instructed: opts.instructed === true,
+    suppressed: (address) => isSuppressed(address),
     controls: () => readAgentControls(),
     dispatch: async (p, idempotencyKey) => {
       const { data, error } = await getResend().emails.send({ from: p.from, to: p.to, ...(p.replyTo ? { replyTo: p.replyTo } : {}), subject: p.subject, text: p.text }, { idempotencyKey })

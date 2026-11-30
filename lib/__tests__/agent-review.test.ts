@@ -170,6 +170,43 @@ test("a rejection is recorded with its reason and a look-again note, and the dra
   assert.equal(r.sent, false)
 })
 
+// ── The owner's instruction (founder, 2026-11-30: "his instruction is the approval"; Ask panel slice decision C) ──────
+test("the owner's click reaches a real recipient with the path's flag off; Stop all and suppression still refuse; unattended stays on the sink", async () => {
+  const real = async () => {
+    const db = new MemoryAgentDb()
+    const fixed = draftApproval({ id: "r", path: "intake_reply", taskId: "task-r", payload: { from: "434 Media <hello@send.434media.com>", to: ["Jamie <jamie@example.com>"], subject: "Re: your note", text: "Thanks for writing." }, reviewReason: "First reply", now: NOW })
+    await createTask(db, newTask({ id: fixed.taskId, property: "434", objective: "intake-reply", workflow: "w", budgetUsd: 1, lineage: { event: "contact_forms:f2" }, now: NOW }), "system", NOW)
+    await step(db, { taskId: fixed.taskId, at: at(1), decide: () => ({ fields: { kind: "run_started", actor: "system" }, to: "running" }) })
+    await step(db, { taskId: fixed.taskId, at: at(2), decide: () => ({ fields: { kind: "draft_queued", actor: "system", refs: { approval: fixed.id }, hashes: { draft: fixed.hash } }, to: "awaiting_review", write: (tx) => tx.createDoc(SEND_APPROVALS_COLLECTION, fixed.id, { ...fixed, routing: { outcome: "qualified" } }) }) })
+    await decideApproval({ approvalId: fixed.id, decision: "approved", shownHash: fixed.hash, reasonCode: "as-drafted", reason: "Sent on the owner's click" }, at(HOUR), db)
+    return { db, id: fixed.id }
+  }
+  const sent: string[][] = []
+  const base = (db: MemoryAgentDb, stopped: boolean, flag: boolean) => ({ db, controls: async () => parseControls({ stopped, sends: { intake_reply: flag } }), dispatch: async (p: { to: string[] }) => (sent.push(p.to), { messageId: "m1" }), now: () => at(2 * HOUR), runId: "run-o", actor: "founder" })
+  {
+    const { db, id } = await real()
+    assert.equal((await sendApprovedEmail(id, base(db, false, false))).sent, false, "unattended, flag off: refused")
+    const unattended = await sendApprovedEmail(id, { ...base(db, false, true), runId: "run-u" })
+    assert.equal(!unattended.sent && unattended.code, "recipient-not-allowed", "unattended: the sink only")
+  }
+  {
+    const { db, id } = await real()
+    const r = await sendApprovedEmail(id, { ...base(db, true, true), instructed: true })
+    assert.equal(!r.sent && r.code, "sends-stopped", "Stop all blocks even his click")
+  }
+  {
+    const { db, id } = await real()
+    const r = await sendApprovedEmail(id, { ...base(db, false, false), instructed: true, suppressed: async (x) => x === "jamie@example.com" })
+    assert.equal(!r.sent && r.code, "recipient-suppressed")
+  }
+  {
+    const { db, id } = await real()
+    const r = await sendApprovedEmail(id, { ...base(db, false, false), instructed: true, suppressed: async () => false })
+    assert.equal(r.sent, true, "his click sends with the flag off, to the real recipient")
+    assert.deepEqual(sent.at(-1), ["Jamie <jamie@example.com>"])
+  }
+})
+
 // ── The guard ───────────────────────────────────────────────────────────────────────────────────────────────────────
 test("every queue, switch, pin and exam route runs the founder guard first, and the page does too", () => {
   const root = join(__dirname, "..", "..")

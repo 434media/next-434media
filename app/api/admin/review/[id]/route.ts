@@ -9,8 +9,8 @@ export const maxDuration = 60
  * Body: { decision: "approved" | "rejected", shownHash, reasonCode, reason, send?: boolean }
  *
  * The decision binds the hash he was shown: a draft that changed since is refused. A reason is required. With
- * `send: true`, an approval is sent at once ("one tap"), through every control in lib/agent/send-email.ts; in the proof
- * slice only the test sink can receive. After a send, the arrival leaves the People Inbox (closeArrivalAfterSend).
+ * `send: true`, an approval is sent at once ("one tap"), through every control in lib/agent/send-email.ts. His click is the
+ * instruction (founder, 2026-11-30): it reaches the real recipient, Stop all and suppression still apply. After a send, the arrival leaves the People Inbox (closeArrivalAfterSend).
  */
 export async function POST(req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireFounder("POST /api/admin/review/[id]")
@@ -39,7 +39,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   }
   if (decision !== "approved" || body.send !== true) return NextResponse.json({ decided: decision })
   try {
-    const sent = await sendApproval(id)
+    const sent = await sendApproval(id, undefined, { instructed: true })
     // The reply is an Activity now (send-email.ts step 6); the arrival leaves the inbox right after, so it reads true.
     const { viewerOf } = await import("@/lib/core-model/route-helpers")
     const closed = sent.sent ? await closeArrivalLive(approval, auth.session.email, await viewerOf(auth.session)) : undefined

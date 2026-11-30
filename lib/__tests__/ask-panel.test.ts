@@ -7,13 +7,15 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { MockLanguageModelV4 } from "ai/test"
 import { fingerprint, type SkillFiles } from "../skills/loader"
-import { ASK_SKILL, ASK_TOOLS, ASK_TOOL_LIMIT, CONTEXT_TOOL, toolsFor } from "../connector-434/tools"
+import { ASK_OWNER_TOOLS, ASK_SKILL, ASK_TOOLS, ASK_TOOL_LIMIT, CONTEXT_TOOL, toolsFor } from "../connector-434/tools"
 import { askOn, parseControls, type AgentControls } from "../agent/controls"
 import { checkFields, newTask, verifyChain } from "../agent/ledger"
 import { createTask } from "../agent/ledger-server"
 import { refusal } from "../engine/tool-policy"
 import { ASK_DECLARATIONS, UNDO_WINDOW_MS, askActor, askPermitted, askSelectionOf, classifyAsk, proposalHash, renderAskPrompt, stageMoveProblem, boundedHistory } from "../ask/policy"
-import { AskRefused, TASKS_COLLECTION, applyTaskEdit, undoTaskEdit } from "../ask/edits"
+import { AskRefused, TASKS_COLLECTION, applyTaskEdit, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
+import { parseSendCard, sendFromCard, type SendCardDeps } from "../ask/send"
+import { step } from "../agent/ledger-server"
 import { confirmStageChange, parseConfirm, type ConfirmDeps } from "../ask/confirm"
 import { choicesIn, runAskTurn, type AskData, type AskDeps, type AskPerson } from "../ask/run"
 import type { SkillPin } from "../agent/intake"
@@ -35,11 +37,13 @@ test("a person without admin-ask gets no Ask tool; a holder gets them, at most e
   const held = toolsFor({ email: "a@example.test", role: "intern", skills: [ASK_SKILL] })
   assert.equal(held.length, 1 + ASK_TOOLS.length)
   assert.ok(held.length <= ASK_TOOL_LIMIT)
-  // No tool sends, publishes, or carries a money word in its name.
+  // Beyond the owner's two, no tool sends, publishes, or carries a money word in its name; the owner's two never write.
   for (const t of held) {
     assert.ok(["read", "draft", "write"].includes(t.class), `${t.name} is ${t.class}`)
-    assert.doesNotMatch(t.name, /send|email|post|publish|invoice|pay|finance/)
+    if (ASK_OWNER_TOOLS.includes(t.name)) assert.notEqual(t.class, "write", t.name)
+    else assert.doesNotMatch(t.name, /send|email|post|publish|invoice|pay|finance/)
   }
+  assert.deepEqual([...ASK_OWNER_TOOLS].sort(), ["finance_snapshot", "send_waiting_draft"])
 })
 
 test("the permission is the founder, or an explicit skill:admin-ask entry; a role grants nothing", () => {
@@ -60,7 +64,9 @@ test("the tool policy admits the write tools at the approval level and refuses t
     assert.match(refusal(t.name, ASK_DECLARATIONS[t.name], "draft", never) ?? "", /draft level has none/)
     assert.match(refusal(t.name, ASK_DECLARATIONS[t.name], "autonomous", never) ?? "", /never autonomous/)
   }
-  assert.equal(refusal("propose_stage_change", ASK_DECLARATIONS.propose_stage_change, "draft", never), null)
+  // The Send card only shows a draft: admitted at draft. The stage tool now writes for the owner, so it is a write tool.
+  assert.equal(refusal("send_waiting_draft", ASK_DECLARATIONS.send_waiting_draft, "draft", never), null)
+  assert.equal(ASK_DECLARATIONS.propose_stage_change?.class, "write")
 })
 
 // ── Money and sends ─────────────────────────────────────────────────────────────────────────────────────────────────
@@ -77,7 +83,7 @@ test("money and send requests are refused with a link, before any model call", a
     assert.equal(classifyAsk(q), null, q)
   }
   const { deps, calls } = turnSetup()
-  const out = await runAskTurn({ question: "Send Dana the reply", history: [] }, FOUNDER, deps)
+  const out = await runAskTurn({ question: "Send Dana the reply", history: [] }, MEMBER, deps)
   assert.equal(out.ok, false)
   assert.equal(!out.ok && out.code, "refused-send")
   assert.equal(!out.ok && out.link?.href, "/admin/todo")
@@ -446,4 +452,71 @@ test("a task Ask moves off completed is reopened: it gets its reference; other s
   const close = turnSetup({ data: { numberReopenedTask: async (id) => { numbered.push(`closed:${id}`) } }, steps: [{ tool: "update_task", input: { task_id: "task9", status: "completed" } }, { text: "Closed." }] })
   await runAskTurn({ question: "close the deck task", history: [] }, MEMBER, close.deps)
   assert.deepEqual(numbered, ["task9"])
+})
+
+// ── The owner, on his instruction (founder, 2026-11-30: "approve A, B and C") ──────────────────────────────────────
+test("for the owner, finance reads and send requests pass to the run; only what moves money is refused; staff keep every refusal", () => {
+  for (const q of ["What invoices are open?", "Show payments this month", "What's the revenue projection?", "How much is payable over 90 days?", "Send the reply to Dana", "Email Sam back that we can do the 12th"]) {
+    assert.equal(classifyAsk(q, { owner: true }), null, q)
+  }
+  for (const q of ["Pay the Acme bill", "Refund Jamie's deposit", "Wire $500 to Bob", "Send the invoice to Riverwalk", "Create an invoice for Acme", "Run payroll"]) {
+    assert.equal(classifyAsk(q, { owner: true })?.kind, "money", q)
+    assert.equal(classifyAsk(q, { owner: true })?.link.href, "/admin/finance")
+  }
+  assert.equal(classifyAsk("What invoices are open?")?.kind, "money")
+  assert.equal(classifyAsk("Send the reply to Dana")?.kind, "send")
+})
+
+test("an owner's stage change applies with Undo only where an Undo can put it back", () => {
+  assert.equal(stageUndoable("opportunity", "discovery", "proposal"), true)
+  assert.equal(stageUndoable("opportunity", "proposal", "closed_lost"), true)
+  assert.equal(stageUndoable("opportunity", "proposal", "closed_won"), false, "the win is reported at once")
+  assert.equal(stageUndoable("opportunity", null, "discovery"), false, "no stage to go back to")
+  assert.equal(stageUndoable("person", "contact", "lead"), true)
+  assert.equal(stageUndoable("person", "lead", "customer"), false, "a client never reverts")
+})
+
+test("a stage edit is recorded with its ledger entry; Undo moves it back once, within the window, and not over a later move", async () => {
+  const db = new MemoryAgentDb()
+  await createTask(db, newTask({ id: "ask-s1", property: "434", objective: "ask", workflow: "admin-ask/approval", budgetUsd: 0.5, lineage: { event: "ask:s1" }, requestedBy: "founder", now: NOW }), "founder", NOW)
+  await step(db, { taskId: "ask-s1", at: NOW, decide: () => ({ fields: { kind: "run_started", actor: "skill:admin-ask" }, to: "running" }) })
+  const id = await recordStageEdit({ db, turnTaskId: "ask-s1", n: 1, kind: "opportunity", id: "opp1", name: "Lone Star Labs", from: "discovery", to: "proposal", by: FOUNDER.email, actor: "founder", now: NOW })
+  let stage: string | null = "proposal"
+  const applied: string[] = []
+  const undo = (now: string) => undoStageEdit({ db, activityId: id, by: FOUNDER.email, founder: true, actor: "founder", now, current: async () => ({ from: stage }), apply: async (_k, _id, to) => { applied.push(to); stage = to } })
+  await assert.rejects(undo(new Date(Date.parse(NOW) + UNDO_WINDOW_MS + 1000).toISOString()), /Too late/)
+  stage = "closed_lost"
+  await assert.rejects(undo(NOW), /changed since/)
+  stage = "proposal"
+  assert.deepEqual(await undo(NOW), { id: "opp1", title: "Lone Star Labs" })
+  assert.deepEqual(applied, ["discovery"])
+  await assert.rejects(undo(NOW), /already undone/)
+  assert.ok(verifyChain(db.entries("ask-s1")).ok)
+  assert.deepEqual(db.entries("ask-s1").map((e) => e.kind).slice(-2), ["edit_applied", "edit_undone"])
+})
+
+test("a Send card sends only for the owner, from his own turn, while Ask is on, and only the draft exactly as shown", async () => {
+  const db = new MemoryAgentDb()
+  await createTask(db, newTask({ id: "ask-c1", property: "434", objective: "ask", workflow: "admin-ask/approval", budgetUsd: 0.5, lineage: { event: "ask:c1" }, requestedBy: "founder", now: NOW }), "founder", NOW)
+  const H = "a".repeat(64)
+  const calls: string[] = []
+  const deps = (over: Partial<SendCardDeps> = {}): SendCardDeps => ({
+    db,
+    controls: async () => ON,
+    approval: async () => ({ status: "pending", hash: H }),
+    approve: async (id) => void calls.push(`approve:${id}`),
+    send: async (id) => (calls.push(`send:${id}`), { sent: true, messageId: "m", activityId: "a", recorded: true }),
+    ...over,
+  })
+  const input = parseSendCard({ taskId: "ask-c1", approvalId: "ap1", hash: H })!
+  assert.ok(input)
+  assert.equal(parseSendCard({ taskId: "x", approvalId: "ap1", hash: H }), null)
+  await assert.rejects(sendFromCard(input, MEMBER, deps()), /Only the owner/)
+  await assert.rejects(sendFromCard(input, FOUNDER, deps({ controls: async () => parseControls({ stopped: true, sends: {}, ask: true }) })), /stopped/)
+  await assert.rejects(sendFromCard({ ...input, taskId: "ask-none" }, FOUNDER, deps()), /not from one of your Ask turns/)
+  await assert.rejects(sendFromCard(input, FOUNDER, deps({ approval: async () => ({ status: "sent", hash: H }) })), /no longer waiting/)
+  await assert.rejects(sendFromCard(input, FOUNDER, deps({ approval: async () => ({ status: "pending", hash: "b".repeat(64) }) })), /changed after this card/)
+  assert.deepEqual(calls, [])
+  assert.equal((await sendFromCard(input, FOUNDER, deps())).sent, true)
+  assert.deepEqual(calls, ["approve:ap1", "send:ap1"])
 })
