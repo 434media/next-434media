@@ -10,7 +10,8 @@ import type { AdminRole } from "./auth"
  *  1. `Authorization: Bearer <JWT>`; header `alg` RS256 only, key chosen by `kid` from the issuer's JWKS;
  *  2. RSA-SHA256 signature, exact `iss`, exact `aud`, `exp` required and `nbf` when present with ZERO clock
  *     tolerance, `sub` and `iat` required;
- *  3. `azp` (and `client_id`, if present) equals the configured client id;
+ *  3. `azp` (and `client_id`, if present) equals the configured client id, or, for a connector configured with a client
+ *     list (the 434 connector: one client per assistant vendor; founder, 2026-11-30, "approve A, B and C"), one of them;
  *  4. capabilities only from the space-delimited `scope` claim (owned-meta:read|write|publish); none → refused;
  *  5. identity only from the exact `sub` in the configured caller map — never from an email claim;
  *  6. the mapped email then passes the existing admin gate (authorizeAdminSignIn) and must hold a send-capable
@@ -21,7 +22,16 @@ import type { AdminRole } from "./auth"
 export const CONNECTOR_SCOPES = ["owned-meta:read", "owned-meta:write", "owned-meta:publish"] as const
 export type ConnectorScope = typeof CONNECTOR_SCOPES[number]
 export interface ConnectorCaller { subject: string; email: string }
-export interface ConnectorConfig { issuer: string; audience: string; clientId: string; jwksUrl: string; callers: ConnectorCaller[] }
+/** One Auth0 client the connector accepts, with the name its calls are logged under (e.g. "claude", "chatgpt"). */
+export interface ConnectorClient { name: string; id: string }
+export interface ConnectorConfig {
+  issuer: string; audience: string
+  /** The first (or only) client; the publisher connector has only this one. */
+  clientId: string
+  /** Every client accepted, when the connector takes a list; absent means `clientId` alone. */
+  clients?: ConnectorClient[]
+  jwksUrl: string; callers: ConnectorCaller[]
+}
 export interface OAuthDeps {
   config: ConnectorConfig
   jwks(kid?: string): Promise<JsonWebKey[]>
@@ -57,7 +67,9 @@ export async function verifyConnectorToken(token: string | undefined, deps: OAut
   if (typeof payload.exp !== "number" || payload.exp <= now) return refuse("exp")
   if (payload.nbf !== undefined && (typeof payload.nbf !== "number" || payload.nbf > now)) return refuse("nbf")
   if (typeof payload.iat !== "number" || typeof payload.sub !== "string" || !payload.sub) return refuse("claims")
-  if (payload.azp !== c.clientId || payload.client_id !== undefined && payload.client_id !== c.clientId) return refuse("client")
+  const accepted_clients: ConnectorClient[] = c.clients?.length ? c.clients : [{ name: "", id: c.clientId }]
+  const client = accepted_clients.find(x => x.id === payload.azp)
+  if (!client || payload.client_id !== undefined && payload.client_id !== client.id) return refuse("client")
   const accepted: readonly string[] = deps.scopes ?? CONNECTOR_SCOPES
   const scopes = [...new Set(typeof payload.scope === "string" ? payload.scope.split(" ").filter(s => accepted.includes(s)) : [])]
   if (!scopes.length) return refuse("scope")
@@ -65,17 +77,44 @@ export async function verifyConnectorToken(token: string | undefined, deps: OAut
   if (!caller) return refuse("subject_not_mapped")
   const gate = await deps.authorize(caller.email)
   if (!gate.authorized || !await deps.sendCapable(caller.email, gate.role)) return refuse("admin_gate")
-  return { token: token!, clientId: c.clientId, scopes, expiresAt: payload.exp, extra: { email: caller.email, role: gate.role, subject: payload.sub, ...(gate.name ? { name: gate.name } : {}) } }
+  return { token: token!, clientId: client.id, scopes, expiresAt: payload.exp, extra: { email: caller.email, role: gate.role, subject: payload.sub, ...(client.name ? { client: client.name } : {}), ...(gate.name ? { name: gate.name } : {}) } }
 }
 
-/** Strict, fail-closed configuration. Returns null with problem names (never values) when incomplete. */
-export function loadConnectorConfig(env: Record<string, string | undefined>, prefix = "OWNED_META_CONNECTOR"): { config: ConnectorConfig | null; problems: string[] } {
+/** The most clients a connector's list may name. */
+export const MAX_CONNECTOR_CLIENTS = 4
+const CLIENT_ID_SHAPE = /^[A-Za-z0-9_-]{8,128}$/
+
+/**
+ * A client list, `name=id,name=id` (e.g. `claude=abc…,chatgpt=def…`); a single bare id is the one-client form, named
+ * "claude" (the 434 connector's first client). Null when any entry is malformed, a name or id repeats, or there are more
+ * than MAX_CONNECTOR_CLIENTS.
+ */
+export function parseClientList(raw: string | undefined): ConnectorClient[] | null {
+  const parts = (raw ?? "").split(",").map(x => x.trim()).filter(Boolean)
+  if (!parts.length || parts.length > MAX_CONNECTOR_CLIENTS) return null
+  const out: ConnectorClient[] = []
+  for (const p of parts) {
+    const m = /^(?:([a-z][a-z0-9-]{1,31})=)?(.+)$/.exec(p)
+    if (!m || !CLIENT_ID_SHAPE.test(m[2])) return null
+    if (!m[1] && parts.length > 1) return null
+    out.push({ name: m[1] ?? "claude", id: m[2] })
+  }
+  if (new Set(out.map(x => x.id)).size !== out.length || new Set(out.map(x => x.name)).size !== out.length) return null
+  return out
+}
+
+/**
+ * Strict, fail-closed configuration. Returns null with problem names (never values) when incomplete. With `multiClient`
+ * (the 434 connector), `<prefix>_CLIENT_ID` may be a client list (parseClientList); otherwise it is one id.
+ */
+export function loadConnectorConfig(env: Record<string, string | undefined>, prefix = "OWNED_META_CONNECTOR", opts: { multiClient?: boolean } = {}): { config: ConnectorConfig | null; problems: string[] } {
   const problems: string[] = []
   const https = (v: string | undefined) => { try { const u = new URL(v || ""); return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash } catch { return false } }
   const issuer = env[`${prefix}_ISSUER`], audience = env[`${prefix}_AUDIENCE`], clientId = env[`${prefix}_CLIENT_ID`], jwksUrl = env[`${prefix}_JWKS_URL`]
   if (!https(issuer) || !issuer!.endsWith("/")) problems.push(`${prefix}_ISSUER`)
   if (!https(audience)) problems.push(`${prefix}_AUDIENCE`)
-  if (!clientId || !/^[A-Za-z0-9_-]{8,128}$/.test(clientId)) problems.push(`${prefix}_CLIENT_ID`)
+  const clients = opts.multiClient ? parseClientList(clientId) : null
+  if (opts.multiClient ? !clients : !clientId || !CLIENT_ID_SHAPE.test(clientId)) problems.push(`${prefix}_CLIENT_ID`)
   if (!https(jwksUrl) || issuer && https(issuer) && new URL(jwksUrl!).origin !== new URL(issuer).origin) problems.push(`${prefix}_JWKS_URL`)
   let callers: ConnectorCaller[] = []
   try {
@@ -83,7 +122,7 @@ export function loadConnectorConfig(env: Record<string, string | undefined>, pre
     if (!Array.isArray(raw) || !raw.length || raw.length > 8 || !raw.every(x => x && typeof x.subject === "string" && x.subject.length > 3 && typeof x.email === "string" && /^[^\s@]+@434media\.com$/i.test(x.email) && Object.keys(x).length === 2) || new Set(raw.map(x => x.subject)).size !== raw.length) throw new Error()
     callers = raw.map(x => ({ subject: x.subject, email: x.email.toLowerCase() }))
   } catch { problems.push(`${prefix}_CALLERS`) }
-  return problems.length ? { config: null, problems } : { config: { issuer: issuer!, audience: audience!, clientId: clientId!, jwksUrl: jwksUrl!, callers }, problems }
+  return problems.length ? { config: null, problems } : { config: { issuer: issuer!, audience: audience!, clientId: clients ? clients[0].id : clientId!, ...(clients ? { clients } : {}), jwksUrl: jwksUrl!, callers }, problems }
 }
 
 /**

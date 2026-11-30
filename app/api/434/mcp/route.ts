@@ -59,12 +59,12 @@ async function contextTool(caller: Caller434) {
     console.error("[connector-434] context refused:", problems.join("; "))
     return text({ error: "The 434 context failed its content check and was not sent." }, true)
   }
-  console.info("[connector-434] call", JSON.stringify({ tool: CONTEXT_TOOL.name, role: caller.role }))
+  console.info("[connector-434] call", JSON.stringify({ tool: CONTEXT_TOOL.name, role: caller.role, ...(caller.client ? { client: caller.client } : {}) }))
   return text(context)
 }
 
 const log = (tool: string, caller: Caller434, extra: Record<string, unknown> = {}) =>
-  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...extra }))
+  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...(caller.client ? { client: caller.client } : {}), ...extra }))
 
 /** The catalog, read through the read-only GitHub App and kept five minutes; unreadable means no skills (fails closed). */
 let catalogCache: { at: number; skills: CatalogSkill[]; commit: string } | null = null
@@ -221,7 +221,7 @@ let jwks: { url: string; get: ReturnType<typeof remoteJwks> } | null = null
 
 async function gated(req: Request) {
   if (process.env.VERCEL_ENV !== "production") return Response.json({ error: "The 434 connector runs only in Production" }, { status: 423 })
-  const { config, problems } = loadConnectorConfig(process.env, CONNECTOR_434_ENV_PREFIX)
+  const { config, problems } = loadConnectorConfig(process.env, CONNECTOR_434_ENV_PREFIX, { multiClient: true })
   if (!config) {
     console.error("[connector-434] not configured:", problems.join(","))
     return Response.json({ error: "The 434 connector is not switched on" }, { status: 503 })
