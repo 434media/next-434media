@@ -24,6 +24,7 @@
 import { createHash } from "node:crypto"
 import { parseRef } from "../record-refs"
 import { POLI_SKILL, CONNECTOR_SOURCE } from "../agent/poli"
+import { BRANDS } from "../../components/crm/types"
 
 /** The skill whose grant offers the working tools. */
 export const WORK_SKILL = POLI_SKILL
@@ -40,8 +41,8 @@ export const OPEN_TASKS_LIMIT = 100
 export const DRAFT_REVISIONS_KEPT = 5
 
 export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const
-/** The CRM's stored brand values (types/crm-types.ts Brand). */
-export const TASK_BRANDS = ["434 Media", "Vemos Vamos", "DEVSA", "Digital Canvas", "TXMX Boxing"] as const
+/** The CRM's stored brand values, from their owner (components/crm/types.ts BRANDS). */
+export const TASK_BRANDS: readonly string[] = BRANDS
 
 const OPEN = (status: unknown) => status !== "completed" && status !== "deferred"
 const DAY = /^\d{4}-\d{2}-\d{2}$/
@@ -87,7 +88,7 @@ export interface CheckedCreate {
   description: string
   due_date?: string
   priority: (typeof TASK_PRIORITIES)[number]
-  brand?: (typeof TASK_BRANDS)[number]
+  brand?: string
   skillVersion: string
   /** sha256 of the caller's actor and the item's key, so one key in two people's hands is two keys. */
   sourceKeyHash?: string
@@ -110,8 +111,8 @@ export function checkCreate(i: CreateTaskInput, actor: string): CheckedCreate {
     out.priority = i.priority as CheckedCreate["priority"]
   }
   if (i.brand !== undefined && i.brand !== "") {
-    if (!(TASK_BRANDS as readonly string[]).includes(i.brand)) throw new WorkRefused(`brand is one of ${TASK_BRANDS.join(", ")}.`, "bad-input")
-    out.brand = i.brand as CheckedCreate["brand"]
+    if (!TASK_BRANDS.includes(i.brand)) throw new WorkRefused(`brand is one of ${TASK_BRANDS.join(", ")}.`, "bad-input")
+    out.brand = i.brand
   }
   if (i.source_key !== undefined && i.source_key !== "") out.sourceKeyHash = sha256(`${actor}\n${text(i.source_key, "source_key", 300, { oneLine: true })}`)
   return out

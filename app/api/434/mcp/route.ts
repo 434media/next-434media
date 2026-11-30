@@ -33,7 +33,7 @@ import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from 
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
-import { WorkRefused } from "@/lib/connector-434/work"
+import { TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
 import { createConnectorTask, listMyOpenTasks, liveWorkDeps, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
@@ -175,7 +175,7 @@ function serverFor(p: Person) {
             description: z.string().optional().describe("Context and the hand-off: next owner, due date, what brings it back."),
             due_date: z.string().optional().describe("YYYY-MM-DD."),
             priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
-            brand: z.enum(["434 Media", "Vemos Vamos", "DEVSA", "Digital Canvas", "TXMX Boxing"]).optional(),
+            brand: z.enum(TASK_BRANDS as [string, ...string[]]).optional(),
             skill_version: VERSION_ARG,
             source_key: z.string().optional().describe("The item's own id, e.g. the email thread id, so it is never raised twice."),
           }),
