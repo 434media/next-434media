@@ -20,6 +20,7 @@
  * Activity. Pure.
  */
 import { parseRef } from "../record-refs"
+import { DISPOSITION_OPTIONS } from "../../components/crm/types"
 import type { RosterRecord } from "../auth"
 import { SKILL_PERMISSION_PREFIX } from "../connector-434/permissions"
 import { ASK_SKILL, ASK_TOOLS, CONTEXT_TOOL } from "../connector-434/tools"
@@ -157,13 +158,10 @@ export type OpportunityStageValue = (typeof OPPORTUNITY_STAGES)[number]
 export const PERSON_STAGES = ["contact", "lead", "customer"] as const
 export type PersonStageValue = (typeof PERSON_STAGES)[number]
 
-/** How the kanban names an opportunity stage. */
-export const OPPORTUNITY_STAGE_LABEL: Record<OpportunityStageValue, string> = {
-  discovery: "Discovery",
-  proposal: "Pitched",
-  closed_won: "Won",
-  closed_lost: "Lost",
-}
+/** How the Pipeline names an opportunity stage: read from its own column list, never a second copy. */
+export const OPPORTUNITY_STAGE_LABEL = Object.fromEntries(
+  OPPORTUNITY_STAGES.map((v) => [v, DISPOSITION_OPTIONS.find((o) => o.value === v)?.label ?? v]),
+) as Record<OpportunityStageValue, string>
 
 export interface StageProposal {
   kind: "opportunity" | "person"

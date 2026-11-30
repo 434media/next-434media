@@ -291,7 +291,11 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
       }),
       execute: ({ query, kinds, for_change }) =>
         guard(async () => {
-          const found = await deps.data.find(query, kinds?.length ? kinds : [...FIND_KINDS])
+          // Looking a record up to change it always searches opportunities too: a deal is named by its company, which
+          // otherwise finds only the organization and its contact (founder's live check, 2026-11-30).
+          const searched: FindKind[] = kinds?.length ? [...kinds] : [...FIND_KINDS]
+          if (for_change && !searched.includes("opportunities")) searched.push("opportunities")
+          const found = await deps.data.find(query, searched)
           if (!for_change) return found
           const matched = choicesIn(found)
           if (matched.length < 2) return found

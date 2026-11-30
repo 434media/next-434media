@@ -62,10 +62,16 @@ export type AdminSection = keyof typeof ADMIN_SECTIONS
 /**
  * Check if a user has access to a specific admin section
  */
+/** The roles a session holds: a super admin holds every section role, as the sidebar grants (AdminSidebar grantedRoles). */
+function heldRoles(user: User): AdminRole[] {
+  const role = user.role || 'crm_only'
+  return role === 'crm_super_admin' ? ['crm_super_admin', 'full_admin', 'crm_only', 'intern'] : [role]
+}
+
 export function canAccessSection(user: User | null, section: AdminSection): boolean {
   if (!user) return false
-  const role = user.role || 'crm_only'
-  return (ADMIN_SECTIONS[section].roles as readonly AdminRole[]).includes(role)
+  const held = heldRoles(user)
+  return (ADMIN_SECTIONS[section].roles as readonly AdminRole[]).some((r) => held.includes(r))
 }
 
 /**
@@ -73,12 +79,12 @@ export function canAccessSection(user: User | null, section: AdminSection): bool
  */
 export function canAccessPath(user: User | null, path: string): boolean {
   if (!user) return false
-  const role = user.role || 'crm_only'
+  const held = heldRoles(user)
   
   // Find matching section for this path
   for (const section of Object.values(ADMIN_SECTIONS)) {
     if (path.startsWith(section.path) && section.path !== '/admin') {
-      return (section.roles as readonly AdminRole[]).includes(role)
+      return (section.roles as readonly AdminRole[]).some((r) => held.includes(r))
     }
   }
   

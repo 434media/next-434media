@@ -303,7 +303,7 @@ function EditCard({ edit, taskId }: { edit: Edit; taskId?: string }) {
 }
 
 const STAGE_NOTE: Record<string, string> = {
-  closed_won: "Won counts the opportunity as won and records the win. Nothing changes until you confirm.",
+  closed_won: "Closed Won counts the opportunity as won and records the win. Nothing changes until you confirm.",
   customer: "A customer never moves back to lead or contact. Nothing changes until you confirm.",
 }
 

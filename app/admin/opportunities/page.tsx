@@ -190,6 +190,9 @@ function SalesCRMPageInner() {
   
   // Team members for dynamic email-to-name mapping
   const [teamMembersMap, setTeamMembersMap] = useState<Record<string, string>>({})
+  // The signed-in person's name as the roster spells it: what the Pipeline's default filter matches, so a record they
+  // create is assigned to that same name and shows on their default view.
+  const myAssigneeName = () => (currentUser?.email ? teamMembersMap[currentUser.email.toLowerCase()] : undefined) || currentUser?.name || ""
   
   // Linked tasks panel state (for stacked kanban cards)
   const [showLinkedTasksPanel, setShowLinkedTasksPanel] = useState(false)
@@ -629,7 +632,7 @@ function SalesCRMPageInner() {
         source: "",
         is_opportunity: false,
         opportunity_id: "",
-        assigned_to: currentUser?.name || "",
+        assigned_to: myAssigneeName(),
       })
       setShowClientForm(true)
     } else if (newParam === "opportunity") {
@@ -644,7 +647,7 @@ function SalesCRMPageInner() {
         brand: "",
         pitch_value: "",
         next_followup_date: "",
-        assigned_to: currentUser?.name || "",
+        assigned_to: myAssigneeName(),
         notes: "",
         source: "",
         is_opportunity: true,
@@ -927,7 +930,7 @@ function SalesCRMPageInner() {
                 brand: "",
                 pitch_value: "",
                 next_followup_date: "",
-                assigned_to: "",
+                assigned_to: myAssigneeName(),
                 notes: "",
                 source: "",
                 is_opportunity: true,
@@ -953,7 +956,7 @@ function SalesCRMPageInner() {
             onAssigneeFilterChange={setClientAssigneeFilter}
             onAddClient={() => {
               setEditingClient(null)
-              setClientForm({ company_name: "", department: "", contacts: [], status: "prospect", next_followup_date: "", notes: "", source: "", is_opportunity: false, opportunity_id: "", assigned_to: currentUser?.name || "" })
+              setClientForm({ company_name: "", department: "", contacts: [], status: "prospect", next_followup_date: "", notes: "", source: "", is_opportunity: false, opportunity_id: "", assigned_to: myAssigneeName() })
               setShowClientForm(true)
             }}
             onEditClient={handleEditClient}
