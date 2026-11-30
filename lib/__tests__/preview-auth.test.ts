@@ -189,7 +189,7 @@ test("the seed writes to c434-staging and refuses every other project before tou
   const counts = await writeStagingSeed(f.db, STAGING_PROJECT_ID, docs)
   assert.equal(f.writes.length, docs.length)
   assert.equal(f.commits(), 1)
-  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_team_members", "leads"])
+  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_tasks", "crm_team_members", "leads"])
 })
 
 test("the seed is made-up data only, marked, warm-sourced, and includes a video post", () => {

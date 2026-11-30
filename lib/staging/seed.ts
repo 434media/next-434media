@@ -5,8 +5,9 @@ import { AGENT_LEDGER_COLLECTION, AGENT_TASKS_COLLECTION, advance, buildEntry, n
 
 /**
  * Made-up records for the staging store, c434-staging, so a preview's admin has something to show: content posts (one
- * of them a video post), leads, contacts, two roster members, and one website arrival with an agent's reply draft waiting
- * for a decision, so the People Inbox shows its "Draft ready" drawer. Nothing here is a real person, company or post:
+ * of them a video post), leads, contacts, two roster members, one website arrival with an agent's reply draft waiting
+ * for a decision, so the People Inbox shows its "Draft ready" drawer, and one task with a reply draft saved through the
+ * 434 connector, so To do shows its draft-on-task row. Nothing here is a real person, company or post:
  * every address is on example.com (RFC 2606), every phone a 555 number, and every company invented.
  *
  * Writes go to c434-staging and nowhere else: `writeStagingSeed` refuses any other project before it touches the
@@ -139,7 +140,36 @@ export function buildStagingSeed(opts: { origin: string; now?: Date }): SeedDoc[
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso)]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), savedDraftTask(iso, day(2))]
+}
+
+/**
+ * One made-up open task with a reply draft saved through the 434 connector's `save_draft` (Polí slice 2), so To do on
+ * a preview shows its draft-on-task row with Copy. The founder's actor is "founder", as the connector records it.
+ */
+function savedDraftTask(iso: string, due: string): SeedDoc {
+  const subject = "Re: [Staging] Load-in time for Thursday"
+  const body = "Hi Casey,\n\nThursday at 2 PM works for load-in. We'll have two crew on site.\n\nSent by Polí🧸"
+  return {
+    collection: "crm_tasks",
+    id: "seed-task-saved-draft",
+    data: {
+      seed: SEED_MARK,
+      ref: "TSK-9001",
+      title: "[Staging] Reply to Casey Example about load-in",
+      description: "A made-up task with a saved reply draft, for the To do preview.",
+      assigned_to: "Founder",
+      assigned_by: "Founder",
+      status: "not_started",
+      priority: "medium",
+      due_date: due,
+      source: "connector",
+      connector: { by: "founder", skill_version: "chief-of-staff@1.4.0" },
+      reply_draft: { subject, body, skill_version: "chief-of-staff@1.4.0", by: "founder", saved_at: iso, hash: createHash("sha256").update(`${subject}\n\n${body}`).digest("hex") },
+      created_at: iso,
+      updated_at: iso,
+    },
+  }
 }
 
 /**
