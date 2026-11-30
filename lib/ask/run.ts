@@ -23,8 +23,8 @@ import { checkBudget, createTask, step, type AgentDb } from "../agent/ledger-ser
 import type { SkillPin } from "../agent/intake"
 import { RunRefused, startSkillRun } from "../engine/run"
 import type { SkillFiles } from "../skills/loader"
-import { ASK_SKILL, toolsFor } from "../connector-434/tools"
-import { AskRefused, applyTaskEdit, recordTriage, TASK_STATUSES, type TaskPatch } from "./edits"
+import { ASK_OWNER_TOOLS, ASK_SKILL, toolsFor } from "../connector-434/tools"
+import { AskRefused, applyTaskEdit, recordStageEdit, recordTriage, stageUndoable, TASK_STATUSES, type TaskPatch } from "./edits"
 import {
   ASK_DAILY_TURNS,
   ASK_DECLARATIONS,
@@ -77,6 +77,10 @@ export interface AskData {
   resolveRef(ref: string): Promise<{ kind: "task" | "opportunity"; id: string } | null>
   /** The record a stage change would move, as this person may see it; null when they cannot. */
   stageTarget(kind: StageProposal["kind"], id: string): Promise<{ name: string; from: string | null; revision: string } | null>
+  /** The owner's: one draft waiting in To do, exactly as it would go, or null when there is none by that id. */
+  waitingDraft?(id: string): Promise<{ id: string; status: string; to: string[]; subject: string; text: string; hash: string } | null>
+  /** The owner's: the Finance page's QuickBooks snapshot (read only). */
+  finance?(): Promise<unknown>
 }
 
 export const FIND_KINDS = ["people", "organizations", "opportunities", "tasks"] as const
@@ -96,12 +100,14 @@ export interface AskDeps {
   taskSpend: (root: string) => Promise<number>
   model: (slug: string) => LanguageModel
   data: AskData
+  /** The owner's stage change, through the existing paths (lib/ask/server.ts liveApply); absent, every move is proposed. */
+  applyStage?: (kind: StageProposal["kind"], id: string, to: string) => Promise<void>
   now: () => string
   newId: () => string
 }
 
 export interface AskEdit {
-  kind: "task" | "triage"
+  kind: "task" | "triage" | "stage"
   /** What Undo names: the `record_edit` Activity for a task, the arrival for a triage. */
   id: string
   label: string
@@ -111,6 +117,15 @@ export interface AskEdit {
 export interface AskProposal extends StageProposal {
   hash: string
   label: string
+}
+
+/** A draft waiting in To do, shown on a Send card: the owner's click sends exactly this (lib/ask/send.ts). */
+export interface AskSendCard {
+  approvalId: string
+  to: string[]
+  subject: string
+  text: string
+  hash: string
 }
 
 /** One record on a "which one?" card: a name that matched more than one record the person meant to change. */
@@ -125,7 +140,7 @@ export interface AskChoice {
 export const ASK_CHOICES_SHOWN = 5
 
 export type AskOutcome =
-  | { ok: true; taskId: string; answer: string; edits: AskEdit[]; proposals: AskProposal[]; choices?: AskChoice[]; truncated?: boolean }
+  | { ok: true; taskId: string; answer: string; edits: AskEdit[]; proposals: AskProposal[]; sends?: AskSendCard[]; choices?: AskChoice[]; truncated?: boolean }
   | { ok: false; code: string; message: string; link?: AskRefusal["link"] }
 
 const OFF_LINK = { href: "/admin/agents", label: "Open Agents" }
@@ -133,14 +148,15 @@ const OFF_LINK = { href: "/admin/agents", label: "Open Agents" }
 export async function runAskTurn(input: { question: string; history: AskMessage[]; page?: string; selected?: AskSelection | null }, person: AskPerson, deps: AskDeps): Promise<AskOutcome> {
   const question = input.question.trim()
   if (!question) return { ok: false, code: "empty", message: "Ask a question." }
-  const refusal = classifyAsk(question)
+  const refusal = classifyAsk(question, { owner: person.founder })
   if (refusal) return { ok: false, code: `refused-${refusal.kind}`, message: refusal.message, link: refusal.link }
 
   if (!askOn(await deps.controls())) return { ok: false, code: "off", message: "Ask is switched off.", ...(person.founder ? { link: OFF_LINK } : {}) }
   if (!person.permitted || !person.actor) return { ok: false, code: "not-permitted", message: "Ask isn't turned on for you. The founder grants it." }
   const actor = person.actor
   const caller = { email: person.email, role: person.role, skills: [ASK_SKILL] }
-  const offered = toolsFor(caller).map((t) => t.name)
+  // The owner-only tools are offered to the founder alone (founder, 2026-11-30, the Ask panel slice).
+  const offered = toolsFor(caller).map((t) => t.name).filter((n) => person.founder || !ASK_OWNER_TOOLS.includes(n))
 
   const now = deps.now()
   // The month's cap, before anything is created or called: at or over it, nothing runs and nothing is spent.
@@ -191,7 +207,8 @@ export async function runAskTurn(input: { question: string; history: AskMessage[
   const edits: AskEdit[] = []
   const proposals: AskProposal[] = []
   const choices: AskChoice[] = []
-  const tools = askTools({ person, actor, taskId, deps, edits, proposals, choices })
+  const sends: AskSendCard[] = []
+  const tools = askTools({ person, actor, taskId, deps, edits, proposals, choices, sends })
   const runTools: ToolSet = Object.fromEntries(Object.entries(tools).filter(([name]) => offered.includes(name)))
 
   let answer = ""
@@ -224,13 +241,13 @@ export async function runAskTurn(input: { question: string; history: AskMessage[
 
   await step(deps.db, { taskId, at: deps.now(), decide: () => ({ fields: { kind: "run_finished", actor: `skill:${ASK_SKILL}`, ...(costUsd !== undefined ? { costUsd } : {}), ...(truncated ? { reasonCode: "truncated" } : {}) }, to: "done" }) })
   // A "which one?" card stands only when nothing was changed or proposed: once a record was picked, the card is moot.
-  const which = choices.length > 1 && !edits.length && !proposals.length ? choices.slice(0, ASK_CHOICES_SHOWN) : []
-  return { ok: true, taskId, answer: answer || (edits.length || proposals.length ? "Done." : which.length ? "Which one?" : "I don't have an answer for that."), edits, proposals, ...(which.length ? { choices: which } : {}), ...(truncated ? { truncated } : {}) }
+  const which = choices.length > 1 && !edits.length && !proposals.length && !sends.length ? choices.slice(0, ASK_CHOICES_SHOWN) : []
+  return { ok: true, taskId, answer: answer || (edits.length || proposals.length || sends.length ? "Done." : which.length ? "Which one?" : "I don't have an answer for that."), edits, proposals, ...(sends.length ? { sends } : {}), ...(which.length ? { choices: which } : {}), ...(truncated ? { truncated } : {}) }
 }
 
 /** The run's tools, one per registry entry. Each returns `{ ok: false, error }` to the model instead of throwing. */
-function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: AskDeps; edits: AskEdit[]; proposals: AskProposal[]; choices: AskChoice[] }): ToolSet {
-  const { deps, edits, proposals, choices } = c
+function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: AskDeps; edits: AskEdit[]; proposals: AskProposal[]; choices: AskChoice[]; sends: AskSendCard[] }): ToolSet {
+  const { deps, edits, proposals, choices, sends } = c
   /** A tool's id may be a short reference (TSK-142, OPP-1045): resolve it to the record's id, as this person may see it. */
   const idOf = async (value: string, kind: "task" | "opportunity"): Promise<string> => {
     const parsed = parseRef(value, { strict: true })
@@ -321,7 +338,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
         }),
     }),
     propose_stage_change: tool({
-      description: "Propose moving an opportunity's stage (discovery, proposal, closed_won, closed_lost), by its id or reference (OPP-1045), or a person's lifecycle stage (contact, lead, customer). Changes nothing: the person sees a Confirm card.",
+      description: "Move an opportunity's stage (discovery, proposal, closed_won, closed_lost), by its id or reference (OPP-1045), or a person's lifecycle stage (contact, lead, customer). For the owner it applies at once with a two-minute Undo, unless it cannot be undone; otherwise the person sees a Confirm card. The result says which.",
       inputSchema: z.object({ kind: z.enum(["opportunity", "person"]), id: z.string().min(1).max(200), to: z.enum([...OPPORTUNITY_STAGES, ...PERSON_STAGES]) }),
       execute: ({ kind, id: rawId, to }) =>
         guard(async () => {
@@ -332,8 +349,39 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
           if (problem) return { ok: false, error: problem }
           const p: StageProposal = { kind, id, name: target.name, from: target.from, to, revision: target.revision }
           const name = (v: string | null) => (v === null ? "none" : kind === "opportunity" ? OPPORTUNITY_STAGE_LABEL[v as keyof typeof OPPORTUNITY_STAGE_LABEL] ?? v : v)
+          // The owner's own move applies at once, with Undo, where an Undo can exist (lib/ask/edits.ts stageUndoable).
+          if (c.person.founder && deps.applyStage && target.from !== null && stageUndoable(kind, target.from, to)) {
+            writesLeft()
+            await deps.applyStage(kind, id, to)
+            const label = `${target.name}: ${name(target.from)} → ${name(to)}`
+            const activityId = await recordStageEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, kind, id, name: target.name, from: target.from, to, by: c.person.email, actor: c.actor, now: deps.now() })
+            edits.push({ kind: "stage", id: activityId, label, undoUntil: undoUntil() })
+            return { ok: true, applied: label, undo: "The person has Undo for two minutes." }
+          }
           proposals.push({ ...p, hash: proposalHash(p), label: `${target.name}: ${name(target.from)} → ${name(to)}` })
           return { ok: true, proposed: "A Confirm card is shown to the person. Nothing has changed yet; say so." }
+        }),
+    }),
+    send_waiting_draft: tool({
+      description: "The owner only. Show one reply draft waiting in To do on a Send card, by its draft_id from whats_waiting. Sends nothing: the owner's click on the card sends it, exactly as shown.",
+      inputSchema: z.object({ draft_id: z.string().min(1).max(200) }),
+      execute: ({ draft_id }) =>
+        guard(async () => {
+          if (!c.person.founder || !deps.data.waitingDraft) return { ok: false, error: "Only the owner can send from Ask." }
+          const d = await deps.data.waitingDraft(draft_id)
+          if (!d) return { ok: false, error: "No draft waiting by that id." }
+          if (d.status !== "pending") return { ok: false, error: "That draft is no longer waiting." }
+          if (!sends.some((x) => x.approvalId === d.id)) sends.push({ approvalId: d.id, to: d.to, subject: d.subject, text: d.text, hash: d.hash })
+          return { ok: true, shown: `A Send card shows the draft to ${d.to.join(", ")}. Nothing has been sent; it goes when the owner clicks Send. Say so.` }
+        }),
+    }),
+    finance_snapshot: tool({
+      description: "The owner only. The Finance page's QuickBooks snapshot: cash, receivables and payables with ageing, profit year to date, months, and costs. Read only.",
+      inputSchema: z.object({}),
+      execute: () =>
+        guard(async () => {
+          if (!c.person.founder || !deps.data.finance) return { ok: false, error: "Only the owner can read finance in Ask." }
+          return deps.data.finance()
         }),
     }),
   }

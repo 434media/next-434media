@@ -7,6 +7,11 @@
  *  - a stage change is only proposed: the person's Confirm carries it out, bound to a hash of what they were shown;
  *  - a send or anything about money is never done from the panel: it is refused, with a link to To do or Finance.
  *
+ * For the owner, on his instruction (founder, 2026-11-30: "his instruction is the approval"; the Ask panel slice,
+ * "approve A, B and C"): his own stage changes apply at once with Undo where an Undo can exist; a draft waiting in To do
+ * is shown on a Send card and his click sends it; he may read the finance snapshot. Anything that moves money is still
+ * refused.
+ *
  * Who may use it: the switch on the Agents page (lib/agent/controls.ts `ask`), off at merge; then the founder, and
  * anyone else only by an explicit `skill:admin-ask` entry on their roster record, one person at a time. A role grants
  * nothing here, not even super admin: the plan is founder-only until he grants it.
@@ -69,6 +74,9 @@ export interface AskRefusal {
 
 const SEND = /^\s*(?:(?:please|can you|could you|would you|go ahead and|now)\s+)*(?:send|e-?mail|text|message|dm|reply(?: to)?|respond to|forward|post|publish|tweet|share)\b/i
 const SEND_ANYWHERE = /\b(?:send|forward|publish)\b[^.?!]{0,60}\b(?:email|e-mail|message|reply|newsletter|broadcast|post|invoice|text)\b/i
+/** What moves money: refused for everyone, the owner included. */
+const MOVES_MONEY = /\b(?:pay(?!ments?\b|able)|paying|refund|wire|transfer|charge|run(?:ning)?\s+(?:the\s+)?payroll|send(?:ing)?\s+(?:an?\s+|the\s+)?invoices?|issue\s+(?:an?\s+|the\s+)?invoices?|create\s+(?:an?\s+|the\s+)?invoices?|invoice\s+(?:them|him|her|the client))\b/i
+
 const MONEY = /\b(?:invoices?|invoic(?:e|ing)|payments?|pay|paid|payroll|refunds?|charges?|wire|transfers?|finance|financials?|projections?|revenue|expenses?|budgets?|pricing|prices?|quotes?|rates?|stripe|quickbooks)\b|\$\s?\d/i
 
 /**
@@ -76,8 +84,17 @@ const MONEY = /\b(?:invoices?|invoic(?:e|ing)|payments?|pay|paid|payroll|refunds
  * slice 1 whatever the verb; a send is refused when the question asks for one. The skill refuses the same things in
  * words it was not caught by here.
  */
-export function classifyAsk(question: string): AskRefusal | null {
+export function classifyAsk(question: string, opts: { owner?: boolean } = {}): AskRefusal | null {
   const q = question.trim()
+  if (opts.owner) {
+    // The owner may read finance and send a waiting draft on his instruction; only what moves money is refused.
+    if (!MOVES_MONEY.test(q)) return null
+    return {
+      kind: "money",
+      message: "Ask doesn't move money: no payments, refunds, transfers or invoices sent. Finance has the entries.",
+      link: { href: "/admin/finance", label: "Open Finance" },
+    }
+  }
   if (MONEY.test(q)) {
     return {
       kind: "money",

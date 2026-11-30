@@ -61,6 +61,14 @@ export interface SendDeps {
   /** Who started the send: "founder" for the queue's Approve & send. */
   actor: string
   allow?: readonly string[]
+  /**
+   * The founder's own click (To do's Approve and send, Ask's Send card): his instruction is the approval (founder,
+   * 2026-11-30; register IMP-27 as amended). Stop all still blocks, read before the claim and again before the provider,
+   * and suppression still refuses; the path's send flag and the test-sink allow-list gate only unattended sends.
+   */
+  instructed?: boolean
+  /** Whether an address is suppressed (bounced, complained, unsubscribed: lib/firestore-suppression.ts). */
+  suppressed?: (address: string) => Promise<boolean>
   /** After the CRM record is written (the core view's cache). */
   afterRecord?: () => void
 }
@@ -81,16 +89,25 @@ export async function sendApprovedEmail(approvalId: string, deps: SendDeps): Pro
   const note = (kind: "kill_blocked" | "send_refused", reasonCode: string) =>
     step(deps.db, { taskId, at: deps.now(), decide: () => ({ fields: { kind, actor: deps.actor, refs: { approval: approvalId, run: deps.runId }, reasonCode } }) })
 
+  const open = (c: AgentControls, path: SendApproval["path"]) => (deps.instructed ? !c.stopped : sendAllowed(c, path))
   // 1. The switch, now.
-  if (!sendAllowed(await deps.controls(), first.path)) {
+  if (!open(await deps.controls(), first.path)) {
     await note("kill_blocked", "sends-stopped")
     return { sent: false, code: "sends-stopped", reason: "Sending is stopped or off for this path" }
   }
   // 2. The recipients.
-  const refusal = recipientRefusal(first.payload.to, deps.allow)
+  const refusal = deps.instructed ? null : recipientRefusal(first.payload.to, deps.allow)
   if (refusal) {
     await note("send_refused", "recipient-not-allowed")
     return { sent: false, code: "recipient-not-allowed", reason: refusal }
+  }
+  if (deps.suppressed) {
+    for (const to of first.payload.to) {
+      if (await deps.suppressed(addressOf(to))) {
+        await note("send_refused", "recipient-suppressed")
+        return { sent: false, code: "recipient-suppressed", reason: "A recipient is suppressed (bounced, complained or unsubscribed)" }
+      }
+    }
   }
 
   // 3. Claim, then intent. Each refuses unless the approval is sendable (approved, intact, unexpired, unconsumed, due).
@@ -131,7 +148,7 @@ export async function sendApprovedEmail(approvalId: string, deps: SendDeps): Pro
   const intentId = approval.intent!.id
 
   // 4. The switch again, immediately before the provider. Stopped: nothing has gone, and this approval never will.
-  if (!sendAllowed(await deps.controls(), approval.path)) {
+  if (!open(await deps.controls(), approval.path)) {
     await step(deps.db, {
       taskId,
       at: deps.now(),

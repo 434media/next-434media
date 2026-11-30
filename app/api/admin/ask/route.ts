@@ -43,7 +43,7 @@ export async function POST(req: Request) {
   ])
   try {
     const { person, viewer } = await askPersonOf(auth.session)
-    const out = await runAskTurn({ question, history: boundedHistory(body.history), page, selected: askSelectionOf(body.selected) }, person, liveAskDeps(auth.session, viewer))
+    const out = await runAskTurn({ question, history: boundedHistory(body.history), page, selected: askSelectionOf(body.selected) }, person, liveAskDeps(auth.session, viewer, new URL(req.url).origin))
     if (out.ok && out.edits.length) await afterAskWrite()
     if (!out.ok && (out.code === "run-error" || out.code === "skill-unreadable")) return NextResponse.json(out, { status: 502 })
     return NextResponse.json(out)

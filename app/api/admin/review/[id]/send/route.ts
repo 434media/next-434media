@@ -16,7 +16,7 @@ export async function POST(_req: Request, ctx: { params: Promise<{ id: string }>
   const { id } = await ctx.params
   try {
     const { sendApproval, closeArrivalLive, readApproval } = await import("@/lib/agent/review-server")
-    const sent = await sendApproval(id)
+    const sent = await sendApproval(id, undefined, { instructed: true })
     // As on Approve and send: the arrival leaves the People Inbox once its reply has gone.
     let closed
     if (sent.sent) {

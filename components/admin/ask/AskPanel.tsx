@@ -15,7 +15,7 @@ import { selectRecord, useSelectedRecord, type SelectedRecord } from "@/lib/sele
 const UNDO_SHOWN_MS = 6_000
 
 interface Edit {
-  kind: "task" | "triage"
+  kind: "task" | "triage" | "stage"
   id: string
   label: string
   undoUntil: string
@@ -29,6 +29,14 @@ interface Proposal {
   hash: string
   label: string
 }
+/** A draft waiting in To do, shown for the owner's Send (lib/ask/send.ts). */
+interface SendCardData {
+  approvalId: string
+  to: string[]
+  subject: string
+  text: string
+  hash: string
+}
 interface Choice {
   kind: "task" | "opportunity"
   id: string
@@ -37,7 +45,7 @@ interface Choice {
 }
 type Turn =
   | { role: "user"; text: string; selected?: SelectedRecord | null }
-  | { role: "assistant"; text: string; taskId?: string; edits?: Edit[]; proposals?: Proposal[]; choices?: Choice[]; question?: string; link?: { href: string; label: string }; error?: boolean }
+  | { role: "assistant"; text: string; taskId?: string; edits?: Edit[]; proposals?: Proposal[]; sends?: SendCardData[]; choices?: Choice[]; question?: string; link?: { href: string; label: string }; error?: boolean }
 
 export interface AskStatus {
   on: boolean
@@ -81,7 +89,7 @@ export function AskPanel({ open, onClose, status }: { open: boolean; onClose: ()
       const res = await fetch("/api/admin/ask", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ question, history, page: pathname, ...(pick ? { selected: pick } : {}) }) })
       const body = await res.json().catch(() => ({}))
       if (body?.ok) {
-        setTurns((ts) => [...ts, { role: "assistant", text: body.answer, taskId: body.taskId, edits: body.edits, proposals: body.proposals, choices: body.choices, question }])
+        setTurns((ts) => [...ts, { role: "assistant", text: body.answer, taskId: body.taskId, edits: body.edits, proposals: body.proposals, sends: body.sends, choices: body.choices, question }])
       } else {
         setTurns((ts) => [...ts, { role: "assistant", text: body?.message ?? body?.error ?? "Ask could not answer. Try again.", link: body?.link, error: !res.ok }])
       }
@@ -134,7 +142,11 @@ export function AskPanel({ open, onClose, status }: { open: boolean; onClose: ()
           </p>
         )}
         {ready && turns.length === 0 && (
-          <p className="text-sm text-neutral-500">{"Ask about what's waiting, people, organizations, opportunities and tasks. It can triage an arrival and change a task's due date, status or assignee, with Undo. Stage changes wait for your Confirm. It never sends and doesn't handle money."}</p>
+          <p className="text-sm text-neutral-500">
+            {status?.founder
+              ? "Ask about what's waiting, people, organizations, opportunities, tasks and finance. It can triage an arrival, change a task, and move a stage, with Undo. It shows a waiting draft on a Send card; your click sends it. It never moves money."
+              : "Ask about what's waiting, people, organizations, opportunities and tasks. It can triage an arrival and change a task's due date, status or assignee, with Undo. Stage changes wait for your Confirm. It never sends and doesn't handle money."}
+          </p>
         )}
         {turns.map((t, i) =>
           t.role === "user" ? (
@@ -192,7 +204,7 @@ export function AskPanel({ open, onClose, status }: { open: boolean; onClose: ()
           </button>
         </form>
         <div className="flex justify-between gap-3 text-[11px] text-neutral-500">
-          <span>Small edits: Undo. Stage changes: Confirm. Never sends or touches money.</span>
+          <span>{status?.founder ? "Changes: Undo. Sends: your click on the card. Never moves money." : "Small edits: Undo. Stage changes: Confirm. Never sends or touches money."}</span>
           {lastTask && <span className="shrink-0 font-mono" title="The ledger task for the last answer">{lastTask.slice(0, 12)}</span>}
         </div>
       </footer>
@@ -214,6 +226,7 @@ function AssistantTurn({ turn, onNavigate, onPick }: { turn: Extract<Turn, { rol
       )}
       {turn.edits?.map((e) => <EditCard key={e.id} edit={e} taskId={turn.taskId} />)}
       {turn.proposals?.map((p) => <ConfirmCard key={`${p.kind}:${p.id}:${p.to}`} proposal={p} taskId={turn.taskId} />)}
+      {turn.sends?.map((d) => <SendCard key={d.approvalId} draft={d} taskId={turn.taskId} />)}
       {turn.choices && turn.choices.length > 1 && turn.question && (
         <WhichOneCard choices={turn.choices} onPick={onPick ? (c) => onPick(c, turn.question!) : undefined} />
       )}
@@ -332,6 +345,58 @@ function ConfirmCard({ proposal, taskId }: { proposal: Proposal; taskId?: string
         </>
       ) : (
         <div className="text-xs text-neutral-500">{state === "confirmed" ? "Confirmed. The change is made and logged." : "Cancelled. Nothing changed."}</div>
+      )}
+    </div>
+  )
+}
+
+/**
+ * A draft waiting in To do, exactly as it will go (Display Standard 3.17): the owner's click on Send sends it, the same
+ * send as To do's Approve and send. Send is not red; it is the card's one action.
+ */
+function SendCard({ draft, taskId }: { draft: SendCardData; taskId?: string }) {
+  const [state, setState] = useState<"open" | "working" | "sent" | "cancelled">("open")
+  const [error, setError] = useState<string | null>(null)
+
+  async function send() {
+    setState("working")
+    setError(null)
+    try {
+      const res = await fetch("/api/admin/ask/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId, approvalId: draft.approvalId, hash: draft.hash }) })
+      const body = await res.json().catch(() => ({}))
+      if (!res.ok || body?.sent?.sent !== true) throw new Error(body?.error ?? body?.sent?.reason ?? "It was not sent.")
+      setState("sent")
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "It was not sent.")
+      setState("open")
+    }
+  }
+
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[10px] border border-neutral-200 p-3">
+      <div className="text-[10px] uppercase tracking-[0.06em] text-neutral-500">Ready to send · draft from To do</div>
+      <dl className="grid grid-cols-[56px_1fr] gap-x-2 gap-y-1 text-[13px]">
+        <dt className="text-neutral-500">To</dt>
+        <dd className="min-w-0 break-words">{draft.to.join(", ")}</dd>
+        <dt className="text-neutral-500">Subject</dt>
+        <dd className="min-w-0 break-words">{draft.subject}</dd>
+      </dl>
+      <div className="max-h-48 overflow-y-auto whitespace-pre-wrap rounded-lg bg-neutral-50 px-3 py-2 text-[13px]">{draft.text}</div>
+      {state === "open" || state === "working" ? (
+        <>
+          <div className="text-xs text-neutral-500">Nothing goes until you click Send. It sends exactly this.</div>
+          {error && <p className="text-xs text-red-700">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <button type="button" disabled={state === "working"} onClick={() => setState("cancelled")} className="min-h-9 rounded-lg border border-neutral-300 bg-white px-3.5 py-2 text-[13px] hover:bg-neutral-50 disabled:opacity-40">
+              Cancel
+            </button>
+            <button type="button" disabled={state === "working"} onClick={() => void send()} className="min-h-9 rounded-lg bg-neutral-900 px-3.5 py-2 text-[13px] text-white disabled:opacity-60">
+              {state === "working" ? "Sending…" : "Send"}
+            </button>
+          </div>
+        </>
+      ) : (
+        <div className="text-xs text-neutral-500">{state === "sent" ? "Sent. It's on the contact's record, and the arrival left the inbox." : "Cancelled. Nothing was sent; the draft still waits in To do."}</div>
       )}
     </div>
   )

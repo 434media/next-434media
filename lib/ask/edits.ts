@@ -123,7 +123,7 @@ export async function applyTaskEdit(i: TaskEditInput): Promise<AppliedEdit> {
   return applied!
 }
 
-function editActivity(e: { title: string; changes: Change[]; by: string; at: string; taskId: string; turnTaskId: string; summary: string; undoOf?: string }) {
+function editActivity(e: { title: string; changes: Change[]; by: string; at: string; taskId: string; turnTaskId: string; summary: string; undoOf?: string; collection?: string }) {
   return {
     type: "record_edit",
     source: "manual",
@@ -135,7 +135,7 @@ function editActivity(e: { title: string; changes: Change[]; by: string; at: str
     created_by: e.by,
     created_at: e.at,
     // What the edit was made to, and from where: read back by the undo, never shown on a timeline.
-    record: { collection: TASKS_COLLECTION, id: e.taskId, title: e.title },
+    record: { collection: e.collection ?? TASKS_COLLECTION, id: e.taskId, title: e.title },
     ask: { task: e.turnTaskId, ...(e.undoOf ? { undo_of: e.undoOf } : {}) },
   }
 }
@@ -221,4 +221,80 @@ export async function recordTriage(db: AgentDb, i: { turnTaskId: string; activit
       }
     },
   })
+}
+
+// ── The owner's stage changes, with Undo (founder, 2026-11-30: "his instruction is the approval") ──────────────────
+
+/** Where a stage edit's Activity says it was made: not a collection, a marker the undo reads back. */
+export const STAGE_RECORD = { opportunity: "stage:opportunity", person: "stage:person" } as const
+export type StageKind = keyof typeof STAGE_RECORD
+
+/**
+ * Whether an owner's stage change can apply at once with Undo. Not when no Undo could put it back: a move to Won (the
+ * win is reported to analytics at once), a person made a customer (a client never reverts), or a record with no stage
+ * before. Those wait for his Confirm, as everyone else's moves do.
+ */
+export function stageUndoable(kind: StageKind, from: string | null, to: string): boolean {
+  if (from === null) return false
+  if (kind === "opportunity" && to === "closed_won") return false
+  if (kind === "person" && to === "customer") return false
+  return true
+}
+
+/** The record of a stage change already applied (through the existing paths), with its ledger entry. Returns the Undo's id. */
+export async function recordStageEdit(i: { db: AgentDb; turnTaskId: string; n: number; kind: StageKind; id: string; name: string; from: string; to: string; by: string; actor: string; now: string }): Promise<string> {
+  const activityId = editActivityId(i.turnTaskId, i.n)
+  const changes: Change[] = [{ field: "stage", before: i.from, after: i.to, winner: "crm" }]
+  await step(i.db, {
+    taskId: i.turnTaskId,
+    at: i.now,
+    decide: () => ({
+      fields: { kind: "edit_applied", actor: i.actor, refs: { activity: activityId, record: i.id }, hashes: { input: contentHash(changes) }, reasonCode: `stage-${i.kind}` },
+      write: (tx) => {
+        tx.createDoc(CRM_COLLECTIONS.ACTIVITIES, activityId, editActivity({ title: i.name, changes, by: i.by, at: i.now, taskId: i.id, turnTaskId: i.turnTaskId, summary: `Stage changed from Ask: ${i.from} → ${i.to}`, collection: STAGE_RECORD[i.kind] }))
+        tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, activityId, { decision: "save", by: i.by, at: i.now, activity_id: activityId })
+      },
+    }),
+  })
+  return activityId
+}
+
+/**
+ * Puts an owner's stage change back, within the window, by its maker or the founder, once, and only while the record is
+ * still at the stage Ask moved it to. The move back goes through the same path as the move (`apply`).
+ */
+export async function undoStageEdit(i: UndoInput & { current: (kind: StageKind, id: string) => Promise<{ from: string | null } | null>; apply: (kind: StageKind, id: string, to: string) => Promise<void> }): Promise<{ id: string; title: string }> {
+  const m = EDIT_ID.exec(i.activityId)
+  if (!m) throw new AskRefused("There is nothing to undo.", 404)
+  const turnTaskId = m[1]
+  const { edit, undone } = await i.db.run(async (tx) => ({
+    edit: await tx.getDoc<StoredEdit>(CRM_COLLECTIONS.ACTIVITIES, i.activityId),
+    undone: await tx.getDoc(CRM_COLLECTIONS.ACTIVITIES, undoActivityId(i.activityId)),
+  }))
+  const kind = (Object.keys(STAGE_RECORD) as StageKind[]).find((k) => STAGE_RECORD[k] === edit?.record?.collection)
+  const change = edit?.change?.[0]
+  if (!edit || edit.type !== "record_edit" || edit.ask?.task !== turnTaskId || !kind || !edit.record?.id || !change || typeof change.before !== "string") throw new AskRefused("There is nothing to undo.", 404)
+  if (edit.created_by !== i.by && !i.founder) throw new AskRefused("Only the person who made the change can undo it.", 403)
+  if (!(Date.parse(i.now) - Date.parse(edit.created_at ?? "") <= UNDO_WINDOW_MS)) throw new AskRefused("Too late to undo. Change the stage on the record instead.", 409)
+  if (undone) throw new AskRefused("That change was already undone.", 409)
+  const id = edit.record.id
+  const title = edit.record.title ?? id
+  const now = await i.current(kind, id)
+  if (!now) throw new AskRefused("That record is gone.", 404)
+  if (now.from !== change.after) throw new AskRefused("The stage has changed since; change it on the record instead.", 409)
+  await i.apply(kind, id, change.before)
+  const reverse: Change[] = [{ field: "stage", before: change.after, after: change.before, winner: "crm" }]
+  const undoId = undoActivityId(i.activityId)
+  await step(i.db, {
+    taskId: turnTaskId,
+    at: i.now,
+    decide: () => ({
+      fields: { kind: "edit_undone", actor: i.actor, refs: { activity: undoId, record: id }, hashes: { input: contentHash(reverse) }, reasonCode: `stage-${kind}` },
+      write: (tx) => {
+        tx.createDoc(CRM_COLLECTIONS.ACTIVITIES, undoId, editActivity({ title, changes: reverse, by: i.by, at: i.now, taskId: id, turnTaskId, summary: `Undone from Ask: stage ${String(change.after)} → ${change.before}`, undoOf: i.activityId, collection: STAGE_RECORD[kind] }))
+        tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, undoId, { decision: "save", by: i.by, at: i.now, activity_id: undoId })
+      },
+    }),
+  })
+  return { id, title }
 }

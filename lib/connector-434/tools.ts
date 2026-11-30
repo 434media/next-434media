@@ -68,8 +68,12 @@ export const ASK_TOOL_LIMIT = 8
 
 /**
  * The Ask panel's tools, beyond the context tool. Reads change nothing; `write` tools apply at once and carry an
- * Undo; the one `draft` tool only proposes, and the person's Confirm carries the change out. No tool sends, posts or
- * touches money: those requests are refused, with a link to To do or Finance.
+ * Undo; a `draft` tool only proposes, and the person's own click carries it out. No tool moves money.
+ *
+ * For the owner, on his instruction (founder, 2026-11-30: "his instruction is the approval"; the Ask panel slice,
+ * "approve A, B and C"): his own stage changes apply at once with Undo, a draft waiting in To do is shown on a Send card
+ * his click sends, and he may read the finance snapshot. Anyone else: a stage change waits for their Confirm, and the
+ * owner-only tools (ASK_OWNER_TOOLS) are not offered.
  */
 export const ASK_TOOLS: Tool434[] = [
   {
@@ -102,12 +106,29 @@ export const ASK_TOOLS: Tool434[] = [
   },
   {
     name: "propose_stage_change",
-    title: "Propose a stage change",
-    description: "Propose moving an opportunity's stage (discovery, proposal, closed_won, closed_lost), by its id or reference (OPP-1045), or a person's lifecycle stage (contact, lead, customer). Changes nothing: the person sees a Confirm card and decides.",
+    title: "Change a stage",
+    description: "Move an opportunity's stage (discovery, proposal, closed_won, closed_lost), by its id or reference (OPP-1045), or a person's lifecycle stage (contact, lead, customer). For the owner it applies at once with a two-minute Undo, except a move that cannot be undone (to Won, to customer, or from no stage), which waits for his Confirm; for anyone else it waits for their Confirm.",
+    readOnly: false,
+    class: "write",
+  },
+  {
+    name: "send_waiting_draft",
+    title: "Send a waiting draft",
+    description: "The owner only. Show one reply draft waiting in To do on a Send card, by its draft id from whats_waiting: its recipient, subject and text exactly as they will go. Sends nothing itself: the owner's click on the card sends it.",
     readOnly: true,
     class: "draft",
   },
+  {
+    name: "finance_snapshot",
+    title: "Finance snapshot",
+    description: "The owner only. The QuickBooks snapshot the Finance page shows: cash, receivables and payables with ageing, profit year to date, month by month, and costs year to date. Read only: nothing here moves money.",
+    readOnly: true,
+    class: "read",
+  },
 ]
+
+/** The Ask tools offered to the owner only (founder, 2026-11-30, the Ask panel slice). */
+export const ASK_OWNER_TOOLS: readonly string[] = ["send_waiting_draft", "finance_snapshot"]
 
 /** The skill whose grant offers the working tools: the Chief of Staff (lib/connector-434/work.ts WORK_SKILL). */
 export const WORK_TOOLS_SKILL = POLI_SKILL
