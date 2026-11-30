@@ -39,6 +39,13 @@ function syncedLabel(value: string) {
   return new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" }).format(when)
 }
 
+/** The day a frozen itinerary was made final, in the reader's own zone. */
+function frozenLabel(value: string) {
+  const when = new Date(value)
+  if (Number.isNaN(when.getTime())) return ""
+  return new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", year: "numeric" }).format(when)
+}
+
 function shortDate(value: string, location = "") {
   if (!value) return "Date pending"
   const isDateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value)
@@ -159,7 +166,7 @@ function HotelDetails({ event, traveler }: { event: HotelEvent; traveler: { name
   )
 }
 
-function ShootDetails({ event, onAddNote, showNotes }: { event: ShootEvent; onAddNote: (event: ShootEvent) => void; showNotes: boolean }) {
+function ShootDetails({ event, onAddNote, showNotes, final }: { event: ShootEvent; onAddNote: (event: ShootEvent) => void; showNotes: boolean; final: boolean }) {
   const directions = event.mapUrl || (event.location ? mapHref(event.location) : "")
   return (
     <>
@@ -185,7 +192,7 @@ function ShootDetails({ event, onAddNote, showNotes }: { event: ShootEvent; onAd
       {showNotes && <section className={styles.editorNotes}>
         <div className={styles.editorNotesHead}>
           <strong>Editor notes{event.editorNotes.length ? ` (${event.editorNotes.length})` : ""}</strong>
-          <button type="button" onClick={() => onAddNote(event)}>+ Editor note</button>
+          {!final && <button type="button" onClick={() => onAddNote(event)}>+ Editor note</button>}
         </div>
         {event.editorNotes.length ? (
           <div className={styles.editorNoteList}>{event.editorNotes.map((note) => (
@@ -321,6 +328,11 @@ export default function TravelItinerary({
               <span className={styles.label}>Session expired</span>
               <a href={`/travel/sign-in?next=${encodeURIComponent(`/travel/${itinerary.projectSlug}/${itinerary.travelerSlug}`)}`}><strong>Sign in again</strong></a>
             </>
+          ) : itinerary.frozenAt ? (
+            <>
+              <span className={styles.label}>Final</span>
+              <strong>{frozenLabel(itinerary.frozenAt)}</strong>
+            </>
           ) : (
             <>
               <span className={styles.label}>{sync === "live" ? "Updated" : "Last updated"}</span>
@@ -398,7 +410,7 @@ export default function TravelItinerary({
                       <div className={styles.eventTime}>{event.kind === "hotel" ? `Check-in ${time(event.checkInAt, event.address)}` : time(eventStart(event), zoneSource(event))}</div>
                       <h4>{eventTitle(event)}</h4>
                       <p>{eventSubtitle(event)}</p>
-                      <details><summary>{event.kind === "shoot" ? "Filming details & questions" : event.kind === "flight" ? "Flight details" : "Hotel details"}<span className={styles.caret} aria-hidden>▸</span></summary><div className={styles.detailsBody}>{event.kind === "flight" ? <FlightDetails event={event} /> : event.kind === "hotel" ? <HotelDetails event={event} traveler={traveler} /> : <ShootDetails event={event} onAddNote={setActiveNote} showNotes={canReadEditorNotes} />}</div></details>
+                      <details><summary>{event.kind === "shoot" ? "Filming details & questions" : event.kind === "flight" ? "Flight details" : "Hotel details"}<span className={styles.caret} aria-hidden>▸</span></summary><div className={styles.detailsBody}>{event.kind === "flight" ? <FlightDetails event={event} /> : event.kind === "hotel" ? <HotelDetails event={event} traveler={traveler} /> : <ShootDetails event={event} onAddNote={setActiveNote} showNotes={canReadEditorNotes} final={Boolean(itinerary.frozenAt)} />}</div></details>
                     </div>
                   </article>
                 )) : <p className={styles.offCopy}>{/off/i.test(day.dayType) ? "Rest and reset at home." : "This day remains open."}</p>}
@@ -408,7 +420,7 @@ export default function TravelItinerary({
         </section>
       </main>
 
-      <footer className={styles.footer}><span className={`${styles.wordmark} ${styles.footerLockup}`} aria-label="434 MEDIA">434 MEDIA</span><p className={styles.label}>Protected production itinerary · Updates sync from Airtable</p></footer>
+      <footer className={styles.footer}><span className={`${styles.wordmark} ${styles.footerLockup}`} aria-label="434 MEDIA">434 MEDIA</span><p className={styles.label}>Protected production itinerary · {itinerary.frozenAt ? "Final" : "Updates sync from Airtable"}</p></footer>
 
       {activeNote && <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveNote(null) }}>
         <form className={styles.noteModal} onSubmit={saveNote}>

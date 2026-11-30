@@ -2,6 +2,7 @@ import { NextResponse, type NextRequest } from "next/server"
 import { createEditorNote } from "@/lib/travel/airtable"
 import { canReadEditorNotes, getTravelAccess } from "@/lib/travel/auth"
 import { getTravelProject } from "@/lib/firestore-travel-projects"
+import { getFrozenItinerary } from "@/lib/firestore-travel-itineraries"
 
 export async function POST(
   request: NextRequest,
@@ -15,6 +16,11 @@ export async function POST(
   // Hiding the form is presentation; this is the rule. A client provisioned
   // against this page can reach the endpoint directly, and must not.
   if (!canReadEditorNotes(viewer)) return NextResponse.json({ error: "forbidden" }, { status: 403 })
+
+  // A frozen itinerary is final: a note written now would land in Airtable and never show on the page.
+  if (await getFrozenItinerary(projectSlug)) {
+    return NextResponse.json({ error: "This itinerary is final and takes no new notes." }, { status: 409 })
+  }
 
   const origin = request.headers.get("origin")
   if (origin && origin !== request.nextUrl.origin) {

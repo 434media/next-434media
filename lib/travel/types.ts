@@ -75,5 +75,7 @@ export interface TravelItineraryPayload {
   projectSlug: string
   travelerSlug: string
   syncedAt: string
+  /** Set when the itinerary is frozen (the trip is over): the page is final and takes no new editor notes. */
+  frozenAt?: string
   days: TravelDay[]
 }
