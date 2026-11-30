@@ -140,7 +140,7 @@ export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: 
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), savedDraftTask(iso, day(2), opts.assignee?.trim() || "Founder")]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder")]
 }
 
 /**
@@ -149,10 +149,16 @@ export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: 
  * their roster name), so it shows under the Tasks page's default filter, as a task their assistant made would. The
  * actor is "founder", as the connector records the founder; the founder's To do lists founder-saved drafts.
  */
-function savedDraftTask(iso: string, due: string, assignee: string): SeedDoc {
+function savedDraftTasks(iso: string, due: string, assignee: string): SeedDoc[] {
   const subject = "Re: [Staging] Load-in time for Thursday"
   const body = "Hi Casey,\n\nThursday at 2 PM works for load-in. We'll have two crew on site.\n\nSent by Polí🧸"
-  return {
+  // A search in the person's own Gmail for the made-up subject: Open in Gmail goes somewhere harmless.
+  const thread = "https://mail.google.com/mail/u/0/#search/%5BStaging%5D"
+  const hash = createHash("sha256").update(`${subject}\n\n${body}`).digest("hex")
+  const sentSubject = "Re: [Staging] Venue walkthrough"
+  const sentBody = "Hi Morgan,\n\nFriday at 10 AM works for the walkthrough.\n\nSent by Polí🧸"
+  const sentHash = createHash("sha256").update(`${sentSubject}\n\n${sentBody}`).digest("hex")
+  return [{
     collection: "crm_tasks",
     id: "seed-task-saved-draft",
     data: {
@@ -167,11 +173,33 @@ function savedDraftTask(iso: string, due: string, assignee: string): SeedDoc {
       due_date: due,
       source: "connector",
       connector: { by: "founder", skill_version: "chief-of-staff@1.4.0" },
-      reply_draft: { subject, body, skill_version: "chief-of-staff@1.4.0", by: "founder", saved_at: iso, hash: createHash("sha256").update(`${subject}\n\n${body}`).digest("hex") },
+      reply_draft: { subject, body, skill_version: "chief-of-staff@1.4.0", thread_url: thread, by: "founder", saved_at: iso, hash },
       created_at: iso,
       updated_at: iso,
     },
-  }
+  }, {
+    // A task whose reply was sent on the person's instruction and logged (log_sent_email): completed, with its Sent mark.
+    collection: "crm_tasks",
+    id: "seed-task-sent-reply",
+    data: {
+      seed: SEED_MARK,
+      ref: "TSK-9002",
+      title: "[Staging] Reply to Morgan Sample about the walkthrough",
+      description: "A made-up task whose reply was sent from Gmail on instruction and logged, for the preview.",
+      assigned_to: assignee,
+      assigned_by: assignee,
+      status: "completed",
+      completed_date: iso,
+      priority: "medium",
+      due_date: due,
+      source: "connector",
+      connector: { by: "founder", skill_version: "chief-of-staff@1.4.0" },
+      reply_draft: { subject: sentSubject, body: sentBody, skill_version: "chief-of-staff@1.4.0", thread_url: thread, by: "founder", saved_at: iso, hash: sentHash },
+      sent: { at: iso, by: "founder", activity: "seed-message-sent-reply", to: ["morgan@example.com"], subject: sentSubject, hash: sentHash, message_key: "seed", skill_version: "chief-of-staff@1.4.0", thread_url: thread },
+      created_at: iso,
+      updated_at: iso,
+    },
+  }]
 }
 
 /**

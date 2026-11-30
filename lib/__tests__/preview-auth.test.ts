@@ -226,4 +226,8 @@ test("the seed's saved-draft task belongs to whoever seeds it, so the Tasks page
   assert.equal(draft.by, "founder")
   assert.ok(String(draft.body).length > 20 && String(draft.subject).length > 5)
   assert.equal(find(buildStagingSeed({ origin: "https://preview.example.com" })).data.assigned_to, "Founder")
+  assert.match(String(draft.thread_url), /^https:\/\/mail\.google\.com\//)
+  const sent = buildStagingSeed({ origin: "https://preview.example.com", assignee: "434mediamgr+staging" }).find((d) => d.id === "seed-task-sent-reply")!
+  assert.equal(sent.data.status, "completed")
+  assert.equal((sent.data.sent as Record<string, unknown>).by, "founder")
 })
