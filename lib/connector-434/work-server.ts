@@ -18,7 +18,7 @@ import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
 import {
-  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
+  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, SENT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour,
   type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
 } from "./work"
@@ -76,12 +76,18 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
 }
 
 /**
- * my_open_tasks: the caller's own open tasks, and `can_send`: whether their assistant may send now. Read it immediately
+ * my_open_tasks: the caller's own open tasks (for the founder, also his To do's Polí and security rows), and `can_send`: whether their assistant may send now. Read it immediately
  * before every send; false while Stop all is on or `chief-of-staff` is off.
  */
 export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string): Promise<{ can_send: boolean; tasks: OpenTaskRow[] }> {
-  const [controls, docs] = await Promise.all([deps.controls(), deps.tasksWhere("assigned_to", caller.assignee, 500)])
-  return { can_send: canSend(controls), tasks: openTaskRows(docs, caller.assignee, ref) }
+  // The founder's To do also holds Polí's and the security check's rows, which carry no assignee: read them by source.
+  const sources = caller.actor === "founder" ? FOUNDER_TODO_SOURCES : []
+  const [controls, assigned, ...bySource] = await Promise.all([
+    deps.controls(),
+    deps.tasksWhere("assigned_to", caller.assignee, 500),
+    ...sources.map((src) => deps.tasksWhere("source", src, 200)),
+  ])
+  return { can_send: canSend(controls), tasks: openTaskRows([...assigned, ...bySource.flat()], caller.assignee, ref, sources) }
 }
 
 /** create_task: one task assigned to the caller. Returns its reference and id. */
