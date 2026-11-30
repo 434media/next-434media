@@ -11,17 +11,30 @@
  * in Auth0) renews it (founder, 2026-11-30).
  *
  * The MCP server is built per request, after the token is checked, so each person's tool list holds only their tools.
+ * Each request reads the caller's roster record (their `skill:<name>` grants) and the skill catalog; the owner holds
+ * every catalog skill (lib/connector-434/permissions.ts).
+ *
+ * Polí slice 2 (founder, 2026-11-30, "approve"): the working tools `my_open_tasks`, `create_task` and `save_draft` for a
+ * holder of `skill:chief-of-staff` (lib/connector-434/work.ts), and one read-only tool per servable catalog skill
+ * (lib/connector-434/skills.ts). Every write is an `agent_task` with ledger entries. No tool sends, posts or touches
+ * money. Zod 4 comes from the `zod4` alias, as in app/api/sor/mcp/route.ts, because mcp-handler v2 needs it.
  *
  * Ships switched off. It refuses every call outside Production, and in Production until its `CONNECTOR_434_*`
  * settings exist. Those are set only after agent hardening SEC-1 to SEC-5 closes (build sequence item 4).
  */
 import type { AuthInfo } from "@modelcontextprotocol/server"
 import { createMcpHandler, withMcpAuth } from "mcp-handler"
+import { z } from "zod4"
 import { authorizeAdminSignIn } from "@/lib/auth"
+import { founderEmails } from "@/lib/founder-guard"
 import { loadConnectorConfig, remoteJwks, verifyConnectorToken } from "@/lib/owned-meta-oauth"
 import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
-import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, toolsFor, type Caller434 } from "@/lib/connector-434/tools"
+import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
+import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
+import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
+import { TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
+import { createConnectorTask, listMyOpenTasks, liveWorkDeps, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -50,16 +63,156 @@ async function contextTool(caller: Caller434) {
   return text(context)
 }
 
+const log = (tool: string, caller: Caller434, extra: Record<string, unknown> = {}) =>
+  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...extra }))
+
+/** The catalog, read through the read-only GitHub App and kept five minutes; unreadable means no skills (fails closed). */
+let catalogCache: { at: number; skills: CatalogSkill[]; commit: string } | null = null
+async function readCatalog(): Promise<CatalogSkill[]> {
+  if (catalogCache && Date.now() - catalogCache.at < 5 * 60 * 1000) return catalogCache.skills
+  try {
+    const { resolveCommit, readFileAt, CATALOG_PATH } = await import("@/lib/skills/source")
+    const commit = await resolveCommit("main")
+    const skills = catalogSkills(await readFileAt(commit, CATALOG_PATH))
+    catalogCache = { at: Date.now(), skills, commit }
+    return skills
+  } catch (error) {
+    console.error("[connector-434] catalog unreadable; no skills granted:", error instanceof Error ? error.message : error)
+    return []
+  }
+}
+
+/** The founder's pins (`agent_skills/<name>`) of the named skills. */
+async function readPins(names: string[]) {
+  const { readPin } = await import("@/lib/agent/intake-server")
+  const pins = await Promise.all(names.map((n) => readPin(n).catch(() => null)))
+  return new Map(names.flatMap((n, i) => (pins[i]?.commit && pins[i]?.sha256 ? [[n, pins[i]!] as const] : [])))
+}
+
+interface Person {
+  caller: Caller434
+  work: WorkCaller | null
+  servable: CatalogSkill[]
+  pins: Awaited<ReturnType<typeof readPins>>
+}
+
+/** Who is calling, with their skills (roster grants, or every catalog skill for the owner) and their task identity. */
+async function personOf(base: Caller434): Promise<Person> {
+  const [roster, catalog] = await Promise.all([readRosterEntry(base.email), readCatalog()])
+  const owner = isConnectorOwner(base.email)
+  const skills = permittedSkills(roster?.record ?? null, catalog.map((c) => c.name), owner)
+  const founder = founderEmails().includes(base.email.toLowerCase())
+  const name = typeof roster?.record.name === "string" ? roster.record.name.trim() : ""
+  const memberOk = !!roster?.id && /^[A-Za-z0-9_-]{1,64}$/.test(roster.id)
+  const actor = founder ? "founder" : memberOk ? `member:${roster!.id}` : null
+  const candidates = catalog.filter((c) => skills.includes(c.name))
+  const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
+  return {
+    caller: { ...base, skills },
+    work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase() } : null,
+    servable: servableSkills(candidates, new Set(pins.keys()), owner),
+    pins,
+  }
+}
+
+/** A working tool's call: refused plainly, logged by tool and code only. */
+async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T>, logged: (r: T) => Record<string, unknown> = () => ({})) {
+  if (!p.work) {
+    log(tool, p.caller, { refused: "no-roster-identity" })
+    return text({ error: "Your roster record has no name or id, so nothing can be assigned to you. Ask the founder." }, true)
+  }
+  try {
+    const result = await fn(p.work)
+    log(tool, p.caller, logged(result))
+    return text(result)
+  } catch (error) {
+    if (error instanceof WorkRefused) {
+      log(tool, p.caller, { refused: error.code })
+      return text({ error: error.message, code: error.code }, true)
+    }
+    console.error(`[connector-434] ${tool} failed:`, error instanceof Error ? error.message : error)
+    return text({ error: "It failed. Nothing was written." }, true)
+  }
+}
+
+/**
+ * A catalog skill's procedure. Runs nothing. At its pinned commit, checked against the pin; for the owner, an unpinned
+ * skill is read at the catalog's commit (exams gate only unattended runs and other people; founder, 2026-11-30).
+ */
+async function skillTool(t: SkillTool434, p: Person) {
+  const pin = p.pins.get(t.skill)
+  const commit = pin?.commit ?? catalogCache?.commit
+  if (!commit) return text({ error: "This skill is not pinned." }, true)
+  try {
+    const [{ readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/skills/source"), import("@/lib/skills/loader")])
+    const files = await readSkillAt(t.skill, commit)
+    if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
+    const parsed = parseSkill(files, { folder: t.skill })
+    if (!parsed.ok) throw new Error(parsed.problems.join("; "))
+    const entry = p.servable.find((s) => s.name === t.skill)
+    log(t.name, p.caller)
+    return text({ skill: t.skill, version: entry?.version ?? null, commit, pinned: !!pin, instructions: parsed.skill.body, resources: parsed.skill.resources })
+  } catch (error) {
+    console.error(`[connector-434] ${t.name} failed:`, error instanceof Error ? error.message : error)
+    return text({ error: "The skill could not be read at its pinned version." }, true)
+  }
+}
+
+const VERSION_ARG = z.string().describe("The chief-of-staff version you loaded, e.g. 1.3.0.")
+const annotations = (t: Tool434) => ({ readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false })
+
 /** One MCP server for one caller, holding only that caller's tools. */
-function serverFor(caller: Caller434) {
+function serverFor(p: Person) {
   return createMcpHandler((server) => {
-    for (const tool of toolsFor(caller)) {
-      if (tool.name !== CONTEXT_TOOL.name) continue // slice 2 registers skill tools here
-      server.registerTool(tool.name, {
-        title: tool.title,
-        description: tool.description,
-        annotations: { readOnlyHint: tool.readOnly, destructiveHint: false, openWorldHint: false },
-      }, async () => contextTool(caller))
+    for (const tool of connectorToolsFor(p.caller, p.servable)) {
+      const meta = { title: tool.title, description: tool.description, annotations: annotations(tool) }
+      if (tool.name === CONTEXT_TOOL.name) {
+        server.registerTool(tool.name, meta, async () => contextTool(p.caller))
+      } else if (tool.name === "my_open_tasks") {
+        server.registerTool(tool.name, { ...meta, inputSchema: z.object({ ref: z.string().optional().describe("One task's reference, e.g. TSK-142.") }) },
+          async ({ ref }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(), w, ref), (r) => ({ count: r.tasks.length, can_send: r.can_send })))
+      } else if (tool.name === "create_task") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            title: z.string().describe("What needs doing, at most 140 characters."),
+            description: z.string().optional().describe("Context and the hand-off: next owner, due date, what brings it back."),
+            due_date: z.string().optional().describe("YYYY-MM-DD."),
+            priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
+            brand: z.enum(TASK_BRANDS as [string, ...string[]]).optional(),
+            skill_version: VERSION_ARG,
+            source_key: z.string().optional().describe("The item's own id, e.g. the email thread id, so it is never raised twice."),
+          }),
+        }, async (args) => work(tool.name, p, async (w) => createConnectorTask(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref })))
+      } else if (tool.name === "save_draft") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().describe("The task's reference, e.g. TSK-142."),
+            subject: z.string().optional(),
+            body: z.string().describe("The reply, in the person's voice, ending with the footer the skill names."),
+            skill_version: VERSION_ARG,
+            thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link, so To do can open it."),
+          }),
+        }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref })))
+      } else if (tool.name === "log_sent_email") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().describe("The task's reference, e.g. TSK-142."),
+            to: z.array(z.string()).describe("The recipients' addresses, as sent."),
+            cc: z.array(z.string()).optional(),
+            subject: z.string(),
+            text: z.string().describe("The full text exactly as sent."),
+            sent_at: z.string().describe("When Gmail sent it, as an ISO time."),
+            gmail_message_id: z.string().describe("The sent message's id from Gmail."),
+            thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
+            skill_version: VERSION_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat })))
+      } else if ("skill" in tool) {
+        server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
+      }
     }
   })
 }
@@ -78,7 +231,7 @@ async function gated(req: Request) {
   return withMcpAuth(async (authed: Request) => {
     const caller = callerOf(authed.auth as AuthInfo & { extra?: Record<string, unknown> })
     if (!caller) return Response.json({ error: "Not signed in to the 434 connector" }, { status: 401 })
-    return serverFor(caller)(authed)
+    return serverFor(await personOf(caller))(authed)
   }, (_req, bearer) => verifyConnectorToken(bearer, {
     config, jwks: keys.get, scopes: [CONNECTOR_434_SCOPE],
     authorize: (email) => authorizeAdminSignIn(email, "google"),

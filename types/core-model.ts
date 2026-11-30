@@ -304,6 +304,8 @@ export type MessagePath =
   | "broadcast"
   | "brand_share"
   | "call_request"
+  /** A reply the person's own assistant sent from their own Gmail on their instruction (434 connector, Polí slice 2). */
+  | "assistant_reply"
 export const MESSAGE_PATHS: MessagePath[] = [
   "contact_form_reply",
   "contact_form_bulk_ack",
@@ -313,6 +315,7 @@ export const MESSAGE_PATHS: MessagePath[] = [
   "broadcast",
   "brand_share",
   "call_request",
+  "assistant_reply",
 ]
 
 /** An attachment is kept as a link to the file, never the file (founder guardrail 2, 2026-11-14). */
@@ -345,9 +348,10 @@ export interface ActivityEmail {
   to: string[]
   cc: string[]
   subject: string
-  /** The provider's message id (Resend), or the broadcast's run id. */
+  /** The provider's message id (Resend or Gmail), or the broadcast's run id. */
   message_id?: string
-  provider?: "resend"
+  /** "gmail" for a reply the person's own assistant sent from their Gmail (path `assistant_reply`). */
+  provider?: "resend" | "gmail"
   reply_to?: string
   /** The path that sent or received it. */
   path?: MessagePath

@@ -8,10 +8,20 @@ import assert from "node:assert/strict"
 import { existsSync, readFileSync } from "node:fs"
 import { generateKeyPairSync, sign as rsaSign } from "node:crypto"
 import { loadConnectorConfig, verifyConnectorToken, type OAuthDeps } from "../owned-meta-oauth"
-import { permittedSkills, skillPermission } from "../connector-434/permissions"
+import { isConnectorOwner, permittedSkills, skillPermission } from "../connector-434/permissions"
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONNECTOR_434_SCOPES_SUPPORTED, CONTEXT_TOOL, callerOf, toolsFor } from "../connector-434/tools"
 import { brandVoiceOf, build434Context, contextProblems } from "../connector-434/context"
 import { BRAND_RECORDS } from "../brand-records"
+import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
+import { catalogSkills, servableSkills, skillToolName } from "../connector-434/skills"
+import { WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
+import { createConnectorTask, listMyOpenTasks, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
+import { buildMessageRecord } from "../core-model/messages"
+import { savedDraftOf, sentOf } from "../connector-434/draft-view"
+import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
+import { routeTask } from "../agent/poli"
+import { taskView } from "../agent/poli-server"
+import { MemoryAgentDb } from "./helpers/agent-db"
 
 const ISSUER = "https://434media.us.auth0.com/", AUDIENCE = "https://www.434media.com/api/434/mcp", CLIENT = "assistantClient01", SUB = "google-oauth2|1234567890"
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -75,9 +85,21 @@ test("permissions: skill:<name> entries in the existing roster array, least priv
   assert.deepEqual(permittedSkills({ isActive: true, role: "crm_only", permissions: ["content"] }, catalog), [])
   assert.deepEqual(permittedSkills({ isActive: false, role: "crm_only", permissions: ["skill:brand-book-share"] }, catalog), [])
   assert.deepEqual(permittedSkills({ isActive: false, role: "crm_super_admin" }, catalog), [])
-  assert.deepEqual(permittedSkills({ isActive: true, role: "crm_super_admin" }, catalog), [...catalog].sort())
   assert.deepEqual(permittedSkills(null, catalog), [])
   assert.deepEqual(permittedSkills(null, catalog, true), [...catalog].sort())
+})
+
+test("permissions (founder, 2026-11-30): only the owner holds every skill; a super admin without grants gets nothing", () => {
+  const catalog = ["434-intake-qualification", "brand-book-share", "chief-of-staff"]
+  assert.deepEqual(permittedSkills({ isActive: true, role: "crm_super_admin" }, catalog), [])
+  assert.deepEqual(permittedSkills({ isActive: true, role: "crm_super_admin", permissions: ["content"] }, catalog), [])
+  assert.deepEqual(permittedSkills({ isActive: true, role: "crm_super_admin", permissions: ["skill:chief-of-staff"] }, catalog), ["chief-of-staff"])
+  assert.deepEqual(permittedSkills({ isActive: true, role: "full_admin", permissions: [] }, catalog, true), [...catalog].sort())
+  const env = { ADMIN_OWNER_EMAILS: "owner@434media.com", ADMIN_FOUNDER_EMAIL: "founder@434media.com" }
+  assert.equal(isConnectorOwner("Owner@434media.com", env), true)
+  assert.equal(isConnectorOwner("founder@434media.com", env), true)
+  assert.equal(isConnectorOwner("superadmin@434media.com", env), false)
+  assert.equal(isConnectorOwner("", env), false)
 })
 
 test("tool list: built per caller; nobody unverified sees anything; slice 1 offers only the context tool", () => {
@@ -125,4 +147,257 @@ test("brand voice: only a well-formed voice row that passes the content check is
   // The real file, where the private context clone is present locally (never in CI).
   const real = "docs/context/01 Voice System/01-434-MEDIA-BRAND-VOICE.md"
   if (existsSync(real)) assert.ok(brandVoiceOf({ ...row, body: readFileSync(real, "utf8") }), "the live brand voice file passes")
+})
+
+// ── Polí slice 2: the working tools (founder, 2026-11-30, "approve") ─────────────────────────────────────────────
+
+const NOW = "2026-11-30T18:00:00.000Z"
+const ME = { actor: "founder", assignee: "Marcos", email: "founder@434media.com" }
+const STAFF = { actor: "member:staff01", assignee: "Staff Person", email: "staff@434media.com" }
+
+function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
+  let n = 0
+  const messages = db.col("crm_activities")
+  return {
+    recordMessage: async (m) => {
+      const rec = buildMessageRecord(m)
+      const duplicate = messages.has(rec.id)
+      if (!duplicate) messages.set(rec.id, rec.activity)
+      return { recorded: true, id: rec.id, duplicate }
+    },
+    db,
+    now: () => NOW,
+    newId: () => `task${++n}`,
+    controls: async () => ({ stopped: false, skills: { "chief-of-staff": "proof" } }),
+    recentTasks: async (since) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.createdAt >= since),
+    tasksWhere: async (field, value, limit) =>
+      [...db.col("crm_tasks").entries()]
+        .map(([id, data]) => ({ id, data: data as Record<string, unknown> }))
+        .filter(({ data }) => field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), data) === value)
+        .slice(0, limit),
+    ...over,
+  }
+}
+
+test("working tools: offered only with skill:chief-of-staff; the Ask tools never on the connector; skill tools only when servable and held", () => {
+  const base = { email: "a@434media.com", role: "crm_super_admin" }
+  assert.deepEqual(connectorToolsFor(null), [])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: [] }).map((t) => t.name), [CONTEXT_TOOL.name])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: ["admin-ask"] }).map((t) => t.name), [CONTEXT_TOOL.name])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: ["chief-of-staff"] }).map((t) => t.name), [CONTEXT_TOOL.name, ...WORK_TOOLS.map((t) => t.name)])
+  assert.deepEqual(WORK_TOOLS.map((t) => [t.name, t.class]), [["my_open_tasks", "read"], ["create_task", "write"], ["save_draft", "draft"], ["log_sent_email", "write"]])
+  for (const t of WORK_TOOLS) assert.ok(!/\b(send|post|publish|pay)\b/i.test(t.name), t.name)
+
+  const catalog = catalogSkills(JSON.stringify({ skills: {
+    "chief-of-staff": { version: "1.3.0", status: "active", data_class: "personal", exam: { status: "suite" } },
+    "brand-book-share": { version: "1.0.1", status: "active", data_class: "personal", exam: { status: "passed" } },
+    "content-delivery": { version: "0.2.0", status: "active", data_class: "client-sealed", exam: { status: "passed" } },
+    "add-work-record": { version: "1.1.1", status: "retired", data_class: "internal", exam: { status: "passed" } },
+    "meta-account-governance": { version: "1.0.1", status: "active", data_class: "internal", exam: { status: "passed" } },
+  } }))
+  // Exam passed, active, not sealed, and pinned: only brand-book-share (meta-account-governance has no pin).
+  const servable = servableSkills(catalog, new Set(["brand-book-share", "content-delivery", "add-work-record", "chief-of-staff"]))
+  assert.deepEqual(servable.map((s) => s.name), ["brand-book-share"])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: [] }, servable).map((t) => t.name), [CONTEXT_TOOL.name])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: ["brand-book-share"] }, servable).map((t) => t.name), [CONTEXT_TOOL.name, skillToolName("brand-book-share")])
+  assert.deepEqual(catalogSkills("not json"), [])
+  // The owner, on his instruction: every active skill that is not client-sealed, exam or pin or not (founder, 2026-11-30).
+  assert.deepEqual(servableSkills(catalog, new Set(), true).map((s) => s.name).sort(), ["brand-book-share", "chief-of-staff", "meta-account-governance"])
+})
+
+test("create_task: one task assigned to the caller, with a TSK reference, an agent_task and its ledger, in one transaction", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_meta").set("ref_counter_TSK", { next: 151 })
+  const out = await createConnectorTask(workDeps(db), ME, { title: "  Reply to   the venue about load-in ", description: "From the true-up.", due_date: "2026-12-02", priority: "high", skill_version: "1.3.0", source_key: "thread-abc" })
+  assert.deepEqual(out, { ref: "TSK-151", id: "task1" })
+  const task = db.get<Record<string, unknown>>("crm_tasks", "task1")!
+  assert.equal(task.title, "Reply to the venue about load-in")
+  assert.equal(task.assigned_to, "Marcos")
+  assert.equal(task.source, "connector")
+  assert.equal(task.status, "not_started")
+  assert.equal((task.connector as Record<string, unknown>).skill_version, "chief-of-staff@1.3.0")
+  assert.equal((task.connector as Record<string, unknown>).by, "founder")
+  assert.match(String((task.connector as Record<string, unknown>).source_key), /^[a-f0-9]{64}$/)
+  assert.equal((db.get<Record<string, unknown>>("crm_meta", "ref_counter_TSK")!).next, 152)
+  const agent = db.task("connector-task1")!
+  assert.equal(agent.state, "done")
+  assert.equal(agent.requestedBy, "founder")
+  assert.equal(agent.objective, "connector-create-task")
+  const entries = db.entries("connector-task1")
+  assert.deepEqual(entries.map((e) => e.kind), ["task_created", "run_started", "edit_applied"])
+  assert.equal(entries[2].refs?.record, "crm_tasks:task1")
+  assert.equal(verifyChain(entries).ok, true)
+  // Polí's pass treats it as already raised.
+  assert.equal(routeTask(taskView("task1", task), NOW)?.path, "handled-elsewhere")
+
+  // The same item again, while that task is open: refused, nothing written.
+  await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "Reply to the venue", skill_version: "1.3.0", source_key: "thread-abc" }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
+  // The same key from another person is another item.
+  const other = await createConnectorTask(workDeps(db, { newId: () => "task9" }), STAFF, { title: "Their own follow-up", skill_version: "1.3.0", source_key: "thread-abc" })
+  assert.equal(other.ref, "TSK-152")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "task9")!.assigned_to, "Staff Person")
+})
+
+test("create_task: input is checked, and nothing is written when it fails", async () => {
+  const db = new MemoryAgentDb()
+  const bad: [Record<string, unknown>, RegExp][] = [
+    [{ title: "ok title", skill_version: "latest" }, /skill_version/],
+    [{ title: "x", skill_version: "1.3.0" }, /title/],
+    [{ title: "a".repeat(141), skill_version: "1.3.0" }, /140/],
+    [{ title: "ok title", skill_version: "1.3.0", due_date: "12/02/2026" }, /YYYY-MM-DD/],
+    [{ title: "ok title", skill_version: "1.3.0", priority: "asap" }, /priority/],
+    [{ title: "ok title", skill_version: "1.3.0", brand: "Vemosvamos" }, /brand/],
+  ]
+  for (const [input, msg] of bad) await assert.rejects(createConnectorTask(workDeps(db), ME, input as never), msg)
+  assert.equal(db.col("crm_tasks").size, 0)
+  assert.equal(db.col(AGENT_TASKS_COLLECTION).size, 0)
+  assert.equal(checkCreate({ title: "ok title", skill_version: "chief-of-staff@1.3.0" }, "founder").skillVersion, "chief-of-staff@1.3.0")
+})
+
+test("save_draft: only on the caller's own open task, by reference; kept with its hash and the earlier version; ledger draft_queued", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("t142", { ref: "TSK-142", title: "Reply to Jane", assigned_to: "Marcos", status: "in_progress" })
+  db.col("crm_tasks").set("t143", { ref: "TSK-143", title: "Someone else's", assigned_to: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("t144", { ref: "TSK-144", title: "Closed", assigned_to: "Marcos", status: "completed" })
+  const deps = workDeps(db)
+
+  const first = await saveConnectorDraft(deps, ME, { ref: "tsk-142", subject: "Load-in", body: "Hi Jane,\n\nThursday works.\n\nSent by Polí🧸", skill_version: "1.3.0" })
+  assert.equal(first.ref, "TSK-142")
+  assert.equal(first.hash, draftHash("Load-in", "Hi Jane,\n\nThursday works.\n\nSent by Polí🧸"))
+  const second = await saveConnectorDraft(workDeps(db, { now: () => "2026-11-30T18:05:00.000Z" }), ME, { ref: "TSK-142", body: "Hi Jane, Friday instead?", skill_version: "1.3.0" })
+  const stored = db.get<Record<string, unknown>>("crm_tasks", "t142")!.reply_draft as ReplyDraft
+  assert.equal(stored.body, "Hi Jane, Friday instead?")
+  assert.equal(stored.by, "founder")
+  assert.equal(stored.skill_version, "chief-of-staff@1.3.0")
+  assert.equal(stored.hash, second.hash)
+  assert.equal(stored.previous?.[0].hash, first.hash)
+
+  const drafts = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === "connector-save-draft")
+  assert.equal(drafts.length, 2)
+  for (const t of drafts) {
+    const e = db.entries(t.id)
+    assert.deepEqual(e.map((x) => x.kind), ["task_created", "run_started", "draft_queued"])
+    assert.equal(e[2].refs?.record, "crm_tasks:t142")
+    assert.match(String(e[2].hashes?.draft), /^[a-f0-9]{64}$/)
+    assert.equal(t.state, "done")
+  }
+
+  for (const [ref, code] of [["TSK-143", "not-yours"], ["TSK-144", "closed"], ["TSK-999", "not-found"]] as const) {
+    await assert.rejects(saveConnectorDraft(deps, ME, { ref, body: "x", skill_version: "1.3.0" }), (e: unknown) => e instanceof WorkRefused && e.code === code, ref)
+  }
+  await assert.rejects(saveConnectorDraft(deps, ME, { ref: "t142", body: "x", skill_version: "1.3.0" }), /task reference/)
+  await assert.rejects(saveConnectorDraft(deps, ME, { ref: "OPP-12", body: "x", skill_version: "1.3.0" }), /task reference/)
+  assert.equal((db.get<Record<string, unknown>>("crm_tasks", "t143")!).reply_draft, undefined)
+})
+
+test("my_open_tasks: the caller's own open tasks only", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("a", { ref: "TSK-2", title: "Mine, later", assigned_to: "Marcos", status: "not_started", due_date: "2026-12-09" })
+  db.col("crm_tasks").set("b", { ref: "TSK-3", title: "Mine, sooner", assigned_to: "marcos ", status: "in_progress", due_date: "2026-12-01", reply_draft: { body: "x" } })
+  db.col("crm_tasks").set("c", { ref: "TSK-4", title: "Mine, done", assigned_to: "Marcos", status: "completed" })
+  db.col("crm_tasks").set("d", { ref: "TSK-5", title: "Theirs", assigned_to: "Staff Person", status: "not_started" })
+  const rows = openTaskRows([...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })), "Marcos")
+  assert.deepEqual(rows.map((r) => [r.ref, r.has_draft]), [["TSK-3", true], ["TSK-2", false]])
+  assert.deepEqual(Object.keys(rows[0]).sort(), ["description", "due_date", "has_draft", "id", "priority", "ref", "source", "status", "title"])
+  assert.deepEqual(openTaskRows([...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })), "Marcos", "tsk 2").map((r) => r.ref), ["TSK-2"])
+})
+
+test("working tools obey the switch and the hourly limit, writing nothing when refused", async () => {
+  const db = new MemoryAgentDb()
+  const input = { title: "A follow-up", skill_version: "1.3.0" }
+  await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "stopped")
+  await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: false, skills: {} }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "skill-off")
+  await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: false, skills: { "chief-of-staff": "off" } }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "skill-off")
+  assert.equal(db.col("crm_tasks").size, 0)
+  // Works in proof and in draft.
+  await createConnectorTask(workDeps(db, { newId: () => "p1" }), ME, input)
+  await createConnectorTask(workDeps(db, { newId: () => "d1", controls: async () => ({ stopped: false, skills: { "chief-of-staff": "draft" } }) }), ME, input)
+  assert.equal(db.col("crm_tasks").size, 2)
+
+  const recent = Array.from({ length: WRITES_PER_HOUR }, (_, i) => ({ requestedBy: "founder", objective: i % 2 ? "connector-create-task" : "connector-save-draft", createdAt: "2026-11-30T17:30:00.000Z" }))
+  assert.equal(writesInLastHour([...recent, { requestedBy: "founder", objective: "connector-create-task", createdAt: "2026-11-30T16:59:59.000Z" }, { requestedBy: "member:x", objective: "connector-create-task", createdAt: NOW }, { requestedBy: "founder", objective: "poli-finding", createdAt: NOW }], "founder", NOW), WRITES_PER_HOUR)
+  await assert.rejects(createConnectorTask(workDeps(db, { recentTasks: async () => recent }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "rate-limited")
+  assert.equal(db.col("crm_tasks").size, 2)
+  assert.equal(workAllowed({ stopped: false, skills: { "chief-of-staff": "proof" } }), null)
+})
+
+test("the route registers only connectorToolsFor's list, and the working tools carry no send", () => {
+  const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
+  assert.ok(route.includes("connectorToolsFor(p.caller, p.servable)"))
+  assert.ok(!/\btoolsFor\(/.test(route.replace(/connectorToolsFor\(/g, "")), "the Ask panel's list is not served")
+  for (const f of ["lib/connector-434/work.ts", "lib/connector-434/work-server.ts"]) {
+    const src = readFileSync(f, "utf8")
+    for (const banned of ["sendApproval", "sendApprovedEmail", "resend", "mailchimp", "stripe"]) assert.ok(!src.toLowerCase().includes(banned.toLowerCase()), `${f}: ${banned}`)
+  }
+})
+
+test("save_draft keeps the Gmail thread link, and only a mail.google.com one", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Reply", assigned_to: "Marcos", status: "not_started" })
+  const thread = "https://mail.google.com/mail/u/0/#inbox/FMfcgzQXJWDsKphJ"
+  await saveConnectorDraft(workDeps(db), ME, { ref: "TSK-1", body: "Hi", skill_version: "1.4.0", thread_url: thread })
+  assert.equal(savedDraftOf(db.get<Record<string, unknown>>("crm_tasks", "t1")!.reply_draft)?.threadUrl, thread)
+  // A later save without the link keeps it.
+  await saveConnectorDraft(workDeps(db, { now: () => "2026-11-30T18:01:00.000Z" }), ME, { ref: "TSK-1", body: "Hi again", skill_version: "1.4.0" })
+  assert.equal(savedDraftOf(db.get<Record<string, unknown>>("crm_tasks", "t1")!.reply_draft)?.threadUrl, thread)
+  await assert.rejects(saveConnectorDraft(workDeps(db), ME, { ref: "TSK-1", body: "Hi", skill_version: "1.4.0", thread_url: "https://evil.example.com/x" }), /mail\.google\.com/)
+  assert.equal(savedDraftOf({ body: "x", thread_url: "javascript:alert(1)" })?.threadUrl, undefined)
+})
+
+test("log_sent_email (founder, 2026-11-30: his instruction is the approval): stores the email in full, completes the task, writes the ledger; a repeat changes nothing", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("t142", { ref: "TSK-142", title: "Reply to Jane", assigned_to: "Marcos", status: "in_progress", reply_draft: { body: "Hi Jane", by: "founder" } })
+  db.col("crm_tasks").set("t143", { ref: "TSK-143", title: "Theirs", assigned_to: "Staff Person", status: "not_started" })
+  const sent = { ref: "TSK-142", to: ["Jane@Example.com"], subject: "Re: Load-in", text: "Hi Jane,\n\nThursday works.\n\nSent by Polí🧸", sent_at: "2026-11-30T17:58:00Z", gmail_message_id: "18c2f0a9b7d1e3f4", thread_url: "https://mail.google.com/mail/u/0/#sent/18c2f0a9b7d1e3f4", skill_version: "1.4.0" }
+  const out = await logSentEmail(workDeps(db), ME, sent)
+  assert.equal(out.completed, true)
+  assert.equal(out.repeat, false)
+  // The message record: the whole text, from the caller's own address, to the recipient, carried by Gmail.
+  const message = db.get<Record<string, unknown>>("crm_activities", out.activity)!
+  assert.equal(message.body, sent.text)
+  const email = message.email as Record<string, unknown>
+  assert.equal(email.from, "founder@434media.com")
+  assert.deepEqual(email.to, ["jane@example.com"])
+  assert.equal(email.provider, "gmail")
+  assert.equal(email.path, "assistant_reply")
+  assert.equal((message.contact as Record<string, unknown>).email, "jane@example.com")
+  // The task: completed, with where the email is, and no body.
+  const task = db.get<Record<string, unknown>>("crm_tasks", "t142")!
+  assert.equal(task.status, "completed")
+  const mark = task.sent as Record<string, unknown>
+  assert.equal(mark.activity, out.activity)
+  assert.equal(mark.body, undefined)
+  assert.equal(sentOf(mark)?.threadUrl, sent.thread_url)
+  // The ledger: a `sent` entry naming the task and the message record, with the hash only.
+  const ledger = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === "connector-log-sent")
+  assert.equal(ledger.length, 1)
+  const entries = db.entries(ledger[0].id)
+  assert.deepEqual(entries.map((e) => e.kind), ["task_created", "run_started", "sent"])
+  assert.equal(entries[2].refs?.activity, out.activity)
+  assert.equal(entries[2].refs?.record, "crm_tasks:t142")
+  assert.equal(verifyChain(entries).ok, true)
+  assert.ok(!JSON.stringify(entries).includes("Jane"), "no words or addresses in the ledger")
+
+  // The same send logged again: nothing new.
+  const again = await logSentEmail(workDeps(db), ME, sent)
+  assert.equal(again.repeat, true)
+  assert.equal(db.col("crm_activities").size, 1)
+  assert.equal([...db.col(AGENT_TASKS_COLLECTION).values()].filter((t) => (t as AgentTask).objective === "connector-log-sent").length, 1)
+
+  // Not on someone else's task; checked input; the switch refuses.
+  await assert.rejects(logSentEmail(workDeps(db), ME, { ...sent, ref: "TSK-143", gmail_message_id: "18c2f0a9b7d1e3f5" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  await assert.rejects(logSentEmail(workDeps(db), ME, { ...sent, to: ["not an address"] }), /not an email address/)
+  await assert.rejects(logSentEmail(workDeps(db), ME, { ...sent, sent_at: "2026-12-30T00:00:00Z" }), /sent_at/)
+  await assert.rejects(logSentEmail(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME, { ...sent, gmail_message_id: "18c2f0a9b7d1e3f6" }), (e: unknown) => e instanceof WorkRefused && e.code === "stopped")
+  // A message that cannot be stored completes nothing.
+  db.col("crm_tasks").set("t150", { ref: "TSK-150", title: "Another", assigned_to: "Marcos", status: "not_started" })
+  await assert.rejects(logSentEmail(workDeps(db, { recordMessage: async () => ({ recorded: false, error: "down" }) }), ME, { ...sent, ref: "TSK-150", gmail_message_id: "18c2f0a9b7d1e3f7" }), (e: unknown) => e instanceof WorkRefused && e.code === "record-failed")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "t150")!.status, "not_started")
+})
+
+test("my_open_tasks carries can_send: false while Stop all is on or Chief of Staff is off", async () => {
+  const db = new MemoryAgentDb()
+  assert.equal((await listMyOpenTasks(workDeps(db), ME)).can_send, true)
+  assert.equal((await listMyOpenTasks(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME)).can_send, false)
+  assert.equal((await listMyOpenTasks(workDeps(db, { controls: async () => ({ stopped: false, skills: { "chief-of-staff": "off" } }) }), ME)).can_send, false)
 })

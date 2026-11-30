@@ -43,6 +43,8 @@ export interface MessageInput {
   createdBy?: string
   broadcast?: { label?: string; personalized: string[] }
   redactions?: string[]
+  /** Who carried it. Resend unless the person's own assistant sent it from their Gmail. */
+  provider?: "resend" | "gmail"
 }
 
 export interface MessageRecord {
@@ -154,7 +156,7 @@ export function buildMessageRecord(m: MessageInput): MessageRecord {
       cc,
       subject: m.subject,
       message_id: m.messageId,
-      provider: "resend",
+      provider: m.provider ?? "resend",
       reply_to: m.replyTo ? addressOf(m.replyTo) || undefined : undefined,
       path: m.path,
       html,

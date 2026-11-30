@@ -5,8 +5,9 @@ import { AGENT_LEDGER_COLLECTION, AGENT_TASKS_COLLECTION, advance, buildEntry, n
 
 /**
  * Made-up records for the staging store, c434-staging, so a preview's admin has something to show: content posts (one
- * of them a video post), leads, contacts, two roster members, and one website arrival with an agent's reply draft waiting
- * for a decision, so the People Inbox shows its "Draft ready" drawer. Nothing here is a real person, company or post:
+ * of them a video post), leads, contacts, two roster members, one website arrival with an agent's reply draft waiting
+ * for a decision, so the People Inbox shows its "Draft ready" drawer, and one task with a reply draft saved through the
+ * 434 connector, so To do shows its draft-on-task row. Nothing here is a real person, company or post:
  * every address is on example.com (RFC 2606), every phone a 555 number, and every company invented.
  *
  * Writes go to c434-staging and nowhere else: `writeStagingSeed` refuses any other project before it touches the
@@ -39,7 +40,7 @@ function claimId(email: string): string {
  * The seed records. `origin` is the deployment the video is served from (the site's own public hero clip), so the
  * video post plays on that preview; `now` fixes the dates for a test.
  */
-export function buildStagingSeed(opts: { origin: string; now?: Date }): SeedDoc[] {
+export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: string }): SeedDoc[] {
   const now = opts.now ?? new Date()
   const iso = now.toISOString()
   const day = (offset: number) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10)
@@ -139,7 +140,66 @@ export function buildStagingSeed(opts: { origin: string; now?: Date }): SeedDoc[
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso)]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder")]
+}
+
+/**
+ * One made-up open task with a reply draft saved through the 434 connector's `save_draft` (Polí slice 2), so To do on
+ * a preview shows its draft-on-task row and drawer. It is assigned to the person who runs the seed (the route passes
+ * their roster name), so it shows under the Tasks page's default filter, as a task their assistant made would. The
+ * actor is "founder", as the connector records the founder; the founder's To do lists founder-saved drafts.
+ */
+function savedDraftTasks(iso: string, due: string, assignee: string): SeedDoc[] {
+  const subject = "Re: [Staging] Load-in time for Thursday"
+  const body = "Hi Casey,\n\nThursday at 2 PM works for load-in. We'll have two crew on site.\n\nSent by Polí🧸"
+  // A search in the person's own Gmail for the made-up subject: Open in Gmail goes somewhere harmless.
+  const thread = "https://mail.google.com/mail/u/0/#search/%5BStaging%5D"
+  const hash = createHash("sha256").update(`${subject}\n\n${body}`).digest("hex")
+  const sentSubject = "Re: [Staging] Venue walkthrough"
+  const sentBody = "Hi Morgan,\n\nFriday at 10 AM works for the walkthrough.\n\nSent by Polí🧸"
+  const sentHash = createHash("sha256").update(`${sentSubject}\n\n${sentBody}`).digest("hex")
+  return [{
+    collection: "crm_tasks",
+    id: "seed-task-saved-draft",
+    data: {
+      seed: SEED_MARK,
+      ref: "TSK-9001",
+      title: "[Staging] Reply to Casey Example about load-in",
+      description: "A made-up task with a saved reply draft, for the To do preview.",
+      assigned_to: assignee,
+      assigned_by: assignee,
+      status: "not_started",
+      priority: "medium",
+      due_date: due,
+      source: "connector",
+      connector: { by: "founder", skill_version: "chief-of-staff@1.4.0" },
+      reply_draft: { subject, body, skill_version: "chief-of-staff@1.4.0", thread_url: thread, by: "founder", saved_at: iso, hash },
+      created_at: iso,
+      updated_at: iso,
+    },
+  }, {
+    // A task whose reply was sent on the person's instruction and logged (log_sent_email): completed, with its Sent mark.
+    collection: "crm_tasks",
+    id: "seed-task-sent-reply",
+    data: {
+      seed: SEED_MARK,
+      ref: "TSK-9002",
+      title: "[Staging] Reply to Morgan Sample about the walkthrough",
+      description: "A made-up task whose reply was sent from Gmail on instruction and logged, for the preview.",
+      assigned_to: assignee,
+      assigned_by: assignee,
+      status: "completed",
+      completed_date: iso,
+      priority: "medium",
+      due_date: due,
+      source: "connector",
+      connector: { by: "founder", skill_version: "chief-of-staff@1.4.0" },
+      reply_draft: { subject: sentSubject, body: sentBody, skill_version: "chief-of-staff@1.4.0", thread_url: thread, by: "founder", saved_at: iso, hash: sentHash },
+      sent: { at: iso, by: "founder", activity: "seed-message-sent-reply", to: ["morgan@example.com"], subject: sentSubject, hash: sentHash, message_key: "seed", skill_version: "chief-of-staff@1.4.0", thread_url: thread },
+      created_at: iso,
+      updated_at: iso,
+    },
+  }]
 }
 
 /**

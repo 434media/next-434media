@@ -38,6 +38,8 @@ import { RecordRef } from "./RecordRef"
 import { useSelectRecordWhileOpen } from "@/lib/selected-record"
 import { useTeamMembers } from "@/hooks/useTeamMembers"
 import { Combobox } from "./Combobox"
+import { SavedReplyDraft, SentReply } from "@/components/admin/review/SavedReplyDraft"
+import { savedDraftOf, sentOf } from "@/lib/connector-434/draft-view"
 
 // Simplified opportunity type for selection
 interface OpportunityOption {
@@ -162,6 +164,8 @@ export function TaskDetailDrawer({
   // sections (comments, attachments, links, created-by) are only meaningful once
   // the task exists, so they're hidden while creating.
   const isNew = !task.id
+  const savedDraft = savedDraftOf((task as unknown as { reply_draft?: unknown }).reply_draft)
+  const sent = sentOf((task as unknown as { sent?: unknown }).sent)
 
   const dueDateStatus = getDueDateStatus(task.due_date, task.status)
 
@@ -268,6 +272,11 @@ export function TaskDetailDrawer({
                     placeholder="Task description..."
                   />
                 </div>
+
+                {/* A reply draft saved on this task through the 434 connector (save_draft, Polí slice 2): read here in
+                    full and copied, never sent from the admin. */}
+                {!isNew && sent && <SentReply sent={sent} />}
+                {!isNew && savedDraft && !sent && <SavedReplyDraft draft={savedDraft} withButtons />}
 
                 {/* Created-by / date — reference metadata, only meaningful once the
                     task exists. Shown as a muted line, not disabled inputs. */}

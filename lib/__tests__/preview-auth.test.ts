@@ -189,7 +189,7 @@ test("the seed writes to c434-staging and refuses every other project before tou
   const counts = await writeStagingSeed(f.db, STAGING_PROJECT_ID, docs)
   assert.equal(f.writes.length, docs.length)
   assert.equal(f.commits(), 1)
-  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_team_members", "leads"])
+  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_tasks", "crm_team_members", "leads"])
 })
 
 test("the seed is made-up data only, marked, warm-sourced, and includes a video post", () => {
@@ -215,4 +215,19 @@ test("the seed is made-up data only, marked, warm-sourced, and includes a video 
   assert.equal(docs.find((d) => d.collection === "agent_tasks")!.data.state, "awaiting_review")
   const roles = docs.filter((d) => d.collection === "crm_team_members").map((d) => d.data.role)
   assert.ok(!roles.includes("crm_super_admin") && !roles.includes("full_admin"), "seeded roster members hold narrow roles only")
+})
+
+test("the seed's saved-draft task belongs to whoever seeds it, so the Tasks page's own filter shows it", () => {
+  const find = (docs: ReturnType<typeof buildStagingSeed>) => docs.find((d) => d.collection === "crm_tasks" && d.id === "seed-task-saved-draft")!
+  const mine = find(buildStagingSeed({ origin: "https://preview.example.com", assignee: "434mediamgr+staging" }))
+  assert.equal(mine.data.assigned_to, "434mediamgr+staging")
+  assert.equal(mine.data.status, "not_started")
+  const draft = mine.data.reply_draft as Record<string, unknown>
+  assert.equal(draft.by, "founder")
+  assert.ok(String(draft.body).length > 20 && String(draft.subject).length > 5)
+  assert.equal(find(buildStagingSeed({ origin: "https://preview.example.com" })).data.assigned_to, "Founder")
+  assert.match(String(draft.thread_url), /^https:\/\/mail\.google\.com\//)
+  const sent = buildStagingSeed({ origin: "https://preview.example.com", assignee: "434mediamgr+staging" }).find((d) => d.id === "seed-task-sent-reply")!
+  assert.equal(sent.data.status, "completed")
+  assert.equal((sent.data.sent as Record<string, unknown>).by, "founder")
 })
