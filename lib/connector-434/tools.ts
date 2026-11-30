@@ -42,6 +42,8 @@ export interface Caller434 {
   skills: string[]
   /** The assistant client the call came through ("claude", "chatgpt"), from the token's client; logged with each call. */
   client?: string
+  /** The owner (lib/connector-434/permissions.ts isConnectorOwner): the only caller offered OWNER_READ_TOOLS. */
+  owner?: boolean
 }
 
 export interface Tool434 {
@@ -180,9 +182,33 @@ export interface SkillTool434 extends Tool434 {
  * The tools the 434 connector registers for one caller: the context tool to everyone; the working tools to a holder of
  * `chief-of-staff`; and each servable catalog skill the caller holds. The Ask panel's tools are never served here.
  */
+/**
+ * The owner's own CRM records and finance, read only (Polí slice 3; founder, 2026-12-01: "approve", decision A;
+ * Security Policy 1.10 §7.1: the founder, through a sign-in tied to him, may receive his own CRM records). The same
+ * readers as the Ask panel's (lib/ask/server.ts liveAskData), as he may see them in the admin. Client-sealed material
+ * stays in the admin. Offered to the owner alone.
+ */
+export const OWNER_READ_TOOLS: Tool434[] = [
+  {
+    name: "find",
+    title: "Find in the CRM",
+    description: "The owner only. Find people, organizations, opportunities and tasks in the 434 CRM by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Returns ids, references and a few fields each, as the owner sees them in the admin. Read only.",
+    readOnly: true,
+    class: "read",
+  },
+  {
+    name: "finance_snapshot",
+    title: "Finance snapshot",
+    description: "The owner only. The admin Finance page's QuickBooks snapshot: cash, receivables and payables with ageing, profit year to date, month by month, and costs. Read only: nothing here moves money.",
+    readOnly: true,
+    class: "read",
+  },
+]
+
 export function connectorToolsFor(caller: Caller434 | null, servable: { name: string; version: string | null; description: string }[] = []): (Tool434 | SkillTool434)[] {
   if (!caller) return []
   const work = caller.skills.includes(WORK_TOOLS_SKILL) ? WORK_TOOLS : []
+  const reads = caller.owner ? OWNER_READ_TOOLS : []
   const skills = servable
     .filter((s) => caller.skills.includes(s.name))
     .map((s): SkillTool434 => ({
@@ -193,7 +219,7 @@ export function connectorToolsFor(caller: Caller434 | null, servable: { name: st
       class: "read",
       skill: s.name,
     }))
-  return [CONTEXT_TOOL, ...work, ...skills]
+  return [CONTEXT_TOOL, ...work, ...reads, ...skills]
 }
 
 /** The tools one caller is offered: the context tool to everyone, the Ask tools only to a holder of `admin-ask`. */

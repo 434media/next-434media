@@ -108,10 +108,32 @@ async function personOf(base: Caller434): Promise<Person> {
   const candidates = catalog.filter((c) => skills.includes(c.name))
   const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
   return {
-    caller: { ...base, skills },
+    caller: { ...base, skills, ...(owner ? { owner: true } : {}) },
     work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase() } : null,
     servable: servableSkills(candidates, new Set(pins.keys()), owner),
     pins,
+  }
+}
+
+/**
+ * An owner read (Polí slice 3): the Ask panel's readers, as the owner sees the admin. The session is the connector's
+ * verified sign-in (Auth0 token, allow-listed subject, the admin gate), so the founder guard sees a verified address.
+ * Logged by tool only, never what was read.
+ */
+async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/run").AskData) => Promise<unknown>) {
+  if (!p.caller.owner) {
+    log(tool, p.caller, { refused: "not-owner" })
+    return text({ error: "Only the owner can read the CRM through the connector." }, true)
+  }
+  try {
+    const [{ liveAskData }, { viewerOf }] = await Promise.all([import("@/lib/ask/server"), import("@/lib/core-model/route-helpers")])
+    const session = { email: p.caller.email, name: "", role: p.caller.role as never, authProvider: "google" as never, emailVerified: true }
+    const out = await fn(liveAskData(session, await viewerOf(session)))
+    log(tool, p.caller)
+    return text(out)
+  } catch (error) {
+    console.error(`[connector-434] ${tool} failed:`, error instanceof Error ? error.message : error)
+    return text({ error: "That could not be read." }, true)
   }
 }
 
@@ -212,6 +234,16 @@ function serverFor(p: Person) {
         }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat })))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
+      } else if (tool.name === "find") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            query: z.string().min(1).max(200).describe("Words to look for, or a reference such as TSK-142 or OPP-1045."),
+            kinds: z.array(z.enum(["people", "organizations", "opportunities", "tasks"])).optional().describe("Which kinds of record; all when omitted."),
+          }),
+        }, async ({ query, kinds }) => ownerRead(tool.name, p, async (data) => data.find(query, kinds?.length ? kinds : ["people", "organizations", "opportunities", "tasks"])))
+      } else if (tool.name === "finance_snapshot") {
+        server.registerTool(tool.name, meta, async () => ownerRead(tool.name, p, async (data) => data.finance!()))
       }
     }
   })
