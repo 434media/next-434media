@@ -13,7 +13,7 @@ export const maxDuration = 800
  * written when the run starts and after every case, so a run that hits the time limit keeps what it finished.
  *
  * GET returns the newest kept reports, or one with `?id=`.
- * Body: { suite: "intake-qualification" | "admin-ask", ref?: "main" | <commit>,
+ * Body: { suite: "intake-qualification" | "admin-ask" | "poli-answer-key", ref?: "main" | <commit>,
  *         model?: <slug>, only?: string[], estimate?: true, confirmedOver?: true }
  * A whole suite can take longer than one function allows; `only` runs a batch of cases.
  *
@@ -23,7 +23,9 @@ export const maxDuration = 800
  * share a $5 monthly cap, checked before any model call; at or over it, or when the spend cannot be read, nothing runs.
  * Every call is recorded under the kind `engine-exam`, so the cap can count it.
  */
-const SUITES: Record<string, string> = { "intake-qualification": "434-intake-qualification", "admin-ask": "admin-ask" }
+// poli-answer-key: Polí slice 3, decision D (founder, 2026-12-01: "approve"): the Chief of Staff gate (SOP §7), run once
+// to see where it stands before the parallel run's two weeks count.
+const SUITES: Record<string, string> = { "intake-qualification": "434-intake-qualification", "admin-ask": "admin-ask", "poli-answer-key": "chief-of-staff" }
 
 export async function POST(req: Request) {
   const auth = await requireFounder("POST /api/admin/engine/exam")
