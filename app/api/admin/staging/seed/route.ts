@@ -51,7 +51,7 @@ export async function GET() {
   const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Staging seed</title></head>
 <body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem">
 <h1 style="font-size:1.25rem">Load made-up staging data</h1>
-<p>Writes invented content posts (one video), leads, contacts, two roster members, a website arrival with a reply draft, and one task assigned to you with a saved reply draft to <b>c434-staging</b>. Running it again overwrites the same records.</p>
+<p>Writes invented content posts (one video), leads, contacts, two roster members, a website arrival with a reply draft, one task assigned to you with a saved reply draft, and a finished made-up trip with its final itinerary (/travel/seed-staging-trip/tester) to <b>c434-staging</b>. Running it again overwrites the same records.</p>
 <form method="post"><button type="submit" style="padding:.6rem 1.2rem;font-size:1rem">Load staging data</button></form>
 </body></html>`
   return new NextResponse(html, { headers: { "content-type": "text/html; charset=utf-8" } })

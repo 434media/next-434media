@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import { getTravelAccess } from "@/lib/travel/auth"
-import { getTravelItinerary } from "@/lib/travel/airtable"
+import { loadTravelItinerary } from "@/lib/travel/itinerary"
 import { getTravelProject } from "@/lib/firestore-travel-projects"
 
 export const dynamic = "force-dynamic"
@@ -16,13 +16,7 @@ export async function GET(
   if (!viewer) return NextResponse.json({ error: "unauthorized" }, { status: 401 })
 
   try {
-    const payload = await getTravelItinerary({
-      baseId: config.project.airtableBaseId,
-      projectSlug,
-      travelerSlug,
-      startDate: config.project.startDate,
-      endDate: config.project.endDate,
-    })
+    const payload = await loadTravelItinerary(config.project, travelerSlug)
     return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } })
   } catch (error) {
     console.error("[travel] itinerary sync failed", error)

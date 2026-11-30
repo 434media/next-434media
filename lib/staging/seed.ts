@@ -140,7 +140,7 @@ export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: 
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder")]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder"), ...frozenTrip(iso)]
 }
 
 /**
@@ -273,6 +273,82 @@ function draftWaiting(iso: string): SeedDoc[] {
       },
     },
   ]
+}
+
+/**
+ * A finished, made-up filming trip with its frozen itinerary (lib/firestore-travel-itineraries.ts), so a preview's
+ * admin can open /travel/seed-staging-trip/tester and see a final itinerary: one flight, one hotel and one shoot with an
+ * editor note. Invented throughout; the trip is in the past, so the page reads it as final.
+ */
+export const SEED_TRAVEL_PROJECT = "seed-staging-trip"
+function frozenTrip(iso: string): SeedDoc[] {
+  return [{
+    collection: "travel_projects",
+    id: SEED_TRAVEL_PROJECT,
+    data: {
+      seed: SEED_MARK,
+      client: "Example Ventures",
+      purpose: "[Staging] Filming trip",
+      year: 2026,
+      startDate: "2026-01-12",
+      endDate: "2026-01-14",
+      airtableBaseId: "",
+      travelers: {
+        tester: {
+          name: "Staging Tester",
+          displayName: "Staging Tester",
+          routeStops: [
+            { code: "SAT", city: "San Antonio", dates: "Jan 12", home: true },
+            { code: "ORD", city: "Chicago", dates: "Jan 12–14" },
+            { code: "SAT", city: "San Antonio", dates: "Jan 14", home: true },
+          ],
+        },
+      },
+      created_at: iso,
+      updated_at: iso,
+    },
+  }, {
+    collection: `travel_projects/${SEED_TRAVEL_PROJECT}/itinerary`,
+    id: "final",
+    data: {
+      seed: SEED_MARK,
+      frozenAt: iso,
+      source: "staging-seed",
+      days: [
+        {
+          id: "seed-day-1",
+          date: "2026-01-12",
+          dayType: "Travel",
+          events: [
+            {
+              id: "seed-flight-1", kind: "flight", departureAt: "2026-01-12T14:00:00.000Z", arrivalAt: "2026-01-12T16:30:00.000Z",
+              origin: "SAT", destination: "ORD", carrier: "Example Air", flightNumbers: "EX123", confirmation: "STG001",
+              bookingReference: "", connection: "", amexBooking: "", checkedBag: "Expected", notes: "[Staging] A made-up flight.",
+            },
+            {
+              id: "seed-hotel-1", kind: "hotel", checkInAt: "2026-01-12T21:00:00.000Z", checkOutAt: "2026-01-14T17:00:00.000Z",
+              name: "Example Hotel Chicago", address: "100 Example St, Chicago, IL", confirmation: "STG-H-002", bookingReference: "",
+              roomType: "King", reservationUnder: "Staging Tester", authorizedGuest: "", notes: "[Staging] A made-up stay.",
+            },
+          ],
+        },
+        {
+          id: "seed-day-2",
+          date: "2026-01-13",
+          dayType: "Filming",
+          events: [
+            {
+              id: "seed-shoot-1", intakeId: "seed-shoot-1", kind: "shoot", company: "Example Robotics",
+              startAt: "2026-01-13T15:00:00.000Z", endAt: "2026-01-13T17:00:00.000Z", location: "200 Sample Ave, Chicago, IL",
+              mapUrl: "", contactName: "Casey Example", contactPhone: "(210) 555-0142", intervieweeName: "Morgan Sample",
+              intervieweeLinkedIn: "", questions: ["[Staging] What are you building?", "[Staging] Why now?"],
+              editorNotes: [{ id: "seed-note-1", body: "[Staging] Good light by the window.", author: "Staging Tester", createdAt: "2026-01-13T18:00:00.000Z" }],
+            },
+          ],
+        },
+      ],
+    },
+  }]
 }
 
 /** The smallest Firestore surface the writer needs, so a test can pass a fake. */

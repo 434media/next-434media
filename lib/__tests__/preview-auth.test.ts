@@ -189,7 +189,7 @@ test("the seed writes to c434-staging and refuses every other project before tou
   const counts = await writeStagingSeed(f.db, STAGING_PROJECT_ID, docs)
   assert.equal(f.writes.length, docs.length)
   assert.equal(f.commits(), 1)
-  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_tasks", "crm_team_members", "leads"])
+  assert.deepEqual(Object.keys(counts).sort(), ["agent_ledger", "agent_tasks", "contact_forms", "crm_content_posts", "crm_people", "crm_person_emails", "crm_send_approvals", "crm_tasks", "crm_team_members", "leads", "travel_projects", "travel_projects/seed-staging-trip/itinerary"])
 })
 
 test("the seed is made-up data only, marked, warm-sourced, and includes a video post", () => {
@@ -200,7 +200,8 @@ test("the seed is made-up data only, marked, warm-sourced, and includes a video 
   for (const a of addresses) assert.match(a, /@example\.com$/, `only reserved example.com addresses: ${a}`)
   for (const d of docs) {
     assert.equal(d.data.seed, SEED_MARK, `${d.collection}/${d.id} is marked`)
-    if (d.collection !== "crm_person_emails") assert.match(d.id, /^seed-/)
+    // The email claims are keyed by the address's hash, and a frozen itinerary is always `final` under its project.
+    if (d.collection !== "crm_person_emails" && !d.collection.endsWith("/itinerary")) assert.match(d.id, /^seed-/)
   }
   for (const lead of docs.filter((d) => d.collection === "leads")) {
     assert.ok(["manual", "web", "event"].includes(lead.data.source as string), "no cold source")

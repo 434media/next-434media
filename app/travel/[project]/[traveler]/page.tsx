@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
 import { notFound, redirect } from "next/navigation"
-import { getTravelItinerary } from "@/lib/travel/airtable"
+import { loadTravelItinerary } from "@/lib/travel/itinerary"
 import { canReadEditorNotes, getTravelAccess } from "@/lib/travel/auth"
 import { getTravelProject } from "@/lib/firestore-travel-projects"
 import TravelItinerary from "@/components/travel/TravelItinerary"
@@ -37,13 +37,7 @@ export default async function TravelPage({
   if (!viewer) {
     redirect(`/travel/sign-in?next=${encodeURIComponent(`/travel/${projectSlug}/${travelerSlug}`)}`)
   }
-  const itinerary = await getTravelItinerary({
-    baseId: config.project.airtableBaseId,
-    projectSlug,
-    travelerSlug,
-    startDate: config.project.startDate,
-    endDate: config.project.endDate,
-  })
+  const itinerary = await loadTravelItinerary(config.project, travelerSlug)
   return (
     <TravelItinerary
       initialItinerary={itinerary}

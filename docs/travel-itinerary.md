@@ -72,9 +72,18 @@ Without the flag the script creates the user and prints a one-time setup link, w
 ## Runtime behavior
 
 - The first render is server-side and uncached.
-- The client refreshes Airtable data every 60 seconds while open.
+- The client refreshes the itinerary every 60 seconds while open.
 - Editor notes write to the Airtable `Editor Notes` table and are linked to the filming-intake record.
 - Private itinerary data is not committed to this public repository.
+
+## A finished trip is frozen
+
+Once a project's end date has passed (America/Chicago), the next read of its page freezes the itinerary into Firestore at
+`travel_projects/<project-slug>/itinerary/final` ([lib/firestore-travel-itineraries.ts](../lib/firestore-travel-itineraries.ts)),
+exactly as the page renders it, and every later read comes from there. The freeze is a create, written once and never
+overwritten; an empty read is never frozen. A frozen page says **Final**, shows its editor notes read-only, and the
+notes endpoint returns 409. This is the first half of removing the Airtable dependency (security log TRV-1); the second
+removes `lib/travel/airtable.ts` and `AIRTABLE_TOKEN`, after which a travel project's itinerary lives in Firestore only.
 
 ## Project configuration
 

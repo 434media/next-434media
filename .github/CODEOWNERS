@@ -76,7 +76,12 @@
 /lib/travel/return-path.ts                   @434media/founder
 /lib/__tests__/travel-return-path.test.ts    @434media/founder
 /app/travel/sign-in/                         @434media/founder
-/app/api/travel/auth/                        @434media/founder
+/app/api/travel/                             @434media/founder
+# Travel: the itinerary page holds the travel gate, and the frozen itinerary is a named person's movements (TRV-1).
+/app/travel/*/*/page.tsx                     @434media/founder
+/lib/travel/                                 @434media/founder
+/lib/firestore-travel-*.ts                   @434media/founder
+/lib/__tests__/travel-frozen-itinerary.test.ts @434media/founder
 /scripts/add-team-member.ts                  @434media/founder
 /scripts/backfill-team-roles.ts              @434media/founder
 /scripts/offboard-interns.ts                 @434media/founder
