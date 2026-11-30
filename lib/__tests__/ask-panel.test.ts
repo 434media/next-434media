@@ -12,7 +12,7 @@ import { askOn, parseControls, type AgentControls } from "../agent/controls"
 import { checkFields, newTask, verifyChain } from "../agent/ledger"
 import { createTask } from "../agent/ledger-server"
 import { refusal } from "../engine/tool-policy"
-import { ASK_DECLARATIONS, UNDO_WINDOW_MS, askActor, askPermitted, askSelectionOf, classifyAsk, proposalHash, renderAskPrompt, stageMoveProblem, boundedHistory } from "../ask/policy"
+import { ASK_DECLARATIONS, OPPORTUNITY_STAGE_LABEL, UNDO_WINDOW_MS, askActor, askPermitted, askSelectionOf, classifyAsk, proposalHash, renderAskPrompt, stageMoveProblem, boundedHistory } from "../ask/policy"
 import { AskRefused, TASKS_COLLECTION, applyTaskEdit, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
 import { parseSendCard, sendFromCard, type SendCardDeps } from "../ask/send"
 import { step } from "../agent/ledger-server"
@@ -519,4 +519,10 @@ test("a Send card sends only for the owner, from his own turn, while Ask is on, 
   assert.deepEqual(calls, [])
   assert.equal((await sendFromCard(input, FOUNDER, deps())).sent, true)
   assert.deepEqual(calls, ["approve:ap1", "send:ap1"])
+})
+
+test("Ask names a deal's stages exactly as the Pipeline's columns do (no second copy)", async () => {
+  const { DISPOSITION_OPTIONS } = await import("../../components/crm/types")
+  for (const o of DISPOSITION_OPTIONS) assert.equal(OPPORTUNITY_STAGE_LABEL[o.value], o.label, o.value)
+  assert.ok(!Object.values(OPPORTUNITY_STAGE_LABEL).includes("Pitched"))
 })

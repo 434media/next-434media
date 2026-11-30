@@ -853,7 +853,7 @@ export function OpportunitiesKanbanView({
       <HowItWorks
         storageKey="opportunitiesIntroDismissed"
         steps={[
-          { title: "Columns are deal stages", detail: "Pitched deals move on to Closed Won or Closed Lost." },
+          { title: "Columns are deal stages", detail: "Deals in Proposal move on to Closed Won or Closed Lost." },
           { title: "Drag to update", detail: "Drag a card between columns to change its disposition." },
           { title: "DOC & goals", detail: "A card's DOC % is your depth of conviction; the goals bar tracks pacing to target." },
         ]}
