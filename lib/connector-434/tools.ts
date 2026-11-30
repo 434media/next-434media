@@ -21,6 +21,13 @@
 import type { ToolClass } from "../engine/tool-policy"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
+/**
+ * What the protected-resource metadata advertises (scopes_supported). `offline_access` asks Auth0 for a refresh token
+ * (rotating, seven-day limit; founder, 2026-11-30, "approve refresh"), so an assistant renews the one-hour access token
+ * without a new sign-in. It grants nothing here: every call still needs `434:connect`, and the 401 challenge names no
+ * scope, so a client requests this list (MCP authorization, scope selection).
+ */
+export const CONNECTOR_434_SCOPES_SUPPORTED = [CONNECTOR_434_SCOPE, "offline_access"] as const
 export const CONNECTOR_434_ENV_PREFIX = "CONNECTOR_434"
 
 export interface Caller434 {

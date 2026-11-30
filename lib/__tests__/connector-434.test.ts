@@ -9,7 +9,7 @@ import { existsSync, readFileSync } from "node:fs"
 import { generateKeyPairSync, sign as rsaSign } from "node:crypto"
 import { loadConnectorConfig, verifyConnectorToken, type OAuthDeps } from "../owned-meta-oauth"
 import { permittedSkills, skillPermission } from "../connector-434/permissions"
-import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, toolsFor } from "../connector-434/tools"
+import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONNECTOR_434_SCOPES_SUPPORTED, CONTEXT_TOOL, callerOf, toolsFor } from "../connector-434/tools"
 import { brandVoiceOf, build434Context, contextProblems } from "../connector-434/context"
 import { BRAND_RECORDS } from "../brand-records"
 
@@ -86,6 +86,17 @@ test("tool list: built per caller; nobody unverified sees anything; slice 1 offe
   assert.equal(callerOf({ scopes: ["owned-meta:read"], extra: { email: "a@434media.com", role: "crm_only" } }), null)
   assert.equal(callerOf({ scopes: [CONNECTOR_434_SCOPE], extra: { role: "crm_only" } }), null)
   assert.equal(CONTEXT_TOOL.readOnly, true)
+})
+
+test("refresh: the metadata asks for offline_access, but offline_access alone opens nothing", async () => {
+  assert.deepEqual([...CONNECTOR_434_SCOPES_SUPPORTED], [CONNECTOR_434_SCOPE, "offline_access"])
+  // A refreshed token carries offline_access beside the connector scope; only 434:connect is kept.
+  const both = deps()
+  const info = await verifyConnectorToken(jwt({ ...good, scope: `openid offline_access ${CONNECTOR_434_SCOPE}` }), both.d)
+  assert.deepEqual(info?.scopes, [CONNECTOR_434_SCOPE])
+  // The route passes only 434:connect as accepted; a token with offline_access alone is refused.
+  const only = deps()
+  assert.equal(await verifyConnectorToken(jwt({ ...good, scope: "openid offline_access" }), only.d), undefined); assert.deepEqual(only.refused, ["scope"])
 })
 
 test("434 context: generated canon only, offers by name, no figures and no internal fields", () => {
