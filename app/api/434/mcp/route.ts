@@ -7,7 +7,8 @@
  * checked on every call, mapped to a person by its exact subject, then the admin roster gate. Unlike the publisher, any
  * active roster role may connect; what a person may run is decided per tool (lib/connector-434/tools.ts,
  * lib/connector-434/permissions.ts). Deactivating someone on the roster refuses them on their next call. Tokens are
- * short-lived: the Auth0 API's access-token lifetime is set to one hour at go-live.
+ * short-lived: the Auth0 API's access-token lifetime is one hour; a rotating refresh token (seven-day limit, revocable
+ * in Auth0) renews it (founder, 2026-11-30).
  *
  * The MCP server is built per request, after the token is checked, so each person's tool list holds only their tools.
  *
@@ -85,7 +86,10 @@ async function gated(req: Request) {
     sendCapable: async () => true,
     nowSeconds: () => Math.floor(Date.now() / 1000),
     onRefuse: (reason) => console.warn("[connector-434] refused:", reason),
-  }), { required: true, requiredScopes: [CONNECTOR_434_SCOPE], resourceMetadataPath: "/api/434/oauth-protected-resource" })(req)
+  // `434:connect` is enforced by verifyConnectorToken (scopes) and callerOf, not by `requiredScopes`: naming it there
+  // puts scope="434:connect" in the 401 challenge, and a client then asks for that scope alone and never gets the
+  // refresh token that `offline_access` in the metadata's scopes_supported requests.
+  }), { required: true, resourceMetadataPath: "/api/434/oauth-protected-resource" })(req)
 }
 
 export { gated as GET, gated as POST }
