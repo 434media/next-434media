@@ -25,6 +25,27 @@ import type { TodayLine } from "./today"
 export const POLI_SKILL = "chief-of-staff"
 export const POLI_ACTOR = `skill:${POLI_SKILL}`
 export const POLI_SOURCE = "poli"
+/**
+ * The source of a founder To do row the 434-context security daily check raised for a finding past its due date
+ * (Security Policy 4.5; security build step 9). It is already the founder's: Polí never routes it, as with its own.
+ */
+export const SECURITY_SOURCE = "security-check"
+/** A security row links only to a line of the security log in 434-context, at a commit. */
+const SECURITY_LINK = /^https:\/\/github\.com\/434media\/434-context\/blob\/[0-9a-f]{7,40}\/05%20Run%20Logs\/security\/434_Security_Log\.md#L\d+$/
+const SEVERITY = new Set(["critical", "high", "medium", "low"])
+
+/**
+ * The finding a security To do row carries (`security` on the task), or null when it is not one the check wrote: the
+ * link must point at the security log and the severity must be one of the four (Security Policy 4.2). A row whose
+ * fields fail this is shown as an ordinary task, never as a link.
+ */
+export function securityFields(v: unknown): { finding: string; severity: string; due: string; link: string } | null {
+  if (!v || typeof v !== "object") return null
+  const s = v as Record<string, unknown>
+  const str = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : "")
+  if (!SECURITY_LINK.test(str("link")) || !SEVERITY.has(str("severity")) || !str("finding")) return null
+  return { finding: str("finding"), severity: str("severity"), due: str("due"), link: str("link") }
+}
 /** The source an assistant's task carries when it was created through the 434 connector (slice 2 writes it). */
 export const CONNECTOR_SOURCE = "connector"
 export const POLI_OBJECTIVE = "poli-finding"
@@ -86,9 +107,10 @@ function dueEnd(due: string | undefined): number | null {
   return Number.isFinite(day) ? day : null
 }
 
-/** The declared path for one open CRM task, or null when there is nothing to do. Polí's own tasks are never routed. */
+/** The declared path for one open CRM task, or null when there is nothing to do. Polí's own tasks, and the security
+ * check's, are never routed. */
 export function routeTask(t: PoliTaskView, now: string): { path: PoliPath; why: PoliWhy } | null {
-  if (CLOSED.has(t.status ?? "") || t.source === POLI_SOURCE) return null
+  if (CLOSED.has(t.status ?? "") || t.source === POLI_SOURCE || t.source === SECURITY_SOURCE) return null
   if (t.source === CONNECTOR_SOURCE) return { path: "handled-elsewhere", why: "assistant-created" }
   const at = Date.parse(now)
   if (UNOWNED.has((t.assigned_to ?? "").trim().toLowerCase())) return { path: "assign", why: "no-owner" }

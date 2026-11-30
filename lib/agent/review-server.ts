@@ -370,22 +370,29 @@ export interface PoliRow {
   path: string
   recordRef?: string
   createdAt: string | null
+  /** Set on a security To do row (`source: "security-check"`, Security Policy 4.5): the finding's row in the log. */
+  security?: { finding: string; severity: string; due: string; link: string }
 }
 
 /**
- * Polí's open tasks, oldest first. They live in `crm_tasks` (`source: "poli"`) and open on the Tasks page; To do is a
- * view over them, never a store. A read error leaves them out: they still show on the Tasks page.
+ * Polí's open tasks, and the security check's overdue-finding rows (Security Policy 4.5; security build step 9),
+ * oldest first. They live in `crm_tasks` (`source: "poli"` or `"security-check"`) and open on the Tasks page; To do is
+ * a view over them, never a store. A read error leaves them out: they still show on the Tasks page.
  */
 async function readPoliRows(): Promise<PoliRow[]> {
   try {
-    const [{ getDb }, { taskView, toIso }, { POLI_SOURCE }] = await Promise.all([import("../firebase-admin"), import("./poli-server"), import("./poli")])
-    const snap = await getDb().collection("crm_tasks").where("source", "==", POLI_SOURCE).limit(200).get()
+    const [{ getDb }, { taskView, toIso }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("../firebase-admin"), import("./poli-server"), import("./poli")])
+    const snap = await getDb().collection("crm_tasks").where("source", "in", [POLI_SOURCE, SECURITY_SOURCE]).limit(200).get()
     return snap.docs
       .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
       .filter(({ v }) => v.status !== "completed" && v.status !== "deferred")
       .map(({ d, v }): PoliRow => {
         const poli = (d.poli ?? {}) as Record<string, unknown>
         const desc = typeof d.description === "string" ? d.description : ""
+        if (d.source === SECURITY_SOURCE) {
+          const security = securityFields(d.security)
+          return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Row: ")[0], path: "security", createdAt: toIso(d.created_at), ...(security ? { security } : {}) }
+        }
         return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path: typeof poli.path === "string" ? poli.path : "", ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at) }
       })
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
