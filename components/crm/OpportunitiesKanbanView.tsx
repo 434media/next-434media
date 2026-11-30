@@ -636,8 +636,11 @@ export function OpportunitiesKanbanView({
   // it drops out once any confidence threshold is applied.
   const passesConfidence = (doc?: DOC) =>
     confidenceFilter === "all" || (doc ? Number(doc) : 0) >= Number(confidenceFilter)
+  // An opportunity with no owner shows in every person's view, marked "Unassigned", so a new deal is never hidden by
+  // the default "my deals" filter (founder's live check, 2026-11-30: OPP-1 was invisible on the Pipeline).
+  const isUnassigned = (name?: string) => normalizeAssigneeName(name || "") === "Unassigned"
   const filteredOpportunityClients = opportunityClients
-    .filter(c => assigneeFilter === "all" || normalizeAssigneeName(c.assigned_to || "") === assigneeFilter)
+    .filter(c => assigneeFilter === "all" || isUnassigned(c.assigned_to) || normalizeAssigneeName(c.assigned_to || "") === assigneeFilter)
     .filter(c => passesConfidence(c.doc))
   const filteredOpportunityTasks = assigneeFilter === "all"
     ? opportunityTasks
@@ -657,7 +660,7 @@ export function OpportunitiesKanbanView({
       disposition: client.disposition || "discovery",
       doc: client.doc,
       dueDate: client.next_followup_date,
-      assignedTo: client.assigned_to,
+      assignedTo: client.assigned_to?.trim() ? client.assigned_to : "Unassigned",
       status: client.status,
       originalData: client
     }))
