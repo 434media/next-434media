@@ -37,7 +37,8 @@ export default async function TravelPage({
   if (!viewer) {
     redirect(`/travel/sign-in?next=${encodeURIComponent(`/travel/${projectSlug}/${travelerSlug}`)}`)
   }
-  const itinerary = await loadTravelItinerary(config.project, travelerSlug)
+  const itinerary = await loadTravelItinerary(projectSlug, travelerSlug)
+  if (!itinerary) notFound()
   return (
     <TravelItinerary
       initialItinerary={itinerary}

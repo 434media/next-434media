@@ -292,7 +292,6 @@ function frozenTrip(iso: string): SeedDoc[] {
       year: 2026,
       startDate: "2026-01-12",
       endDate: "2026-01-14",
-      airtableBaseId: "",
       travelers: {
         tester: {
           name: "Staging Tester",

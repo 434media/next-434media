@@ -1,10 +1,11 @@
 /**
  * Offline. A finished trip's itinerary is frozen in Firestore (security log TRV-1): stored exactly as the page renders
- * it, written once and never overwritten, and only once the trip's last day has passed. The fixture is invented.
+ * it, written once and never overwritten, and read from Firestore only. The fixture is invented.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
+import { spawnSync } from "node:child_process"
 import { join } from "node:path"
 import {
   FINAL_ITINERARY_ID,
@@ -20,13 +21,6 @@ import type { TravelDay } from "../travel/types"
 
 const ROOT = join(__dirname, "..", "..")
 const read = (p: string) => readFileSync(join(ROOT, p), "utf8")
-
-// tripIsOver lives in a server-only module; its rule is restated here and pinned against the source below.
-function tripIsOver(endDate: string, now: Date): boolean {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) return false
-  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" }).format(now)
-  return today > endDate
-}
 
 const seedDays = () => {
   const doc = buildStagingSeed({ origin: "https://preview.example.test" }).find((d) => d.collection === `travel_projects/${SEED_TRAVEL_PROJECT}/itinerary`)!
@@ -107,28 +101,16 @@ test("counts, never contents, are what a log carries", () => {
   assert.deepEqual(itineraryCounts(seedDays()), { days: 2, flights: 1, hotels: 1, shoots: 1, editorNotes: 1 })
 })
 
-test("a trip is over only after its last day, in Central time", () => {
-  assert.equal(tripIsOver("2026-10-09", new Date("2026-10-09T12:00:00Z")), false, "the last day itself")
-  assert.equal(tripIsOver("2026-10-09", new Date("2026-10-10T04:30:00Z")), false, "11:30 PM Central on the last day")
-  assert.equal(tripIsOver("2026-10-09", new Date("2026-10-10T05:30:00Z")), true, "after midnight Central")
-  for (const bad of ["", "2026-10", "soon"]) assert.equal(tripIsOver(bad, new Date("2030-01-01T00:00:00Z")), false)
-  const src = read("lib/travel/itinerary.ts")
-  assert.ok(src.includes(`timeZone: "America/Chicago"`) && src.includes("return today > endDate"), "the rule above is the module's rule")
-})
-
-test("the loader prefers a frozen itinerary, freezes only a finished trip, and never freezes an empty read", () => {
-  const src = read("lib/travel/itinerary.ts")
-  const body = src.slice(src.indexOf("export async function loadTravelItinerary"))
-  assert.ok(body.indexOf("getFrozenItinerary") < body.indexOf("getTravelItinerary"), "Firestore is read first")
-  assert.match(body, /if \(!tripIsOver\(project\.endDate, now\) \|\| live\.days\.length === 0\) return live/)
-})
-
-test("the page, the itinerary API and the notes route go through the frozen itinerary", () => {
-  for (const p of ["app/travel/[project]/[traveler]/page.tsx", "app/api/travel/[project]/[traveler]/route.ts"]) {
+test("the page and the itinerary API read Firestore only; no Airtable path or token remains", () => {
+  for (const p of ["app/travel/[project]/[traveler]/page.tsx", "app/api/travel/[project]/[traveler]/route.ts", "lib/travel/itinerary.ts"]) {
     const src = read(p)
-    assert.ok(src.includes("loadTravelItinerary"), p)
-    assert.ok(!src.includes("getTravelItinerary"), `${p} does not read Airtable directly`)
+    assert.ok(!/from "[^"]*airtable"|getTravelItinerary|api\.airtable\.com/.test(src), `${p} has no Airtable read`)
   }
-  const notes = read("app/api/travel/[project]/[traveler]/editor-notes/route.ts")
-  assert.ok(notes.indexOf("getFrozenItinerary") > 0 && notes.indexOf("getFrozenItinerary") < notes.indexOf("createEditorNote({"), "a final itinerary takes no new notes")
+  assert.ok(read("lib/travel/itinerary.ts").includes("getFrozenItinerary"))
+  for (const gone of ["lib/travel/airtable.ts", "lib/travel/extracted.ts", "app/api/travel/[project]/[traveler]/editor-notes/route.ts"]) {
+    assert.equal(existsSync(join(ROOT, gone)), false, `${gone} is removed`)
+  }
+  // No tracked file reads the token (the name is split so this test does not find itself).
+  const grep = spawnSync("git", ["grep", "-l", ["AIRTABLE", "TOKEN"].join("_")], { cwd: ROOT, encoding: "utf8" })
+  assert.equal(grep.stdout.trim(), "", "nothing tracked names the token")
 })

@@ -4,7 +4,7 @@ import { isAlreadyExists } from "./firestore-event-role-overlays"
 
 /**
  * Travel projects: one document per `/travel/<project>` slug, holding the dates,
- * the Airtable base and each traveller's name and route.
+ * each traveller's name and route. The itinerary itself is a subcollection (lib/firestore-travel-itineraries.ts).
  *
  * A traveller's name and route are a named person's movements, so they live here
  * and not in the public repository (they used to be lib/travel/projects.ts).
@@ -40,7 +40,6 @@ export interface TravelProject {
   year: number
   startDate: string
   endDate: string
-  airtableBaseId: string
   travelers: Record<string, TravelTraveler>
   created_at: string
   updated_at: string
@@ -100,7 +99,6 @@ export function normalizeTravelProject(id: string, raw: FirebaseFirestore.Docume
     year: Number(raw.year) || 0,
     startDate: str(raw.startDate),
     endDate: str(raw.endDate),
-    airtableBaseId: str(raw.airtableBaseId),
     travelers,
     created_at: toIsoString(raw.created_at),
     updated_at: toIsoString(raw.updated_at),

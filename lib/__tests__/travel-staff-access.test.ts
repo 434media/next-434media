@@ -58,7 +58,7 @@ test("no travel page or route reads the admin session directly; all go through g
     .filter((f) => f !== join("lib", "travel", "auth.ts"))
     .filter((f) => /\bgetSession\b|isAuthorizedAdmin|SESSION_COOKIE/.test(read(f)))
   assert.deepEqual(direct, [])
-  for (const f of ["app/api/travel/[project]/[traveler]/route.ts", "app/api/travel/[project]/[traveler]/editor-notes/route.ts", "app/travel/[project]/[traveler]/page.tsx"]) {
+  for (const f of ["app/api/travel/[project]/[traveler]/route.ts", "app/travel/[project]/[traveler]/page.tsx"]) {
     assert.match(read(f), /await getTravelAccess\(projectSlug, travelerSlug\)/, f)
   }
 })

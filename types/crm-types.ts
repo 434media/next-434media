@@ -608,7 +608,7 @@ export const CRM_COLLECTIONS = {
   // One document per event slug: role tag → registrant emails, joined onto named-DB registrations at read time
   // (lib/firestore-event-role-overlays.ts).
   EVENT_ROLE_OVERLAYS: "event_role_overlays",
-  // One document per travel project slug: dates, Airtable base, travellers and their routes
+  // One document per travel project slug: dates, travellers and their routes; the itinerary is its `itinerary` subcollection
   // (lib/firestore-travel-projects.ts). Read behind the travel viewer gate; access records are in travel_access.
   TRAVEL_PROJECTS: "travel_projects",
   // One document per notification route id: {to, cc} mailboxes for an internal notification email
