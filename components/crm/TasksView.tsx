@@ -141,7 +141,8 @@ export function TasksView({
   // Filter tasks
   const filteredTasks = tasks.filter((task) => {
     if (!isCompletedTaskVisible(task)) return false
-    if (task.status === "completed" && !showCompleted) return false
+    // Choosing "Completed" in the Status menu shows completed tasks too, not only the "N completed" pill.
+    if (task.status === "completed" && !showCompleted && statusSort !== "completed") return false
 
     const secondaryAssigneesStr = task.secondary_assigned_to
       ? (Array.isArray(task.secondary_assigned_to)
