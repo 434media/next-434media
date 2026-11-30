@@ -413,3 +413,14 @@ test("my_open_tasks carries can_send: false while Stop all is on or Chief of Sta
   assert.equal((await listMyOpenTasks(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME)).can_send, false)
   assert.equal((await listMyOpenTasks(workDeps(db, { controls: async () => ({ stopped: false, skills: { "chief-of-staff": "off" } }) }), ME)).can_send, false)
 })
+
+test("the owner alone gets the two CRM reads (find, finance_snapshot); a granted staff member does not", async () => {
+  const { connectorToolsFor, OWNER_READ_TOOLS } = await import("../connector-434/tools")
+  const names = (c: Parameters<typeof connectorToolsFor>[0]) => connectorToolsFor(c).map((t) => t.name)
+  const owner = names({ email: "founder@434media.com", role: "crm_super_admin", skills: ["chief-of-staff"], owner: true })
+  assert.ok(owner.includes("find") && owner.includes("finance_snapshot"))
+  const staff = names({ email: "staff@434media.com", role: "crm_super_admin", skills: ["chief-of-staff"] })
+  assert.ok(!staff.includes("find") && !staff.includes("finance_snapshot"))
+  assert.ok(staff.includes("my_open_tasks"), "staff keep their working tools")
+  for (const t of OWNER_READ_TOOLS) assert.equal(t.readOnly && t.class, "read", t.name)
+})
