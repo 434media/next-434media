@@ -121,7 +121,7 @@ export const WORK_TOOLS: Tool434[] = [
   {
     name: "my_open_tasks",
     title: "My open tasks",
-    description: "Your own open CRM tasks: reference (TSK-142), title, description, status, priority, due date, source and whether a draft is saved, and can_send: whether you may send email for the person now. Give a ref to read one task. Read this before creating tasks, so you never create a second task for an item that already has one, and immediately before every send: never send while can_send is false (Stop all, or Chief of Staff off).",
+    description: "Your own open CRM tasks (for the founder, also the Polí and security rows on his To do): reference (TSK-142), title, description, status, priority, due date, source and whether a draft is saved, and can_send: whether you may send email for the person now. Give a ref to read one task. Read this before creating tasks, so you never create a second task for an item that already has one, and immediately before every send: never send while can_send is false (Stop all, or Chief of Staff off).",
     readOnly: true,
     class: "read",
   },

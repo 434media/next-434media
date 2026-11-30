@@ -302,6 +302,18 @@ test("my_open_tasks: the caller's own open tasks only", async () => {
   assert.deepEqual(openTaskRows([...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })), "Marcos", "tsk 2").map((r) => r.ref), ["TSK-2"])
 })
 
+test("my_open_tasks: the founder also gets his To do's Polí and security rows; a staff member does not", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("s1", { ref: "TSK-20", title: "Security finding", source: "security-check", status: "not_started" })
+  db.col("crm_tasks").set("s2", { ref: "TSK-21", title: "Security finding, closed", source: "security-check", status: "completed" })
+  db.col("crm_tasks").set("p1", { ref: "TSK-22", title: "Polí nudge", source: "poli", status: "to_do", assigned_to: "Marcos" })
+  db.col("crm_tasks").set("o1", { ref: "TSK-23", title: "Someone else's import", source: "airtable", status: "not_started" })
+  const founder = await listMyOpenTasks(workDeps(db), ME)
+  assert.deepEqual(founder.tasks.map((r) => r.ref).sort(), ["TSK-20", "TSK-22"])
+  const staff = await listMyOpenTasks(workDeps(db), { actor: "member:jesse", assignee: "Jesse", email: "jesse@434media.com" })
+  assert.deepEqual(staff.tasks, [])
+})
+
 test("working tools obey the switch and the hourly limit, writing nothing when refused", async () => {
   const db = new MemoryAgentDb()
   const input = { title: "A follow-up", skill_version: "1.3.0" }

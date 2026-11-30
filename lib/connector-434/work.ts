@@ -31,7 +31,7 @@
  */
 import { createHash } from "node:crypto"
 import { parseRef } from "../record-refs"
-import { POLI_SKILL, CONNECTOR_SOURCE } from "../agent/poli"
+import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SECURITY_SOURCE } from "../agent/poli"
 import { BRANDS } from "../../components/crm/types"
 
 /** The skill whose grant offers the working tools. */
@@ -230,13 +230,23 @@ export interface OpenTaskRow {
   has_draft: boolean
 }
 
-/** The caller's open tasks, oldest due first. Only rows assigned to them; a `ref` narrows to one. */
-export function openTaskRows(docs: { id: string; data: Record<string, unknown> }[], assignee: string, ref?: string): OpenTaskRow[] {
+/**
+ * The founder's To do rows that carry no assignee: Polí's and the security check's (lib/agent/review-server.ts
+ * readPoliRows reads them by source). They are his, so my_open_tasks lists them for him and for no one else.
+ */
+export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
+
+/**
+ * The caller's open tasks, oldest due first: rows assigned to them, and for the founder (`founderSources`) also the
+ * rows whose source makes them his. A `ref` narrows to one. Each row once.
+ */
+export function openTaskRows(docs: { id: string; data: Record<string, unknown> }[], assignee: string, ref?: string, founderSources: readonly string[] = []): OpenTaskRow[] {
   const want = ref ? parseRef(ref)?.ref ?? "\u0000" : null
   const a = assignee.trim().toLowerCase()
   const s = (v: unknown) => (typeof v === "string" ? v : null)
-  return docs
-    .filter(({ data }) => String(data.assigned_to ?? "").trim().toLowerCase() === a && OPEN(data.status))
+  const mine = (data: Record<string, unknown>) => String(data.assigned_to ?? "").trim().toLowerCase() === a || founderSources.includes(String(data.source ?? ""))
+  return [...new Map(docs.map((d) => [d.id, d])).values()]
+    .filter(({ data }) => mine(data) && OPEN(data.status))
     .filter(({ data }) => !want || data.ref === want)
     .map(({ id, data }): OpenTaskRow => ({
       ref: s(data.ref),
