@@ -237,7 +237,7 @@ import type { Asset, ContentPost } from "../../components/crm/types"
 import { findPosts, createPost, attachExports, summarizePost } from "../owned-meta-intake"
 import { assertApprovedBlobUrl } from "../owned-meta-assets"
 import { isExcludedPostId, OWNED_META_EXCLUDED_POST_IDS } from "../owned-meta-publisher"
-import { verifyConnectorToken, loadConnectorConfig, remoteJwks, type OAuthDeps } from "../owned-meta-oauth"
+import { verifyConnectorToken, loadConnectorConfig, parseClientList, remoteJwks, type OAuthDeps } from "../owned-meta-oauth"
 import { CONNECTOR_TOOLS, principalOf, TOOL_SCOPE } from "../owned-meta-connector"
 import { canvaAccessToken, completeConnect, exportDesignJpg, seal, unseal, type CanvaDeps, type CanvaTokenRecord, type CanvaTokenStore } from "../canva-export"
 import { startCanvaConnect, finishCanvaConnect, connectFailureCode, type ConnectDeps } from "../canva-connect"
@@ -716,4 +716,32 @@ test("every publish path goes through executeOwnedMeta: nothing outside the publ
   assert.deepEqual(callers, ["lib/owned-meta-execution.ts", "lib/owned-meta-publisher.ts"])
   for (const f of ["app/api/admin/crm/content-posts/[id]/owned-meta/route.ts", "app/api/admin/content/rows/[rowId]/route.ts", "app/api/cron/owned-meta-continue/route.ts"]) assert.match(readFileSync(join(root, f), "utf8"), /executeOwnedMeta/, f)
   assert.match(readFileSync(join(root, "lib/owned-meta-execution.ts"), "utf8"), /execute: executeOwnedMeta/, "the connector/Slack tool is wired to executeOwnedMeta")
+})
+
+test("a connector with a client list (the 434 connector) accepts each listed client, names it, and refuses any other; one-client connectors are unchanged", async () => {
+  const CHATGPT = "chatgptClient42"
+  const listed = oauth({ config: { ...oauth().deps.config, clientId: CLIENT, clients: [{ name: "claude", id: CLIENT }, { name: "chatgpt", id: CHATGPT }] } })
+  const viaClaude = await verifyConnectorToken(jwt(good), listed.deps)
+  assert.equal(viaClaude?.extra?.client, "claude")
+  const viaChatgpt = await verifyConnectorToken(jwt({ ...good, azp: CHATGPT }), listed.deps)
+  assert.equal(viaChatgpt?.clientId, CHATGPT)
+  assert.equal(viaChatgpt?.extra?.client, "chatgpt")
+  assert.equal(viaChatgpt?.extra?.subject, SUB, "the same person, whichever client")
+  assert.equal(await verifyConnectorToken(jwt({ ...good, azp: "someOtherClient9" }), listed.deps), undefined)
+  assert.equal(await verifyConnectorToken(jwt({ ...good, azp: CHATGPT, client_id: CLIENT }), listed.deps), undefined, "azp and client_id must agree")
+  assert.deepEqual(listed.refused, ["client", "client"])
+  // The one-client publisher: a second client's token is refused, as before.
+  const single = oauth()
+  assert.equal(await verifyConnectorToken(jwt({ ...good, azp: CHATGPT }), single.deps), undefined)
+  assert.equal((await verifyConnectorToken(jwt(good), single.deps))?.extra?.client, undefined)
+
+  assert.deepEqual(parseClientList("claude=abcdefgh12,chatgpt=ijklmnop34"), [{ name: "claude", id: "abcdefgh12" }, { name: "chatgpt", id: "ijklmnop34" }])
+  assert.deepEqual(parseClientList("abcdefgh12"), [{ name: "claude", id: "abcdefgh12" }], "today's single bare id still works")
+  for (const bad of ["", "abcdefgh12,ijklmnop34", "claude=abcdefgh12,claude=ijklmnop34", "a=abcdefgh12,b=abcdefgh12", "Claude=abcdefgh12", "x=short", "a1=abcdefgh11,a2=abcdefgh12,a3=abcdefgh13,a4=abcdefgh14,a5=abcdefgh15"]) {
+    assert.equal(parseClientList(bad), null, bad)
+  }
+  const env = { P_ISSUER: ISSUER, P_AUDIENCE: AUDIENCE, P_JWKS_URL: `${ISSUER}.well-known/jwks.json`, P_CALLERS: JSON.stringify([{ subject: SUB, email: "marcos@434media.com" }]) }
+  assert.deepEqual(loadConnectorConfig({ ...env, P_CLIENT_ID: "claude=abcdefgh12,chatgpt=ijklmnop34" }, "P", { multiClient: true }).config?.clients?.map((c) => c.name), ["claude", "chatgpt"])
+  assert.deepEqual(loadConnectorConfig({ ...env, P_CLIENT_ID: "claude=abcdefgh12,chatgpt=ijklmnop34" }, "P").problems, ["P_CLIENT_ID"], "a list is refused where one client is expected")
+  assert.equal(loadConnectorConfig({ ...env, P_CLIENT_ID: "abcdefgh12" }, "P").config?.clients, undefined)
 })

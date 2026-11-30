@@ -40,6 +40,8 @@ export interface Caller434 {
   role: string
   /** Catalog skills this person may run (lib/connector-434/permissions.ts). */
   skills: string[]
+  /** The assistant client the call came through ("claude", "chatgpt"), from the token's client; logged with each call. */
+  client?: string
 }
 
 export interface Tool434 {
@@ -202,7 +204,7 @@ export function toolsFor(caller: Caller434 | null): Tool434[] {
 
 /** Who a verified token belongs to, from the AuthInfo the verifier returns. Null when anything is missing. */
 export function callerOf(info: { scopes?: string[]; extra?: Record<string, unknown> } | undefined, skills: string[] = []): Caller434 | null {
-  const email = info?.extra?.email, role = info?.extra?.role
+  const email = info?.extra?.email, role = info?.extra?.role, client = info?.extra?.client
   if (!info?.scopes?.includes(CONNECTOR_434_SCOPE) || typeof email !== "string" || typeof role !== "string") return null
-  return { email, role, skills }
+  return { email, role, skills, ...(typeof client === "string" && client ? { client } : {}) }
 }
