@@ -526,3 +526,14 @@ test("Ask names a deal's stages exactly as the Pipeline's columns do (no second 
   for (const o of DISPOSITION_OPTIONS) assert.equal(OPPORTUNITY_STAGE_LABEL[o.value], o.label, o.value)
   assert.ok(!Object.values(OPPORTUNITY_STAGE_LABEL).includes("Pitched"))
 })
+
+test("a super admin (the founder's session role) can see the CRM in Ask, as the sidebar shows it; roles otherwise unchanged", async () => {
+  const { canAccessSection, canAccessPath } = await import("../auth")
+  const u = (role: string) => ({ email: "x@example.test", role }) as never
+  assert.equal(canAccessSection(u("crm_super_admin"), "crm"), true)
+  assert.equal(canAccessPath(u("crm_super_admin"), "/admin/opportunities"), true)
+  assert.equal(canAccessSection(u("crm_only"), "crm"), true)
+  assert.equal(canAccessSection(u("crm_only"), "events"), false)
+  assert.equal(canAccessSection(u("intern"), "emailLists"), false)
+  assert.equal(canAccessSection(u("crm_super_admin"), "emailLists"), true)
+})
