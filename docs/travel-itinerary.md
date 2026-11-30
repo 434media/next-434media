@@ -8,18 +8,14 @@ For the current project: `/travel/bvc-agm-2026/aj`.
 
 ## Times
 
-**A stored time is the clock at the place the record names** — the airport for a flight, the hotel for a stay, the filming location for a shoot. Enter the local time; the page resolves the zone from the place.
-
-Every date field in the base is locked to **America/Chicago** ("use the same time zone for all collaborators"). That is what makes the typed wall clock recoverable: a field set to "client" reads what is typed in the *editor's* browser zone, so the same keystrokes mean different moments depending on who opened the base, and nothing about the record looks wrong.
-
-**A new date field is locked to the same zone when it is created.** An unlocked one reintroduces the defect silently — four of five call times and every flight departure were wrong this way, and the page rendered them faithfully.
-
-`lib/travel/zones.ts` holds the airports, their cities and their zones, and `pegWallClock` does the conversion.
+**A stored time is the clock at the place the record names**: the airport for a flight, the hotel for a stay, the
+filming location for a shoot. A stored itinerary holds true instants, already resolved to that place, and
+`lib/travel/zones.ts` says which zone each place runs on, so the page prints every time where it happens.
 
 ## Source and access
 
-- Airtable is the live operational source for the 2026 Builders VC AGM itinerary.
-- `AIRTABLE_TOKEN` is server-only. It must never use a `NEXT_PUBLIC_` prefix.
+- Firestore is the only source. A project's itinerary is `travel_projects/<project-slug>/itinerary/final`
+  ([lib/firestore-travel-itineraries.ts](../lib/firestore-travel-itineraries.ts)); a project without one returns 404.
 - 434 staff with a valid admin session can open protected travel routes.
 - External viewers authenticate through Firebase email/password and must also have an active `travel_access` Firestore record for the exact project and traveler.
 - Travel access does not grant access to `/admin`.
@@ -72,22 +68,19 @@ Without the flag the script creates the user and prints a one-time setup link, w
 ## Runtime behavior
 
 - The first render is server-side and uncached.
-- The client refreshes the itinerary every 60 seconds while open.
-- Editor notes write to the Airtable `Editor Notes` table and are linked to the filming-intake record.
+- The client refreshes the itinerary every 60 seconds while open, which also shows when a session has expired.
+- Editor notes are read-only: shown to the traveller role, never to a viewer, with no way to add one.
 - Private itinerary data is not committed to this public repository.
 
-## A finished trip is frozen
+## History: the Airtable itinerary
 
-Once a project's end date has passed (America/Chicago), the next read of its page freezes the itinerary into Firestore at
-`travel_projects/<project-slug>/itinerary/final` ([lib/firestore-travel-itineraries.ts](../lib/firestore-travel-itineraries.ts)),
-exactly as the page renders it, and every later read comes from there. The freeze is a create, written once and never
-overwritten; an empty read is never frozen. A frozen page says **Final**, shows its editor notes read-only, and the
-notes endpoint returns 409. This is the first half of removing the Airtable dependency (security log TRV-1); the second
-removes `lib/travel/airtable.ts` and `AIRTABLE_TOKEN`, after which a travel project's itinerary lives in Firestore only.
+The 2026 Builders VC AGM itinerary was read live from an Airtable base until the trip ended. Its rows were frozen into
+Firestore on the first read after the trip's last day, exactly as the page rendered them, and the Airtable path and its
+token were then removed (security log TRV-1). A frozen page says **Final**.
 
 ## Project configuration
 
-A project's dates, Airtable base, and each traveller's name and route stops live in Firestore, one document per project in `travel_projects/<project-slug>` ([lib/firestore-travel-projects.ts](../lib/firestore-travel-projects.ts)). They used to be in `lib/travel/projects.ts`; a named person's route is personal data and does not belong in this public repository, and the `verify` workflow's personal-data check keeps it out.
+A project's dates and each traveller's name and route stops live in Firestore, one document per project in `travel_projects/<project-slug>` ([lib/firestore-travel-projects.ts](../lib/firestore-travel-projects.ts)). They used to be in `lib/travel/projects.ts`; a named person's route is personal data and does not belong in this public repository, and the `verify` workflow's personal-data check keeps it out.
 
 - The itinerary page and its API read the whole record behind the travel gate (an admin session, or a `travel_access` record for that page).
 - The sign-in page and route only check that the page exists.

@@ -16,10 +16,11 @@ export async function GET(
   if (!viewer) return NextResponse.json({ error: "unauthorized" }, { status: 401 })
 
   try {
-    const payload = await loadTravelItinerary(config.project, travelerSlug)
+    const payload = await loadTravelItinerary(projectSlug, travelerSlug)
+    if (!payload) return NextResponse.json({ error: "not_found" }, { status: 404 })
     return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } })
   } catch (error) {
-    console.error("[travel] itinerary sync failed", error)
-    return NextResponse.json({ error: "sync_failed" }, { status: 502 })
+    console.error("[travel] itinerary read failed", error)
+    return NextResponse.json({ error: "read_failed" }, { status: 502 })
   }
 }

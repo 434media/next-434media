@@ -1,7 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react"
-import { X } from "lucide-react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import type {
   FlightEvent,
   HotelEvent,
@@ -166,7 +165,7 @@ function HotelDetails({ event, traveler }: { event: HotelEvent; traveler: { name
   )
 }
 
-function ShootDetails({ event, onAddNote, showNotes, final }: { event: ShootEvent; onAddNote: (event: ShootEvent) => void; showNotes: boolean; final: boolean }) {
+function ShootDetails({ event, showNotes }: { event: ShootEvent; showNotes: boolean }) {
   const directions = event.mapUrl || (event.location ? mapHref(event.location) : "")
   return (
     <>
@@ -192,7 +191,6 @@ function ShootDetails({ event, onAddNote, showNotes, final }: { event: ShootEven
       {showNotes && <section className={styles.editorNotes}>
         <div className={styles.editorNotesHead}>
           <strong>Editor notes{event.editorNotes.length ? ` (${event.editorNotes.length})` : ""}</strong>
-          {!final && <button type="button" onClick={() => onAddNote(event)}>+ Editor note</button>}
         </div>
         {event.editorNotes.length ? (
           <div className={styles.editorNoteList}>{event.editorNotes.map((note) => (
@@ -218,10 +216,6 @@ export default function TravelItinerary({
   const [itinerary, setItinerary] = useState(initialItinerary)
   const [sync, setSync] = useState<"live" | "stale" | "signedOut">("live")
   const [filter, setFilter] = useState<Filter>("all")
-  const [activeNote, setActiveNote] = useState<ShootEvent | null>(null)
-  const [note, setNote] = useState("")
-  const [saving, setSaving] = useState(false)
-  const [error, setError] = useState("")
 
   const endpoint = `/api/travel/${itinerary.projectSlug}/${itinerary.travelerSlug}`
 
@@ -259,7 +253,7 @@ export default function TravelItinerary({
     : undefined
   // A day with nothing in it is only worth showing when the emptiness is the
   // point — a home break or a buffer day is a plan. A travel day carrying no
-  // flight, no hotel and no shoot is an unfilled row in Airtable, and printing
+  // flight, no hotel and no shoot is an unfilled row, and printing
   // "This day remains open" for it tells the traveller nothing they can act on.
   const plannedDays = itinerary.days.filter(
     (day) => day.events.length > 0 || /off|home|rest|buffer/i.test(day.dayType),
@@ -289,28 +283,6 @@ export default function TravelItinerary({
     if (filter === "open") return day.events.length === 0
     return day.events.some((event) => event.kind === filter)
   })
-
-  async function saveNote(event: FormEvent) {
-    event.preventDefault()
-    if (!activeNote || !note.trim()) return
-    setSaving(true)
-    setError("")
-    const response = await fetch(`${endpoint}/editor-notes`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ intakeId: activeNote.intakeId, company: activeNote.company, note: note.trim() }),
-    })
-    if (!response.ok) {
-      const result = await response.json().catch(() => ({}))
-      setError(result.error || "The note could not be saved.")
-      setSaving(false)
-      return
-    }
-    setActiveNote(null)
-    setNote("")
-    await refresh()
-    setSaving(false)
-  }
 
   return (
     <div className={styles.shell}>
@@ -410,7 +382,7 @@ export default function TravelItinerary({
                       <div className={styles.eventTime}>{event.kind === "hotel" ? `Check-in ${time(event.checkInAt, event.address)}` : time(eventStart(event), zoneSource(event))}</div>
                       <h4>{eventTitle(event)}</h4>
                       <p>{eventSubtitle(event)}</p>
-                      <details><summary>{event.kind === "shoot" ? "Filming details & questions" : event.kind === "flight" ? "Flight details" : "Hotel details"}<span className={styles.caret} aria-hidden>▸</span></summary><div className={styles.detailsBody}>{event.kind === "flight" ? <FlightDetails event={event} /> : event.kind === "hotel" ? <HotelDetails event={event} traveler={traveler} /> : <ShootDetails event={event} onAddNote={setActiveNote} showNotes={canReadEditorNotes} final={Boolean(itinerary.frozenAt)} />}</div></details>
+                      <details><summary>{event.kind === "shoot" ? "Filming details & questions" : event.kind === "flight" ? "Flight details" : "Hotel details"}<span className={styles.caret} aria-hidden>▸</span></summary><div className={styles.detailsBody}>{event.kind === "flight" ? <FlightDetails event={event} /> : event.kind === "hotel" ? <HotelDetails event={event} traveler={traveler} /> : <ShootDetails event={event} showNotes={canReadEditorNotes} />}</div></details>
                     </div>
                   </article>
                 )) : <p className={styles.offCopy}>{/off/i.test(day.dayType) ? "Rest and reset at home." : "This day remains open."}</p>}
@@ -420,18 +392,8 @@ export default function TravelItinerary({
         </section>
       </main>
 
-      <footer className={styles.footer}><span className={`${styles.wordmark} ${styles.footerLockup}`} aria-label="434 MEDIA">434 MEDIA</span><p className={styles.label}>Protected production itinerary · {itinerary.frozenAt ? "Final" : "Updates sync from Airtable"}</p></footer>
+      <footer className={styles.footer}><span className={`${styles.wordmark} ${styles.footerLockup}`} aria-label="434 MEDIA">434 MEDIA</span><p className={styles.label}>Protected production itinerary{itinerary.frozenAt ? " · Final" : ""}</p></footer>
 
-      {activeNote && <div className={styles.modalBackdrop} role="presentation" onMouseDown={(event) => { if (event.target === event.currentTarget) setActiveNote(null) }}>
-        <form className={styles.noteModal} onSubmit={saveNote}>
-          <button className={styles.close} type="button" onClick={() => setActiveNote(null)} aria-label="Close"><X /></button>
-          <h2>Add editor note</h2><p>{activeNote.company} · saved to the production record</p>
-          <label htmlFor="editor-note">Note</label>
-          <textarea id="editor-note" value={note} onChange={(event) => setNote(event.target.value)} autoFocus required />
-          {error && <p className={styles.formError}>{error}</p>}
-          <div className={styles.modalActions}><button type="button" onClick={() => setActiveNote(null)}>Cancel</button><button className={styles.save} disabled={saving}>{saving ? "Saving…" : "Save note"}</button></div>
-        </form>
-      </div>}
     </div>
   )
 }

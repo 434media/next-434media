@@ -71,15 +71,14 @@ export function rolesFromLegacy(legacy: Record<string, unknown>): Record<string,
 export function projectsFromLegacy(legacy: Record<string, unknown>): TravelProjectInput[] {
   return Object.entries(legacy).map(([slug, raw]) => {
     const p = normalizeTravelProject(slug, raw as FirebaseFirestore.DocumentData)
-    return { slug: p.slug, client: p.client, purpose: p.purpose, year: p.year, startDate: p.startDate, endDate: p.endDate, airtableBaseId: p.airtableBaseId, travelers: p.travelers }
+    return { slug: p.slug, client: p.client, purpose: p.purpose, year: p.year, startDate: p.startDate, endDate: p.endDate, travelers: p.travelers }
   })
 }
 
 const roleCounts = (roles: Record<string, string[]>) =>
   Object.fromEntries(Object.entries(roles).map(([tag, emails]) => [tag, emails.length]))
-const projectShape = (p: Pick<TravelProject, "travelers" | "startDate" | "endDate" | "airtableBaseId">) => ({
+const projectShape = (p: Pick<TravelProject, "travelers" | "startDate" | "endDate">) => ({
   dates: `${p.startDate}..${p.endDate}`,
-  airtableBase: p.airtableBaseId ? "set" : "missing",
   travelers: Object.fromEntries(Object.entries(p.travelers).map(([slug, t]) => [slug, `${t.routeStops.length} stops`])),
 })
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)

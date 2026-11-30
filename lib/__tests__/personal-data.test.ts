@@ -81,7 +81,6 @@ test("the old role file maps to the three role tags it used to add", () => {
 const legacyTravel = {
   "client-agm-2026": {
     slug: "client-agm-2026", client: "Client Co", purpose: "AGM", year: 2026, startDate: "2026-01-01", endDate: "2026-01-09",
-    airtableBaseId: "appInvented000000",
     travelers: { tv: { slug: "tv", name: "Invented Person", displayName: "IP", routeStops: [{ code: "AUS", city: "Austin", dates: "Jan 1", home: true }, { code: "DEN", city: "Denver", dates: "Jan 2" }] } },
   },
 }

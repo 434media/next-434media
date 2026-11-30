@@ -33,7 +33,7 @@ export interface FrozenItinerary {
   projectSlug: string
   /** When the itinerary was frozen (ISO). */
   frozenAt: string
-  /** Where the rows came from when they were frozen, e.g. "airtable". */
+  /** Where the rows came from, e.g. "airtable" for the trip frozen before that path was removed. */
   source: string
   days: TravelDay[]
 }
