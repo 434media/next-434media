@@ -26,8 +26,10 @@ export const POLI_SKILL = "chief-of-staff"
 export const POLI_ACTOR = `skill:${POLI_SKILL}`
 export const POLI_SOURCE = "poli"
 /**
- * The source of a founder To do row the 434-context security daily check raised for a finding past its due date
- * (Security Policy 4.5; security build step 9). It is already the founder's: Polí never routes it, as with its own.
+ * The source of a founder To do row the 434-context security daily check raises for a finding: one row per finding,
+ * from the day it is raised, reading overdue once past its due date and completed when the finding closes (Security
+ * Policy 4.5; security build step 9; founder, 2026-11-30: "approve day-one rows"). It is already the founder's: Polí
+ * never routes it, as with its own.
  */
 export const SECURITY_SOURCE = "security-check"
 /** A security row links only to a line of the security log in 434-context, at a commit. */
@@ -39,12 +41,12 @@ const SEVERITY = new Set(["critical", "high", "medium", "low"])
  * link must point at the security log and the severity must be one of the four (Security Policy 4.2). A row whose
  * fields fail this is shown as an ordinary task, never as a link.
  */
-export function securityFields(v: unknown): { finding: string; severity: string; due: string; link: string } | null {
+export function securityFields(v: unknown): { finding: string; severity: string; due: string; link: string; overdue: boolean } | null {
   if (!v || typeof v !== "object") return null
   const s = v as Record<string, unknown>
   const str = (k: string) => (typeof s[k] === "string" ? (s[k] as string) : "")
   if (!SECURITY_LINK.test(str("link")) || !SEVERITY.has(str("severity")) || !str("finding")) return null
-  return { finding: str("finding"), severity: str("severity"), due: str("due"), link: str("link") }
+  return { finding: str("finding"), severity: str("severity"), due: str("due"), link: str("link"), overdue: s.overdue === true }
 }
 /** The source an assistant's task carries when it was created through the 434 connector (slice 2 writes it). */
 export const CONNECTOR_SOURCE = "connector"

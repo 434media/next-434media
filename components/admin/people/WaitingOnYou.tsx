@@ -38,8 +38,8 @@ export interface PoliRow {
   path: string
   recordRef?: string
   createdAt: string | null
-  /** A security To do row: a finding past its due date (Security Policy 4.5), linked to its row in the security log. */
-  security?: { finding: string; severity: string; due: string; link: string }
+  /** A security To do row: one open finding (Security Policy 4.5), linked to its row in the security log. */
+  security?: { finding: string; severity: string; due: string; link: string; overdue: boolean }
 }
 
 export function WaitingOnYou({
@@ -180,19 +180,19 @@ function PoliTaskRow({ row }: { row: PoliRow }) {
 }
 
 /**
- * One security finding past its due date (Security Policy 4.5; security build step 9). It opens the finding's row in
- * the security log, where it is closed (policy 4.4); the daily check completes this row when the finding is closed or
- * given a new date. No actions of its own.
+ * One open security finding (Security Policy 4.5; security build step 9). Not yet due, its pill is neutral; past its
+ * due date, red for critical or high and amber otherwise. It opens the finding's row in the security log, where it is
+ * closed (policy 4.4); the daily check completes this row when the finding is closed. No actions of its own.
  */
 function SecurityRow({ row, security }: { row: PoliRow; security: NonNullable<PoliRow["security"]> }) {
-  const urgent = security.severity === "critical" || security.severity === "high"
+  const tone = !security.overdue ? "neutral" : security.severity === "critical" || security.severity === "high" ? "red" : "amber"
   return (
     <li>
       <a href={security.link} target="_blank" rel="noopener noreferrer" className="w-full flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3 text-left hover:bg-neutral-50">
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-neutral-900">{row.title}</span>
-            <Pill tone={urgent ? "red" : "amber"}><AlertTriangle className="w-2.5 h-2.5" /> Security</Pill>
+            <Pill tone={tone}><AlertTriangle className="w-2.5 h-2.5" /> {security.overdue ? "Security · overdue" : "Security"}</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
           </div>
           <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>

@@ -371,7 +371,7 @@ export interface PoliRow {
   recordRef?: string
   createdAt: string | null
   /** Set on a security To do row (`source: "security-check"`, Security Policy 4.5): the finding's row in the log. */
-  security?: { finding: string; severity: string; due: string; link: string }
+  security?: { finding: string; severity: string; due: string; link: string; overdue: boolean }
 }
 
 /**

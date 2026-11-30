@@ -19,7 +19,10 @@ test("Polí never routes a security row, even unowned, past due or idle", () => 
 })
 
 test("a security row links only to the security log", () => {
-  assert.deepEqual(securityFields({ finding: "SP-27", severity: "high", due: "2026-11-27", link: LINK }), { finding: "SP-27", severity: "high", due: "2026-11-27", link: LINK })
+  assert.deepEqual(securityFields({ finding: "SP-27", severity: "high", due: "2026-11-27", link: LINK, overdue: true }), { finding: "SP-27", severity: "high", due: "2026-11-27", link: LINK, overdue: true })
+  // Not yet due (raised on day one), or the flag missing: not overdue.
+  assert.equal(securityFields({ finding: "DC-1", severity: "high", due: "2026-12-07", link: LINK, overdue: false })?.overdue, false)
+  assert.equal(securityFields({ finding: "DC-1", severity: "high", due: "2026-12-07", link: LINK })?.overdue, false)
   assert.equal(securityFields({ finding: "SP-27", severity: "high", due: "x", link: "https://example.com/phish" }), null)
   assert.equal(securityFields({ finding: "SP-27", severity: "high", due: "x", link: LINK.replace("434-context", "other") }), null)
   assert.equal(securityFields({ finding: "SP-27", severity: "urgent", due: "x", link: LINK }), null)
