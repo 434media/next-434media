@@ -34,7 +34,7 @@ import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, 
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
 import { TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
-import { createConnectorTask, listMyOpenTasks, liveWorkDeps, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
+import { createConnectorTask, listMyOpenTasks, liveWorkDeps, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -106,11 +106,11 @@ async function personOf(base: Caller434): Promise<Person> {
   const memberOk = !!roster?.id && /^[A-Za-z0-9_-]{1,64}$/.test(roster.id)
   const actor = founder ? "founder" : memberOk ? `member:${roster!.id}` : null
   const candidates = catalog.filter((c) => skills.includes(c.name))
-  const pins = await readPins(candidates.filter((c) => c.examStatus === "passed").map((c) => c.name))
+  const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
   return {
     caller: { ...base, skills },
-    work: actor && name ? { actor, assignee: name } : null,
-    servable: servableSkills(candidates, new Set(pins.keys())),
+    work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase() } : null,
+    servable: servableSkills(candidates, new Set(pins.keys()), owner),
     pins,
   }
 }
@@ -135,19 +135,23 @@ async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T
   }
 }
 
-/** A catalog skill's procedure at its pinned commit, checked against the pin. Runs nothing. */
+/**
+ * A catalog skill's procedure. Runs nothing. At its pinned commit, checked against the pin; for the owner, an unpinned
+ * skill is read at the catalog's commit (exams gate only unattended runs and other people; founder, 2026-11-30).
+ */
 async function skillTool(t: SkillTool434, p: Person) {
   const pin = p.pins.get(t.skill)
-  if (!pin) return text({ error: "This skill is not pinned." }, true)
+  const commit = pin?.commit ?? catalogCache?.commit
+  if (!commit) return text({ error: "This skill is not pinned." }, true)
   try {
     const [{ readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/skills/source"), import("@/lib/skills/loader")])
-    const files = await readSkillAt(t.skill, pin.commit)
-    if (fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
+    const files = await readSkillAt(t.skill, commit)
+    if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
     const parsed = parseSkill(files, { folder: t.skill })
     if (!parsed.ok) throw new Error(parsed.problems.join("; "))
     const entry = p.servable.find((s) => s.name === t.skill)
     log(t.name, p.caller)
-    return text({ skill: t.skill, version: entry?.version ?? null, commit: pin.commit, instructions: parsed.skill.body, resources: parsed.skill.resources })
+    return text({ skill: t.skill, version: entry?.version ?? null, commit, pinned: !!pin, instructions: parsed.skill.body, resources: parsed.skill.resources })
   } catch (error) {
     console.error(`[connector-434] ${t.name} failed:`, error instanceof Error ? error.message : error)
     return text({ error: "The skill could not be read at its pinned version." }, true)
@@ -166,7 +170,7 @@ function serverFor(p: Person) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
       } else if (tool.name === "my_open_tasks") {
         server.registerTool(tool.name, { ...meta, inputSchema: z.object({ ref: z.string().optional().describe("One task's reference, e.g. TSK-142.") }) },
-          async ({ ref }) => work(tool.name, p, async (w) => ({ tasks: await listMyOpenTasks(await liveWorkDeps(), w, ref) }), (r) => ({ count: r.tasks.length })))
+          async ({ ref }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(), w, ref), (r) => ({ count: r.tasks.length, can_send: r.can_send })))
       } else if (tool.name === "create_task") {
         server.registerTool(tool.name, {
           ...meta,
@@ -188,8 +192,24 @@ function serverFor(p: Person) {
             subject: z.string().optional(),
             body: z.string().describe("The reply, in the person's voice, ending with the footer the skill names."),
             skill_version: VERSION_ARG,
+            thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link, so To do can open it."),
           }),
         }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref })))
+      } else if (tool.name === "log_sent_email") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().describe("The task's reference, e.g. TSK-142."),
+            to: z.array(z.string()).describe("The recipients' addresses, as sent."),
+            cc: z.array(z.string()).optional(),
+            subject: z.string(),
+            text: z.string().describe("The full text exactly as sent."),
+            sent_at: z.string().describe("When Gmail sent it, as an ISO time."),
+            gmail_message_id: z.string().describe("The sent message's id from Gmail."),
+            thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
+            skill_version: VERSION_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat })))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       }

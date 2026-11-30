@@ -47,6 +47,34 @@ export const leadOutreachMessage = (s: OneToOneSend) => oneToOne("lead_outreach"
 /** An outreach-sequence step (lib/outreach-sequence.ts, runSequenceStep). */
 export const sequenceStepMessage = (s: OneToOneSend) => oneToOne("outreach_sequence", { ...s, sentBy: s.sentBy ?? "system" })
 
+/**
+ * A reply the person's own assistant sent from their own Gmail on their instruction, logged through the 434 connector's
+ * `log_sent_email` (Polí slice 2; founder, 2026-11-30: "his instruction is the approval"). Gmail carried it, not Resend.
+ */
+export interface AssistantReply {
+  from: string
+  to: string[]
+  cc?: string[]
+  subject: string
+  text: string
+  messageId: string
+  at: string
+  sentBy: string
+}
+export const assistantReplyMessage = (s: AssistantReply): MessageInput => ({
+  path: "assistant_reply",
+  direction: "sent",
+  provider: "gmail",
+  from: s.from,
+  to: s.to,
+  cc: s.cc,
+  subject: s.subject,
+  text: s.text,
+  at: s.at,
+  messageId: s.messageId,
+  createdBy: s.sentBy,
+})
+
 /** The Received Emails API's view of an inbound message (GET /emails/receiving/{id}). */
 export interface ReceivedEmail {
   id: string

@@ -6,6 +6,10 @@
  *  - create_task: `task_created`, `run_started`, `edit_applied` (refs.record = the CRM task, reason `task-created`),
  *    then `done`. The task's short reference is taken from its counter in the same transaction.
  *  - save_draft: `task_created`, `run_started`, `draft_queued` (refs.record = the CRM task, hashes.draft), then `done`.
+ *  - log_sent_email: the message is stored in full first (lib/core-model/messages-server.ts, one record linked to the
+ *    Person, write-once by its Gmail id), then the task is completed with `task_created`, `run_started`, `sent`
+ *    (refs.record = the task, refs.activity = the message record, hashes.sent), then `done`. Logging the same send
+ *    twice changes nothing the second time.
  * No new ledger kind or collection.
  *
  * Server only. `WorkDeps` is injectable so the tests run on the in-memory store.
@@ -14,9 +18,13 @@ import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
 import {
-  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, checkCreate, checkDraft, connectorTaskRecord, draftRefusal,
-  openTaskRows, replyDraftRecord, workAllowed, writesInLastHour, type CreateTaskInput, type OpenTaskRow, type SaveDraftInput,
+  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
+  draftRefusal, messageKey, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour,
+  type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
 } from "./work"
+import type { MessageInput } from "../core-model/messages"
+import type { RecordOutcome } from "../core-model/messages-server"
+import { assistantReplyMessage } from "../core-model/message-paths"
 
 export const CRM_TASKS = "crm_tasks"
 
@@ -24,6 +32,8 @@ export const CRM_TASKS = "crm_tasks"
 export interface WorkCaller {
   /** The ledger actor: "founder" or "member:<roster id>". */
   actor: string
+  /** Their own address, the sender of what their assistant sends from their Gmail. */
+  email: string
   /** Their name as tasks are assigned (`assigned_to`, the roster record's name). */
   assignee: string
 }
@@ -38,6 +48,8 @@ export interface WorkDeps {
   recentTasks: (sinceIso: string) => Promise<{ requestedBy?: unknown; objective?: unknown; createdAt?: unknown }[]>
   /** CRM tasks with one field equal to a value, at most `limit`. */
   tasksWhere: (field: string, value: string, limit: number) => Promise<{ id: string; data: Record<string, unknown> }[]>
+  /** Stores a message in full on the CRM (lib/core-model/messages-server.ts recordMessage). */
+  recordMessage: (m: MessageInput) => Promise<RecordOutcome>
 }
 
 async function gate(deps: WorkDeps, caller: WorkCaller): Promise<string> {
@@ -63,9 +75,13 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
   return { task, entries: [e1, e2, e3] }
 }
 
-/** my_open_tasks: the caller's own open tasks. */
-export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string): Promise<OpenTaskRow[]> {
-  return openTaskRows(await deps.tasksWhere("assigned_to", caller.assignee, 500), caller.assignee, ref)
+/**
+ * my_open_tasks: the caller's own open tasks, and `can_send`: whether their assistant may send now. Read it immediately
+ * before every send; false while Stop all is on or `chief-of-staff` is off.
+ */
+export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string): Promise<{ can_send: boolean; tasks: OpenTaskRow[] }> {
+  const [controls, docs] = await Promise.all([deps.controls(), deps.tasksWhere("assigned_to", caller.assignee, 500)])
+  return { can_send: canSend(controls), tasks: openTaskRows(docs, caller.assignee, ref) }
 }
 
 /** create_task: one task assigned to the caller. Returns its reference and id. */
@@ -118,10 +134,43 @@ export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, inp
   })
 }
 
+/**
+ * log_sent_email: the reply the caller's assistant just sent from their own Gmail, on their instruction. Stored in full on
+ * the CRM, the task completed, the ledger written. Returns the task's reference and the message record's id.
+ */
+export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: LogSentInput): Promise<{ ref: string; recorded: true; activity: string; completed: boolean; repeat: boolean }> {
+  const now0 = deps.now()
+  const c = checkSent(input, now0)
+  const now = await gate(deps, caller)
+  const found = await deps.tasksWhere("ref", c.ref, 2)
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
+  const first = sentRefusal(found[0]?.data ?? null, caller.assignee, c.messageId)
+  if (first instanceof WorkRefused) throw first
+  const id = found[0].id
+  // The message first: write-once by its Gmail id, so a retry after a failed step below stores nothing twice.
+  const recorded = await deps.recordMessage(assistantReplyMessage({ from: caller.email, to: c.to, cc: c.cc, subject: c.subject, text: c.text, messageId: c.messageId, at: c.sentAt, sentBy: caller.actor }))
+  if (!recorded.recorded) throw new WorkRefused("The email was sent but could not be stored on the CRM. Nothing else changed; call log_sent_email again.", "record-failed")
+  if (first === "repeat") return { ref: c.ref, recorded: true, activity: recorded.id, completed: false, repeat: true }
+  const record = `${CRM_TASKS}:${id}`
+  const taskId = `connector-sent-${id}-${messageKey(c.messageId).slice(0, 16)}`
+  return deps.db.run(async (tx) => {
+    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const existing = await tx.getTask(taskId)
+    const again = sentRefusal(current, caller.assignee, c.messageId)
+    if (again instanceof WorkRefused) throw again
+    if (again === "repeat" || existing) return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: false, repeat: true }
+    const { task, entries } = ledgerTask(taskId, SENT_OBJECTIVE, "log-sent", record, caller, now, { kind: "sent", actor: caller.actor, refs: { record, activity: recorded.id }, hashes: { sent: c.hash } })
+    tx.mergeDoc(CRM_TASKS, id, { status: "completed", completed_date: now, sent: sentMark(c, caller.actor, recorded.id) }, { touchUpdatedAt: true })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: true, repeat: false }
+  })
+}
+
 /** The live store and switch. */
 export async function liveWorkDeps(): Promise<WorkDeps> {
-  const [{ getDb }, { firestoreAgentDb }, { readAgentControls }, { AGENT_TASKS_COLLECTION }] = await Promise.all([
-    import("../firebase-admin"), import("../agent/ledger-server"), import("../agent/controls"), import("../agent/ledger"),
+  const [{ getDb }, { firestoreAgentDb }, { readAgentControls }, { AGENT_TASKS_COLLECTION }, { recordMessage }] = await Promise.all([
+    import("../firebase-admin"), import("../agent/ledger-server"), import("../agent/controls"), import("../agent/ledger"), import("../core-model/messages-server"),
   ])
   const db = getDb()
   return {
@@ -131,5 +180,6 @@ export async function liveWorkDeps(): Promise<WorkDeps> {
     controls: () => readAgentControls(),
     recentTasks: async (since) => (await db.collection(AGENT_TASKS_COLLECTION).where("createdAt", ">=", since).limit(1000).get()).docs.map((x) => x.data()),
     tasksWhere: async (field, value, limit) => (await db.collection(CRM_TASKS).where(field, "==", value).limit(limit).get()).docs.map((x) => ({ id: x.id, data: x.data() })),
+    recordMessage: (m) => recordMessage(m),
   }
 }

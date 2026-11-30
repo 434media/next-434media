@@ -6,8 +6,16 @@
  *  - `my_open_tasks`: the caller's own open CRM tasks, so the true-up never raises a second task for a record that has
  *    one, and "respond to TSK-142" can find its task;
  *  - `create_task`: one CRM task assigned to the caller, `source: "connector"`, with its short reference;
- *  - `save_draft`: a reply draft saved on one of the caller's own open tasks. It is shown on To do with Copy, and the
- *    person sends it from their own mail. No tool sends, posts or touches money.
+ *  - `save_draft`: a reply draft saved on one of the caller's own open tasks, with the Gmail thread link when there is
+ *    one. To do shows it in full, with Open in Gmail and Copy;
+ *  - `log_sent_email`: after the person's assistant sends a reply from their own Gmail on their instruction, the email is
+ *    stored in full on the CRM (one message record linked to the Person), the task is completed, and the ledger records
+ *    it. The site holds no Gmail credential and never sends: the assistant's own Gmail connector does, as the person.
+ *
+ * The founder's rule (2026-11-30, "approve"): his instruction is the approval. Exams and approvals gate only what Polí
+ * does unattended. Stop all cannot reach a send made in the person's assistant, so `my_open_tasks` returns `can_send`,
+ * false while Stop all is on or `chief-of-staff` is off, and the skill reads it immediately before every send. No tool
+ * here posts or touches money.
  *
  * Who sees them: the owner, and anyone holding `skill:chief-of-staff` (lib/connector-434/permissions.ts).
  * The switch: refused while Stop all is on or `chief-of-staff` is `off` in `agent_controls`; they work in `proof` and
@@ -34,7 +42,8 @@ export const HOUR_MS = 60 * 60 * 1000
 /** The objectives the connector's ledger tasks carry; the rate limit counts these. */
 export const CREATE_OBJECTIVE = "connector-create-task"
 export const DRAFT_OBJECTIVE = "connector-save-draft"
-export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE] as const
+export const SENT_OBJECTIVE = "connector-log-sent"
+export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE] as const
 /** At most this many of the caller's open tasks are listed. */
 export const OPEN_TASKS_LIMIT = 100
 /** A saved draft keeps at most this many earlier versions. */
@@ -142,6 +151,7 @@ export interface SaveDraftInput {
   body: string
   subject?: string
   skill_version: string
+  thread_url?: string
 }
 
 export interface CheckedDraft {
@@ -149,6 +159,16 @@ export interface CheckedDraft {
   subject: string
   body: string
   skillVersion: string
+  threadUrl?: string
+}
+
+const GMAIL_LINK = /^https:\/\/mail\.google\.com\/[^\s<>"']{1,500}$/
+
+/** A Gmail thread link, or undefined. Only a mail.google.com address is kept: it is shown as a link in the admin. */
+export function threadUrlOf(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === "") return undefined
+  if (typeof v !== "string" || !GMAIL_LINK.test(v.trim())) throw new WorkRefused("thread_url is the Gmail thread's https://mail.google.com/ link.", "bad-input")
+  return v.trim()
 }
 
 /** save_draft's input, checked. Only a task reference (TSK-142) names the task. Throws WorkRefused. */
@@ -160,6 +180,7 @@ export function checkDraft(i: SaveDraftInput): CheckedDraft {
     subject: i.subject === undefined || i.subject === "" ? "" : text(i.subject, "subject", 200, { oneLine: true }),
     body: text(i.body, "body", 10000),
     skillVersion: skillVersionOf(i.skill_version),
+    ...(threadUrlOf(i.thread_url) ? { threadUrl: threadUrlOf(i.thread_url) } : {}),
   }
 }
 
@@ -167,6 +188,7 @@ export interface ReplyDraft {
   subject: string
   body: string
   skill_version: string
+  thread_url?: string
   by: string
   saved_at: string
   /** sha256 of subject and body. */
@@ -183,7 +205,8 @@ export function replyDraftRecord(d: CheckedDraft, actor: string, existing: unkno
     ...(prior && typeof prior.body === "string" ? [{ subject: String(prior.subject ?? ""), body: prior.body, saved_at: String(prior.saved_at ?? ""), hash: String(prior.hash ?? "") }] : []),
     ...(Array.isArray(prior?.previous) ? prior.previous : []),
   ].slice(0, DRAFT_REVISIONS_KEPT)
-  return { subject: d.subject, body: d.body, skill_version: d.skillVersion, by: actor, saved_at: now, hash: draftHash(d.subject, d.body), ...(previous.length ? { previous } : {}) }
+  const thread = d.threadUrl ?? (prior && typeof prior.thread_url === "string" ? prior.thread_url : undefined)
+  return { subject: d.subject, body: d.body, skill_version: d.skillVersion, ...(thread ? { thread_url: thread } : {}), by: actor, saved_at: now, hash: draftHash(d.subject, d.body), ...(previous.length ? { previous } : {}) }
 }
 
 /** Why a task may not take the caller's draft, or null when it may. */
@@ -242,3 +265,104 @@ export function workAllowed(c: { stopped: boolean; skills: Record<string, string
   if ((c.skills[WORK_SKILL] ?? "off") === "off") return new WorkRefused("Chief of Staff is off on the Agents page. Nothing was written.", "skill-off")
   return null
 }
+
+// ── log_sent_email ───────────────────────────────────────────────────────────────────────────────────────────────
+
+export interface LogSentInput {
+  ref: string
+  to: string[]
+  cc?: string[]
+  subject: string
+  text: string
+  sent_at: string
+  gmail_message_id: string
+  thread_url?: string
+  skill_version: string
+}
+
+export interface CheckedSent {
+  ref: string
+  to: string[]
+  cc: string[]
+  subject: string
+  text: string
+  sentAt: string
+  messageId: string
+  threadUrl?: string
+  skillVersion: string
+  /** sha256 of subject and text, the ledger's `hashes.sent`. */
+  hash: string
+}
+
+const ADDRESS = /^[^\s@<>(),;:"]{1,64}@[^\s@<>(),;:"]{1,190}\.[A-Za-z]{2,24}$/
+const MESSAGE_ID = /^[A-Za-z0-9<>@._+=-]{6,300}$/
+
+function addressList(v: unknown, field: string, min: number): string[] {
+  if (v === undefined && min === 0) return []
+  if (!Array.isArray(v)) throw new WorkRefused(`${field} is a list of addresses.`, "bad-input")
+  const out = v.map((a) => (typeof a === "string" ? a.trim().toLowerCase() : ""))
+  if (out.length < min || out.length > 20) throw new WorkRefused(`${field} holds ${min} to 20 addresses.`, "bad-input")
+  for (const a of out) if (!ADDRESS.test(a)) throw new WorkRefused(`${field}: "${a.slice(0, 80)}" is not an email address.`, "bad-input")
+  return [...new Set(out)]
+}
+
+/** log_sent_email's input, checked. The time must be real and not ahead of now by more than ten minutes. */
+export function checkSent(i: LogSentInput, now: string): CheckedSent {
+  const r = parseRef(i.ref, { strict: true })
+  if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
+  const subject = typeof i.subject === "string" ? i.subject.replace(/\s+/g, " ").trim().slice(0, 300) : ""
+  const body = text(i.text, "text", 100000)
+  const at = Date.parse(String(i.sent_at))
+  if (!Number.isFinite(at) || at > Date.parse(now) + 10 * 60 * 1000) throw new WorkRefused("sent_at is the time Gmail sent it, as an ISO time.", "bad-input")
+  const messageId = typeof i.gmail_message_id === "string" ? i.gmail_message_id.trim() : ""
+  if (!MESSAGE_ID.test(messageId)) throw new WorkRefused("gmail_message_id is the sent message's id from Gmail.", "bad-input")
+  const threadUrl = threadUrlOf(i.thread_url)
+  return {
+    ref: r.ref,
+    to: addressList(i.to, "to", 1),
+    cc: addressList(i.cc, "cc", 0),
+    subject,
+    text: body,
+    sentAt: new Date(at).toISOString(),
+    messageId,
+    ...(threadUrl ? { threadUrl } : {}),
+    skillVersion: skillVersionOf(i.skill_version),
+    hash: draftHash(subject, body),
+  }
+}
+
+/** What the task records once its reply is sent: no body (the message record holds it), only where to find it. */
+export interface SentMark {
+  at: string
+  by: string
+  activity: string
+  to: string[]
+  subject: string
+  hash: string
+  message_key: string
+  skill_version: string
+  thread_url?: string
+}
+
+/** The message's key on the task: a hash of the Gmail id, so logging the same send twice is recognised. */
+export const messageKey = (messageId: string) => sha256(`gmail:${messageId}`)
+
+export function sentMark(c: CheckedSent, actor: string, activity: string): SentMark {
+  return { at: c.sentAt, by: actor, activity, to: c.to, subject: c.subject, hash: c.hash, message_key: messageKey(c.messageId), skill_version: c.skillVersion, ...(c.threadUrl ? { thread_url: c.threadUrl } : {}) }
+}
+
+/**
+ * Whether this task may take this send: the caller's own task, open; or already completed by this very send (then the
+ * call is a repeat and nothing changes). Returns "repeat" for the second case.
+ */
+export function sentRefusal(task: Record<string, unknown> | null, assignee: string, messageId: string): WorkRefused | "repeat" | null {
+  if (!task) return new WorkRefused("No task has that reference.", "not-found")
+  if (String(task.assigned_to ?? "").trim().toLowerCase() !== assignee.trim().toLowerCase()) return new WorkRefused("That task is not assigned to you.", "not-yours")
+  const sent = task.sent as Partial<SentMark> | undefined
+  if (sent && sent.message_key === messageKey(messageId)) return "repeat"
+  if (!OPEN(task.status)) return new WorkRefused("That task is already closed. The email was not logged against it; tell the person.", "closed")
+  return null
+}
+
+/** Whether the person's assistant may send now: the same switch the working tools obey. */
+export const canSend = (c: { stopped: boolean; skills: Record<string, string> }) => workAllowed(c) === null

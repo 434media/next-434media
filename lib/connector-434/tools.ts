@@ -113,14 +113,15 @@ export const ASK_TOOLS: Tool434[] = [
 export const WORK_TOOLS_SKILL = POLI_SKILL
 
 /**
- * The connector's working tools (Polí slice 2). Each acts as the caller, on the caller's own tasks only. No tool sends,
- * posts or touches money: a saved draft is sent by the person, from their own mail.
+ * The connector's working tools (Polí slice 2). Each acts as the caller, on the caller's own tasks only. No tool here
+ * sends, posts or touches money: on the person's instruction their own assistant sends from their own Gmail, then logs
+ * the send with `log_sent_email` (founder, 2026-11-30: "his instruction is the approval").
  */
 export const WORK_TOOLS: Tool434[] = [
   {
     name: "my_open_tasks",
     title: "My open tasks",
-    description: "Your own open CRM tasks: reference (TSK-142), title, description, status, priority, due date, source and whether a draft is saved. Give a ref to read one task. Read this before creating tasks, so you never create a second task for an item that already has one.",
+    description: "Your own open CRM tasks: reference (TSK-142), title, description, status, priority, due date, source and whether a draft is saved, and can_send: whether you may send email for the person now. Give a ref to read one task. Read this before creating tasks, so you never create a second task for an item that already has one, and immediately before every send: never send while can_send is false (Stop all, or Chief of Staff off).",
     readOnly: true,
     class: "read",
   },
@@ -134,9 +135,16 @@ export const WORK_TOOLS: Tool434[] = [
   {
     name: "save_draft",
     title: "Save a reply draft",
-    description: "Save a reply draft on one of your own open tasks, by its reference (\"respond to TSK-142\"). It shows on that task's To do row, where you copy it and send it from your own mail. Never sends. A later save replaces it; the earlier one is kept. Give skill_version (the chief-of-staff version you loaded).",
+    description: "Save a reply draft on one of your own open tasks, by its reference (\"respond to TSK-142\"), with the Gmail thread link when there is one. The person reads it on To do. It sends nothing. A later save replaces it; the earlier one is kept. Give skill_version (the chief-of-staff version you loaded).",
     readOnly: false,
     class: "draft",
+  },
+  {
+    name: "log_sent_email",
+    title: "Log a sent email",
+    description: "Right after you send a reply from the person's own Gmail on their instruction (\"send it\"), log it here: the task's reference, recipients, subject, the full text as sent, the time, the Gmail message id and the thread link. The CRM stores the email in full on the contact and completes the task. It sends nothing itself. Only send when my_open_tasks says can_send is true.",
+    readOnly: false,
+    class: "write",
   },
 ]
 
