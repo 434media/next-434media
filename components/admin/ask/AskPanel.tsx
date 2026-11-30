@@ -12,7 +12,6 @@ import { usePathname } from "next/navigation"
 import { AlertCircle, ArrowRight, Check, Loader2, Undo2, X } from "lucide-react"
 import { selectRecord, useSelectedRecord, type SelectedRecord } from "@/lib/selected-record"
 
-const UNDO_SHOWN_MS = 6_000
 
 interface Edit {
   kind: "task" | "triage" | "stage"
@@ -266,11 +265,22 @@ function WhichOneCard({ choices, onPick }: { choices: Choice[]; onPick?: (c: Cho
 function EditCard({ edit, taskId }: { edit: Edit; taskId?: string }) {
   const [state, setState] = useState<"applied" | "undoing" | "undone">("applied")
   const [error, setError] = useState<string | null>(null)
-  const [undoShown, setUndoShown] = useState(true)
+  // Undo stays for the whole window the server allows (the edit's undoUntil, two minutes), with the time left on it:
+  // the panel promises two minutes, so the button must not leave sooner (founder's live check, 2026-11-30).
+  const until = Date.parse(edit.undoUntil)
+  const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
-    const t = window.setTimeout(() => setUndoShown(false), UNDO_SHOWN_MS)
-    return () => window.clearTimeout(t)
-  }, [])
+    if (!Number.isFinite(until)) return
+    const t = window.setInterval(() => {
+      const n = Date.now()
+      setNow(n)
+      if (n >= until) window.clearInterval(t)
+    }, 1000)
+    return () => window.clearInterval(t)
+  }, [until])
+  const leftS = Number.isFinite(until) ? Math.max(0, Math.ceil((until - now) / 1000)) : 0
+  const undoShown = leftS > 0
+  const left = `${Math.floor(leftS / 60)}:${String(leftS % 60).padStart(2, "0")}`
 
   async function undo() {
     setState("undoing")
@@ -293,7 +303,7 @@ function EditCard({ edit, taskId }: { edit: Edit; taskId?: string }) {
         <span className="flex-1">{state === "undone" ? `Undone: ${edit.label}` : edit.label}</span>
         {state !== "undone" && undoShown && (
           <button type="button" disabled={state === "undoing"} onClick={() => void undo()} className="min-h-8 rounded-md bg-white/20 px-3 py-1.5 text-[13px] text-white hover:bg-white/30 disabled:opacity-60">
-            {state === "undoing" ? "Undoing…" : "Undo"}
+            {state === "undoing" ? "Undoing…" : <>Undo <span className="font-mono text-[11px] text-white/70" aria-label={`${leftS} seconds left`}>{left}</span></>}
           </button>
         )}
       </div>
