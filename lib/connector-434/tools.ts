@@ -140,7 +140,9 @@ export const WORK_TOOLS_SKILL = POLI_SKILL
 /**
  * The connector's working tools (Polí slice 2). Each acts as the caller, on the caller's own tasks only. No tool here
  * sends, posts or touches money: on the person's instruction their own assistant sends from their own Gmail, then logs
- * the send with `log_sent_email` (founder, 2026-11-30: "his instruction is the approval").
+ * the send with `log_sent_email` (founder, 2026-11-30: "his instruction is the approval"). `close_task` and
+ * `log_email` (founder, 2026-12-01, "yes, both"): each person closes their own tasks (an admin, anyone's) and logs an
+ * email they sent with no task; the ledger records who and why.
  */
 export const WORK_TOOLS: Tool434[] = [
   {
@@ -171,6 +173,20 @@ export const WORK_TOOLS: Tool434[] = [
     readOnly: false,
     class: "write",
   },
+  {
+    name: "close_task",
+    title: "Close a task",
+    description: "Close (complete) one CRM task with a short note saying why, by its reference (TSK-142): your own task, or, for a super admin or full admin, anyone's. The note is kept on the task as your comment, and the CRM records who closed it. Use it when the person says an item is done or settled. It sends nothing. Give skill_version (the chief-of-staff version you loaded).",
+    readOnly: false,
+    class: "write",
+  },
+  {
+    name: "log_email",
+    title: "Log an email (no task)",
+    description: "Right after you send an email from the person's own Gmail on their instruction when no task exists for it, log it here: recipients, subject, the full text as sent, the time, the Gmail message id and the thread link. The CRM stores it in full on the contact (the first recipient, by address). It completes nothing and sends nothing. For a reply to a task, use log_sent_email instead. Only send when my_open_tasks says can_send is true.",
+    readOnly: false,
+    class: "write",
+  },
 ]
 
 /** A catalog skill offered as a tool (lib/connector-434/skills.ts servableSkills). */
@@ -183,7 +199,7 @@ export interface SkillTool434 extends Tool434 {
  * `chief-of-staff`; and each servable catalog skill the caller holds. The Ask panel's tools are never served here.
  */
 /**
- * The owner's own CRM records and finance, read only (Polí slice 3; founder, 2026-12-01: "approve", decision A;
+ * The owner's own CRM records and finance, read only (Polí slice 3; founder, 2026-11-30: "approve", decision A;
  * Security Policy 1.10 §7.1: the founder, through a sign-in tied to him, may receive his own CRM records). The same
  * readers as the Ask panel's (lib/ask/server.ts liveAskData), as he may see them in the admin. Client-sealed material
  * stays in the admin. Offered to the owner alone.

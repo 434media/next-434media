@@ -43,7 +43,14 @@ export const HOUR_MS = 60 * 60 * 1000
 export const CREATE_OBJECTIVE = "connector-create-task"
 export const DRAFT_OBJECTIVE = "connector-save-draft"
 export const SENT_OBJECTIVE = "connector-log-sent"
-export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE] as const
+export const CLOSE_OBJECTIVE = "connector-close-task"
+export const LOGGED_OBJECTIVE = "connector-log-email"
+export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE] as const
+/**
+ * The roles that may close anyone's task through the connector (founder, 2026-12-01, "yes, both": "admins (super admin,
+ * full admin) can close anyone's"). Everyone else closes only their own. The role is the admin gate's, read on every call.
+ */
+export const CLOSE_ANY_ROLES: readonly string[] = ["crm_super_admin", "full_admin"]
 /** At most this many of the caller's open tasks are listed. */
 export const OPEN_TASKS_LIMIT = 100
 /** A saved draft keeps at most this many earlier versions. */
@@ -376,3 +383,81 @@ export function sentRefusal(task: Record<string, unknown> | null, assignee: stri
 
 /** Whether the person's assistant may send now: the same switch the working tools obey. */
 export const canSend = (c: { stopped: boolean; skills: Record<string, string> }) => workAllowed(c) === null
+
+// ── close_task ───────────────────────────────────────────────────────────────────────────────────────────────────
+// Founder, 2026-12-01 ("yes, both"): Polí found "the 434 connector can create tasks but has no tool to close one".
+// Each person closes their own; an admin (CLOSE_ANY_ROLES) closes anyone's. The note is kept on the task as a comment by
+// the person who closed it; the ledger records who, which task, and the note's hash.
+
+export interface CloseTaskInput {
+  ref: string
+  note: string
+  skill_version: string
+}
+
+export interface CheckedClose {
+  ref: string
+  note: string
+  skillVersion: string
+  /** sha256 of the note, the ledger's `hashes.input`. */
+  hash: string
+}
+
+/** close_task's input, checked. Only a task reference (TSK-142) names the task. Throws WorkRefused. */
+export function checkClose(i: CloseTaskInput): CheckedClose {
+  const r = parseRef(i.ref, { strict: true })
+  if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
+  const note = text(i.note, "note", 2000, { min: 3 })
+  return { ref: r.ref, note, skillVersion: skillVersionOf(i.skill_version), hash: sha256(note) }
+}
+
+/** Who is closing: their assignee name, whether their role closes anyone's, and (for the founder) his To do's sources. */
+export interface Closer {
+  assignee: string
+  admin: boolean
+  founderSources?: readonly string[]
+}
+
+/** Whether this task is the caller's own: assigned to them, or (for the founder) one of his To do's unassigned rows. */
+export function isOwnTask(task: Record<string, unknown>, who: Closer): boolean {
+  if (String(task.assigned_to ?? "").trim().toLowerCase() === who.assignee.trim().toLowerCase()) return true
+  return !!who.founderSources?.includes(String(task.source ?? "")) && !String(task.assigned_to ?? "").trim()
+}
+
+/** Why the caller may not close this task, or null when they may. */
+export function closeRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
+  if (!task) return new WorkRefused("No task has that reference.", "not-found")
+  if (!who.admin && !isOwnTask(task, who)) return new WorkRefused("That task is not assigned to you. You can close only your own tasks.", "not-yours")
+  if (!OPEN(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
+  return null
+}
+
+/** The comment the note becomes on the task, in the CRM's TaskComment shape. */
+export function closeComment(c: CheckedClose, who: { name: string; email: string }, id: string, now: string) {
+  return { id, content: `Closed: ${c.note}`, author_name: who.name, author_email: who.email, created_at: now }
+}
+
+/** What the task records about its closing: who, when, for whom, and the note's hash (the comment holds the words). */
+export interface ClosedMark {
+  at: string
+  by: string
+  /** True when the closer was not the task's assignee (an admin closing someone else's task). */
+  for_other: boolean
+  note_hash: string
+  skill_version: string
+}
+
+// ── log_email ────────────────────────────────────────────────────────────────────────────────────────────────────
+// Founder, 2026-12-01 ("yes, both"): Polí found "the CRM's logging tool only records emails tied to a task". log_email
+// stores an email the caller sent from their own Gmail when no task exists for it, linked to the contact by address
+// (the first recipient), as log_sent_email's message record is. It sends nothing and completes nothing. For an email
+// that answers a task, log_sent_email stays the tool.
+
+export type LogEmailInput = Omit<LogSentInput, "ref">
+
+/** log_email's input, checked: log_sent_email's rules, without a task. */
+export function checkLogEmail(i: LogEmailInput, now: string): Omit<CheckedSent, "ref"> {
+  const { ref: _ref, ...rest } = checkSent({ ...i, ref: "TSK-1" }, now)
+  void _ref
+  return rest
+}

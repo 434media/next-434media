@@ -10,6 +10,11 @@
  *    Person, write-once by its Gmail id), then the task is completed with `task_created`, `run_started`, `sent`
  *    (refs.record = the task, refs.activity = the message record, hashes.sent), then `done`. Logging the same send
  *    twice changes nothing the second time.
+ *  - close_task (founder, 2026-12-01): the task completed, its note kept as a comment by the closer, a `closed` mark;
+ *    `task_created`, `run_started`, `edit_applied` (refs.record = the task, reason `task-closed`, or
+ *    `task-closed-for-other` when an admin closes someone else's; hashes.input = the note's hash), then `done`.
+ *  - log_email (founder, 2026-12-01): an email sent with no task, stored like log_sent_email's, then `task_created`,
+ *    `run_started`, `sent` (refs.activity = the message record, hashes.sent), then `done`. A repeat changes nothing.
  * No new ledger kind or collection.
  *
  * Server only. `WorkDeps` is injectable so the tests run on the in-memory store.
@@ -18,9 +23,9 @@ import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
 import {
-  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, SENT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
+  CLOSE_OBJECTIVE, CREATE_OBJECTIVE, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour,
-  type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
+  type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
 } from "./work"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
@@ -36,6 +41,8 @@ export interface WorkCaller {
   email: string
   /** Their name as tasks are assigned (`assigned_to`, the roster record's name). */
   assignee: string
+  /** Whether their role closes anyone's task (lib/connector-434/work.ts CLOSE_ANY_ROLES). */
+  admin?: boolean
 }
 
 export interface WorkDeps {
@@ -170,6 +177,66 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: true, repeat: false }
+  })
+}
+
+/** Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. */
+const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, admin: !!caller.admin, founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [] })
+
+/**
+ * close_task: complete one task with a note. The caller's own task; an admin's, anyone's. The note is kept on the task as
+ * the closer's comment, the task records who closed it, and the ledger records it. Returns the reference.
+ */
+export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CloseTaskInput): Promise<{ ref: string; closed: true; for_other: boolean }> {
+  const c = checkClose(input)
+  const now = await gate(deps, caller)
+  const found = await deps.tasksWhere("ref", c.ref, 2)
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
+  const who = closerOf(caller)
+  const refused = closeRefusal(found[0]?.data ?? null, who)
+  if (refused) throw refused
+  const id = found[0].id
+  const record = `${CRM_TASKS}:${id}`
+  return deps.db.run(async (tx) => {
+    // Read again inside the transaction: the task may have been closed or reassigned since.
+    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const again = closeRefusal(current, who)
+    if (again) throw again
+    const forOther = !isOwnTask(current!, who)
+    const { task, entries } = ledgerTask(`connector-close-${id}-${Date.parse(now)}`, CLOSE_OBJECTIVE, "close-task", record, caller, now, {
+      kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: forOther ? "task-closed-for-other" : "task-closed", hashes: { input: c.hash },
+    })
+    const comments = Array.isArray(current!.comments) ? current!.comments : []
+    const closed: ClosedMark = { at: now, by: caller.actor, for_other: forOther, note_hash: c.hash, skill_version: c.skillVersion }
+    tx.mergeDoc(CRM_TASKS, id, {
+      status: "completed",
+      completed_date: now,
+      closed,
+      comments: [...comments, closeComment(c, { name: caller.assignee, email: caller.email }, `close-${Date.parse(now)}`, now)],
+    }, { touchUpdatedAt: true })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return { ref: c.ref, closed: true as const, for_other: forOther }
+  })
+}
+
+/**
+ * log_email: an email the caller sent from their own Gmail with no task for it, stored in full on the CRM and linked to
+ * the contact by address. Completes nothing. Returns the message record's id.
+ */
+export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEmailInput): Promise<{ recorded: true; activity: string; repeat: boolean }> {
+  const c = checkLogEmail(input, deps.now())
+  const now = await gate(deps, caller)
+  const recorded = await deps.recordMessage(assistantReplyMessage({ from: caller.email, to: c.to, cc: c.cc, subject: c.subject, text: c.text, messageId: c.messageId, at: c.sentAt, sentBy: caller.actor }))
+  if (!recorded.recorded) throw new WorkRefused("The email was sent but could not be stored on the CRM. Nothing changed; call log_email again.", "record-failed")
+  const activity = `crm_activities:${recorded.id}`
+  const taskId = `connector-logged-${messageKey(c.messageId).slice(0, 24)}`
+  return deps.db.run(async (tx) => {
+    if (await tx.getTask(taskId)) return { recorded: true as const, activity: recorded.id, repeat: true }
+    const { task, entries } = ledgerTask(taskId, LOGGED_OBJECTIVE, "log-email", activity, caller, now, { kind: "sent", actor: caller.actor, refs: { record: activity, activity: recorded.id }, hashes: { sent: c.hash } })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return { recorded: true as const, activity: recorded.id, repeat: false }
   })
 }
 

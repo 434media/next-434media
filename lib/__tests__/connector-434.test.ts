@@ -15,7 +15,7 @@ import { BRAND_RECORDS } from "../brand-records"
 import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
 import { catalogSkills, servableSkills, skillToolName } from "../connector-434/skills"
 import { WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
-import { createConnectorTask, listMyOpenTasks, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
+import { closeConnectorTask, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
 import { buildMessageRecord } from "../core-model/messages"
 import { savedDraftOf, sentOf } from "../connector-434/draft-view"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
@@ -185,7 +185,7 @@ test("working tools: offered only with skill:chief-of-staff; the Ask tools never
   assert.deepEqual(connectorToolsFor({ ...base, skills: [] }).map((t) => t.name), [CONTEXT_TOOL.name])
   assert.deepEqual(connectorToolsFor({ ...base, skills: ["admin-ask"] }).map((t) => t.name), [CONTEXT_TOOL.name])
   assert.deepEqual(connectorToolsFor({ ...base, skills: ["chief-of-staff"] }).map((t) => t.name), [CONTEXT_TOOL.name, ...WORK_TOOLS.map((t) => t.name)])
-  assert.deepEqual(WORK_TOOLS.map((t) => [t.name, t.class]), [["my_open_tasks", "read"], ["create_task", "write"], ["save_draft", "draft"], ["log_sent_email", "write"]])
+  assert.deepEqual(WORK_TOOLS.map((t) => [t.name, t.class]), [["my_open_tasks", "read"], ["create_task", "write"], ["save_draft", "draft"], ["log_sent_email", "write"], ["close_task", "write"], ["log_email", "write"]])
   for (const t of WORK_TOOLS) assert.ok(!/\b(send|post|publish|pay)\b/i.test(t.name), t.name)
 
   const catalog = catalogSkills(JSON.stringify({ skills: {
@@ -423,4 +423,100 @@ test("the owner alone gets the two CRM reads (find, finance_snapshot); a granted
   assert.ok(!staff.includes("find") && !staff.includes("finance_snapshot"))
   assert.ok(staff.includes("my_open_tasks"), "staff keep their working tools")
   for (const t of OWNER_READ_TOOLS) assert.equal(t.readOnly && t.class, "read", t.name)
+})
+
+test("close_task (founder, 2026-12-01): a person closes their own task with a note; an admin closes anyone's; the ledger records who and why", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("t5", { ref: "TSK-5", title: "Reorder supplies", assigned_to: "Marcos", status: "not_started" })
+  db.col("crm_tasks").set("t6", { ref: "TSK-6", title: "Theirs", assigned_to: "Staff Person", status: "in_progress", comments: [{ id: "c1", content: "earlier" }] })
+  db.col("crm_tasks").set("t7", { ref: "TSK-7", title: "Mine too", assigned_to: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("t8", { ref: "TSK-8", title: "Polí row", source: "poli", status: "not_started" })
+  const close = { ref: "TSK-5", note: "On auto-replenish with the vendor.", skill_version: "1.6.5" }
+
+  const out = await closeConnectorTask(workDeps(db), { ...ME, admin: true }, close)
+  assert.deepEqual(out, { ref: "TSK-5", closed: true, for_other: false })
+  const t5 = db.get<Record<string, unknown>>("crm_tasks", "t5")!
+  assert.equal(t5.status, "completed")
+  assert.equal(t5.completed_date, NOW)
+  const comments = t5.comments as Record<string, unknown>[]
+  assert.equal(comments.length, 1)
+  assert.equal(comments[0].content, "Closed: On auto-replenish with the vendor.")
+  assert.equal(comments[0].author_email, "founder@434media.com")
+  assert.equal((t5.closed as Record<string, unknown>).by, "founder")
+  const ledger = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === "connector-close-task")
+  assert.equal(ledger.length, 1)
+  const entries = db.entries(ledger[0].id)
+  assert.deepEqual(entries.map((e) => e.kind), ["task_created", "run_started", "edit_applied"])
+  assert.equal(entries[2].reasonCode, "task-closed")
+  assert.equal(entries[2].refs?.record, "crm_tasks:t5")
+  assert.match(entries[2].hashes?.input ?? "", /^[0-9a-f]{64}$/)
+  assert.ok(!JSON.stringify(entries).includes("auto-replenish"), "the ledger holds the note's hash, not its words")
+  assert.equal(verifyChain(entries).ok, true)
+
+  // Closing again: refused, nothing changes.
+  await assert.rejects(closeConnectorTask(workDeps(db), { ...ME, admin: true }, close), (e: unknown) => e instanceof WorkRefused && e.code === "closed")
+
+  // A staff member without an admin role: their own, yes; someone else's or an unassigned Polí row, no.
+  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-8" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  const own = await closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-7" })
+  assert.equal(own.for_other, false)
+  db.col("crm_tasks").set("t9", { ref: "TSK-9", title: "Founder's", assigned_to: "Marcos", status: "not_started" })
+  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-9" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "t9")!.status, "not_started")
+
+  // An admin closes someone else's: marked for_other, reason task-closed-for-other, earlier comments kept.
+  const other = await closeConnectorTask(workDeps(db), { ...STAFF, actor: "member:admin01", assignee: "Admin Person", email: "admin@434media.com", admin: true }, { ...close, ref: "TSK-6" })
+  assert.equal(other.for_other, true)
+  const t6 = db.get<Record<string, unknown>>("crm_tasks", "t6")!
+  assert.equal((t6.comments as unknown[]).length, 2)
+  assert.equal((t6.closed as Record<string, unknown>).for_other, true)
+  const otherEntries = db.entries([...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).find((t) => t.requestedBy === "member:admin01")!.id)
+  assert.equal(otherEntries[2].reasonCode, "task-closed-for-other")
+
+  // The founder closes his To do's unassigned Polí row as his own.
+  assert.equal((await closeConnectorTask(workDeps(db), ME, { ...close, ref: "TSK-8" })).for_other, false)
+
+  // Checked input, and the switch.
+  await assert.rejects(closeConnectorTask(workDeps(db), ME, { ...close, ref: "OPP-5" }), /task reference/)
+  await assert.rejects(closeConnectorTask(workDeps(db), ME, { ...close, note: "" }), /note is empty/)
+  db.col("crm_tasks").set("t10", { ref: "TSK-10", title: "Open", assigned_to: "Marcos", status: "not_started" })
+  await assert.rejects(closeConnectorTask(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME, { ...close, ref: "TSK-10" }), (e: unknown) => e instanceof WorkRefused && e.code === "stopped")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "t10")!.status, "not_started")
+})
+
+test("log_email (founder, 2026-12-01): an email with no task is stored in full on the contact, in the ledger, completing nothing; a repeat changes nothing", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Untouched", assigned_to: "Staff Person", status: "not_started" })
+  const mail = { to: ["Vendor@Example.com"], subject: "Auto-replenish", text: "Hi,\n\nPlease keep us on auto-replenish.\n\nThanks", sent_at: "2026-11-30T17:50:00Z", gmail_message_id: "19a0b1c2d3e4f5a6", skill_version: "1.6.5" }
+  const out = await logEmail(workDeps(db), STAFF, mail)
+  assert.equal(out.repeat, false)
+  const message = db.get<Record<string, unknown>>("crm_activities", out.activity)!
+  assert.equal(message.body, mail.text)
+  assert.equal((message.email as Record<string, unknown>).from, "staff@434media.com")
+  assert.equal((message.contact as Record<string, unknown>).email, "vendor@example.com")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "t1")!.status, "not_started")
+  const ledger = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === "connector-log-email")
+  assert.equal(ledger.length, 1)
+  assert.equal(ledger[0].requestedBy, "member:staff01")
+  const entries = db.entries(ledger[0].id)
+  assert.deepEqual(entries.map((e) => e.kind), ["task_created", "run_started", "sent"])
+  assert.equal(entries[2].refs?.activity, out.activity)
+  assert.ok(!JSON.stringify(entries).toLowerCase().includes("vendor"), "no words or addresses in the ledger")
+  assert.equal(verifyChain(entries).ok, true)
+
+  const again = await logEmail(workDeps(db), STAFF, mail)
+  assert.equal(again.repeat, true)
+  assert.equal([...db.col(AGENT_TASKS_COLLECTION).values()].filter((t) => (t as AgentTask).objective === "connector-log-email").length, 1)
+
+  await assert.rejects(logEmail(workDeps(db), STAFF, { ...mail, to: [] }), /to holds/)
+  await assert.rejects(logEmail(workDeps(db, { recordMessage: async () => ({ recorded: false, error: "down" }) }), STAFF, { ...mail, gmail_message_id: "19a0b1c2d3e4f5a7" }), (e: unknown) => e instanceof WorkRefused && e.code === "record-failed")
+})
+
+test("close_task and log_email are working tools: offered with skill:chief-of-staff, to staff as to the owner", () => {
+  const names = (skills: string[], owner = false) => connectorToolsFor({ email: "x@434media.com", role: "crm_only", skills, ...(owner ? { owner: true } : {}) }).map((t) => t.name)
+  for (const t of ["close_task", "log_email"]) {
+    assert.ok(names(["chief-of-staff"]).includes(t))
+    assert.ok(!names([]).includes(t))
+  }
+  assert.ok(WORK_TOOLS.every((t) => t.class !== "draft" || t.name === "save_draft"))
 })
