@@ -23,7 +23,7 @@ export const maxDuration = 800
  * share a $5 monthly cap, checked before any model call; at or over it, or when the spend cannot be read, nothing runs.
  * Every call is recorded under the kind `engine-exam`, so the cap can count it.
  */
-// poli-answer-key: Polí slice 3, decision D (founder, 2026-12-01: "approve"): the Chief of Staff gate (SOP §7), run once
+// poli-answer-key: Polí slice 3, decision D (founder, 2026-11-30: "approve"): the Chief of Staff gate (SOP §7), run once
 // to see where it stands before the parallel run's two weeks count.
 const SUITES: Record<string, string> = { "intake-qualification": "434-intake-qualification", "admin-ask": "admin-ask", "poli-answer-key": "chief-of-staff" }
 

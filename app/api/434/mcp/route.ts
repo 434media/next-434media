@@ -14,7 +14,8 @@
  * Each request reads the caller's roster record (their `skill:<name>` grants) and the skill catalog; the owner holds
  * every catalog skill (lib/connector-434/permissions.ts).
  *
- * Polí slice 2 (founder, 2026-11-30, "approve"): the working tools `my_open_tasks`, `create_task` and `save_draft` for a
+ * Polí slice 2 (founder, 2026-11-30, "approve"): the working tools `my_open_tasks`, `create_task` and `save_draft` (and
+ * since, `log_sent_email`, `close_task` and `log_email`) for a
  * holder of `skill:chief-of-staff` (lib/connector-434/work.ts), and one read-only tool per servable catalog skill
  * (lib/connector-434/skills.ts). Every write is an `agent_task` with ledger entries. No tool sends, posts or touches
  * money. Zod 4 comes from the `zod4` alias, as in app/api/sor/mcp/route.ts, because mcp-handler v2 needs it.
@@ -33,8 +34,8 @@ import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from 
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
-import { TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
-import { createConnectorTask, listMyOpenTasks, liveWorkDeps, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
+import { CLOSE_ANY_ROLES, TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
+import { closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -109,7 +110,7 @@ async function personOf(base: Caller434): Promise<Person> {
   const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
   return {
     caller: { ...base, skills, ...(owner ? { owner: true } : {}) },
-    work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase() } : null,
+    work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase(), admin: CLOSE_ANY_ROLES.includes(base.role) } : null,
     servable: servableSkills(candidates, new Set(pins.keys()), owner),
     pins,
   }
@@ -232,6 +233,29 @@ function serverFor(p: Person) {
             skill_version: VERSION_ARG,
           }),
         }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat })))
+      } else if (tool.name === "close_task") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().describe("The task's reference, e.g. TSK-142."),
+            note: z.string().describe("Why it is closed, in a sentence, e.g. \"On auto-replenish with the vendor.\""),
+            skill_version: VERSION_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, for_other: r.for_other })))
+      } else if (tool.name === "log_email") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            to: z.array(z.string()).describe("The recipients' addresses, as sent. The first is the contact it is logged on."),
+            cc: z.array(z.string()).optional(),
+            subject: z.string(),
+            text: z.string().describe("The full text exactly as sent."),
+            sent_at: z.string().describe("When Gmail sent it, as an ISO time."),
+            gmail_message_id: z.string().describe("The sent message's id from Gmail."),
+            thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
+            skill_version: VERSION_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(), w, args), (r) => ({ repeat: r.repeat })))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       } else if (tool.name === "find") {
