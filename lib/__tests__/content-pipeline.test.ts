@@ -11,7 +11,9 @@ import assert from "node:assert/strict"
 import { SERIES, checkFields, clippedWords, ddmmmyy, fitLines, lineCount, measure, normalizeFields, overLimits, type SeriesKey } from "../content-pipeline/series"
 import { runDue, chooseRoundup, closeRoundup, MAX_FIT_ATTEMPTS, RETRY_MS, exactTime, zonedDay, icymiStory, icymiWindow, staleSource, allowsRepresentative, sameSubject, makerOf, searchedPageUsable, unsourcedNumbers, withCredits, imageLabel, mediaQueries, cropFit, choosePhoto, zoomCrop, reviewNotes, DOD_NOTICE, LEASE_MS, type WorkerDeps, type DesignInput, type PostInput, type NoContentInput } from "../content-pipeline/worker"
 import { firestorePipelineStore } from "../firestore-content-pipeline"
-import { MAX_ATTEMPTS, type McuDraft, type McuJob, type McuStore } from "../content-pipeline/store"
+import { MAX_ATTEMPTS, LeaseLost, isLeaseLost, type McuDraft, type McuJob, type McuStore } from "../content-pipeline/store"
+import { GENERATE_LIMIT, batchRunning, generateLimitDocId, generateRefusal } from "../content-pipeline/generate-limit"
+import { createPipelinePostOnce, pipelinePostId } from "../content-pipeline/ownership"
 import type { PostRow } from "../content-pipeline/worker"
 import { archiveRelevant, assertPublicHttps, federalHost, guardedFetch, isOutlet, siteOrg, imageSize, pageImageCandidate, parsePage, searchNasa, searchOpenverse, usableLicense, type MediaCandidate } from "../content-pipeline/sources"
 import { brandDirection, isPhotoDefect, meaningful, readPick, searchResultUrls, servedBy, servedCall, type McuAi, type ModelCall } from "../content-pipeline/model"
@@ -19,7 +21,7 @@ import { PIPELINE_MODELS, FALLBACK_MODELS, CALL_FALLBACK, callOptions, outputBud
 import { seedBrief, seedProblems, type McuSeeds } from "../content-pipeline/seeds"
 import { PIPELINE_PROPERTIES, contentPropertyOf, propertyCanGenerate, templatesOf } from "../content-pipeline/properties"
 import { published as publishedProfile, loadPublishedProfileFirst } from "./published-profile"
-import { BRANDS, CONTENT_PROPERTIES } from "../../components/crm/types"
+import { BRANDS, CONTENT_PROPERTIES, type ContentPost } from "../../components/crm/types"
 import { candidateFields, cardSubject, cutOffWords } from "../content-pipeline/series"
 import { candidateProblems, copyProblems, MAX_CANDIDATE_BATCHES } from "../content-pipeline/worker"
 import { sourcedFacts, MIN_FACTS, placeholderLines, unsourcedClaims } from "../content-pipeline/worker"
@@ -1965,4 +1967,149 @@ test("story list: a story whose primary page can't be read is listed on an outle
   // Posts (no leads): the same candidates are refused, as before.
   const strict = await researchStories(w.deps, w.deps.ai(() => {}), { kind: "news", count: 3 }, [], SEEDS)
   assert.ok(!Array.isArray(strict), "a post's research still needs a readable, dated primary page")
+})
+
+// ── Security log CP-5 and CP-8 (2026-12-01): lease tokens, one post per request, and Generate's per-person limit ──
+/** Firestore's documents, transactions (reads, then the writes at commit), create-if-absent and field-mask sets, in memory. */
+class FakeDb {
+  docs = new Map<string, Record<string, unknown>>()
+  private snap(v: Record<string, unknown> | undefined) { return { exists: v !== undefined, data: () => v === undefined ? undefined : structuredClone(v) } }
+  private setAt(path: string, d: Record<string, unknown>, o?: { mergeFields?: string[] }) {
+    if (!o?.mergeFields) { this.docs.set(path, structuredClone(d)); return }
+    const next = { ...(this.docs.get(path) ?? {}) }
+    for (const f of o.mergeFields) next[f] = structuredClone(d[f])
+    this.docs.set(path, next)
+  }
+  private updateAt(path: string, d: Record<string, unknown>) {
+    const cur = this.docs.get(path); if (!cur) throw new Error(`no document ${path}`)
+    this.docs.set(path, { ...cur, ...structuredClone(d) })
+  }
+  ref(col: string, id: string) {
+    const path = `${col}/${id}`
+    return {
+      path, id,
+      get: async () => this.snap(this.docs.get(path)),
+      set: async (d: Record<string, unknown>, o?: { mergeFields?: string[] }) => this.setAt(path, d, o),
+      update: async (d: Record<string, unknown>) => this.updateAt(path, d),
+      create: async (d: Record<string, unknown>) => { if (this.docs.has(path)) throw Object.assign(new Error("ALREADY_EXISTS"), { code: 6 }); this.docs.set(path, structuredClone(d)) },
+    }
+  }
+  collection(name: string) { return { doc: (id: string) => this.ref(name, id) } }
+  async runTransaction<T>(fn: (tx: unknown) => Promise<T>): Promise<T> {
+    const writes: (() => void)[] = []
+    type Ref = ReturnType<FakeDb["ref"]>
+    const tx = {
+      get: (r: Ref) => r.get(),
+      getAll: (...rs: Ref[]) => Promise.all(rs.map(r => r.get())),
+      set: (r: Ref, d: Record<string, unknown>, o?: { mergeFields?: string[] }) => { writes.push(() => this.setAt(r.path, d, o)) },
+      update: (r: Ref, d: Record<string, unknown>) => { writes.push(() => this.updateAt(r.path, d)) },
+    }
+    const out = await fn(tx)
+    for (const w of writes) w()
+    return out
+  }
+  asFirestore() { return this as unknown as FirebaseFirestore.Firestore }
+}
+
+test("CP-5: a run whose step outlived its lease cannot save, release or back off the item another run now holds", async () => {
+  const db = new FakeDb()
+  const runA = firestorePipelineStore(db.asFirestore()), runB = firestorePipelineStore(db.asFirestore())
+  const d = { ...onlyDraftShape(), id: "MCU-NEWS-20261201-01", status: "writing" as const }
+  await runA.createDraft(d)
+  assert.equal(await runA.claim("draft", d.id, NOW, LEASE_MS), 1)
+  assert.equal(await runB.claim("draft", d.id, NOW + 1000, LEASE_MS), 0, "the lease is still A's")
+  // A's step runs past its lease; B claims the draft.
+  assert.equal(await runB.claim("draft", d.id, NOW + LEASE_MS + 1, LEASE_MS), 2)
+  await assert.rejects(runA.saveDraft({ ...d, caption: "stale" }), (e: Error) => isLeaseLost(e))
+  await assert.rejects(runA.release("draft", d.id, false), (e: Error) => isLeaseLost(e))
+  await assert.rejects(runA.backoff("draft", d.id, NOW + 1e9), (e: Error) => isLeaseLost(e))
+  const stored = db.docs.get(`content_pipeline_drafts/${d.id}`)!
+  assert.equal((stored.draft as McuDraft).caption, undefined, "A's stale save wrote nothing")
+  assert.equal(stored.leaseUntil, NOW + LEASE_MS + 1 + LEASE_MS, "B's lease stands"); assert.equal(stored.due, true)
+  // B, which holds the lease, saves and releases.
+  await runB.saveDraft({ ...d, caption: "current" })
+  await runB.release("draft", d.id, false)
+  const after = db.docs.get(`content_pipeline_drafts/${d.id}`)!
+  assert.equal((after.draft as McuDraft).caption, "current"); assert.equal(after.leaseUntil, 0); assert.equal(after.due, false); assert.equal(after.leaseToken, "")
+  // Run A stays refused for this draft until it claims it again; a store holding no lease (the Admin's own edits) writes as before.
+  await assert.rejects(runA.saveDraft({ ...d, caption: "stale again" }), (e: Error) => isLeaseLost(e))
+  await firestorePipelineStore(db.asFirestore()).saveDraft({ ...d, caption: "edited in the Admin" })
+  assert.equal((db.docs.get(`content_pipeline_drafts/${d.id}`)!.draft as McuDraft).caption, "edited in the Admin")
+})
+
+test("CP-5: the worker drops a step whose lease was lost, without recording a failure or a retry", async () => {
+  const w = world()
+  let lost = 0, backoffs = 0
+  const save = w.store.saveDraft.bind(w.store)
+  w.store.saveDraft = async (d: McuDraft) => { if (d.status !== "queued") { lost++; throw new LeaseLost("draft", d.id) } return save(d) }
+  const backoff = w.store.backoff.bind(w.store)
+  w.store.backoff = async (...a: Parameters<MemStore["backoff"]>) => { backoffs++; return backoff(...a) }
+  await w.start({ kind: "news" })
+  const d = onlyDraft(w)
+  assert.ok(lost >= 1, "the draft step's save was refused")
+  assert.equal(d.error, undefined, "no failure recorded"); assert.equal(d.status, "queued", "nothing the stale run did was saved")
+  assert.equal(backoffs, 0, "no retry scheduled by the run that lost the lease")
+  assert.equal(w.posts.length, 0, "the run that lost the lease went no further")
+})
+
+test("CP-5: one pipeline post per request id, even when two runs both find none; a deleted post is not adopted", async () => {
+  type Post = Pick<ContentPost, "id" | "intake" | "archived">
+  const posts = new Map<string, Post>()
+  let fresh = 0
+  const create = async (id?: string): Promise<Post> => {
+    const key = id ?? `random-${++fresh}`
+    if (!posts.has(key)) posts.set(key, { id: key, intake: { source: "content-pipeline", requestId: "admin:MCU-NEWS-20261201-01:v1" } as ContentPost["intake"] })
+    return structuredClone(posts.get(key)!)
+  }
+  const [a, b] = await Promise.all([createPipelinePostOnce("admin:MCU-NEWS-20261201-01:v1", create), createPipelinePostOnce("admin:MCU-NEWS-20261201-01:v1", create)])
+  assert.equal(a.id, b.id); assert.equal(posts.size, 1); assert.equal(a.id, pipelinePostId("admin:MCU-NEWS-20261201-01:v1"))
+  assert.match(a.id, /^pipeline-[0-9a-f]{32}$/); assert.notEqual(pipelinePostId("admin:MCU-NEWS-20261201-01:v2"), a.id)
+  posts.get(a.id)!.archived = true
+  const c = await createPipelinePostOnce("admin:MCU-NEWS-20261201-01:v1", create)
+  assert.equal(c.id, "random-1", "a deleted post is replaced by a new one, as before")
+})
+
+test("CP-8: Generate's limit: one batch running per person, ten an hour, with the reason in words", () => {
+  assert.deepEqual({ ...GENERATE_LIMIT }, { maxRunning: 1, perHour: 10, staleMs: 2 * 3_600_000 })
+  assert.equal(batchRunning({ status: "researching" }, []), true)
+  assert.equal(batchRunning({ status: "drafting" }, [{ status: "in_review" }, { status: "designing" }]), true)
+  assert.equal(batchRunning({ status: "drafting" }, [{ status: "choosing" }]), false, "waiting on the requester's choice is not running")
+  for (const s of ["done", "held", "failed"] as const) assert.equal(batchRunning({ status: s }, []), false)
+  assert.match(generateRefusal([], 1, NOW)!, /still running\. Try again when it finishes/)
+  const starts = (n: number, since: number) => Array.from({ length: n }, (_, i) => ({ jobId: `job-${i}`, at: since + i * 60_000 }))
+  assert.equal(generateRefusal(starts(9, NOW - 30 * 60_000), 0, NOW), null)
+  assert.equal(generateRefusal(starts(10, NOW - 30 * 60_000), 0, NOW), "You have started 10 Generate batches in the last hour. Try again in 30 minutes.")
+  assert.equal(generateRefusal(starts(10, NOW - 61 * 60_000), 0, NOW), null, "only the starts inside the hour count: the first of these ten is older")
+  // The values are the only place to change them.
+  assert.equal(generateRefusal(starts(2, NOW - 60_000), 0, NOW, { maxRunning: 1, perHour: 2, staleMs: 1 }), "You have started 2 Generate batches in the last hour. Try again in 59 minutes.")
+  assert.equal(generateRefusal([], 1, NOW, { maxRunning: 2, perHour: 10, staleMs: 1 }), null)
+  assert.equal(generateLimitDocId(" A@B.C "), generateLimitDocId("a@b.c")); assert.doesNotMatch(generateLimitDocId("a@b.c"), /@/)
+})
+
+test("CP-8: createJob applies the limit in one transaction: a second batch waits for the first, the eleventh in an hour waits, a double click is not counted", async () => {
+  const db = new FakeDb(), store = firestorePipelineStore(db.asFirestore())
+  const asks = (id: string, at: number) => store.createJob(job({ id, createdAt: new Date(at).toISOString() }), { nowMs: at })
+  const first = await asks("job-1", NOW)
+  assert.equal(first.created, true); assert.equal(first.refused, undefined)
+  const again = await asks("job-1", NOW + 1000)
+  assert.equal(again.created, false); assert.equal(again.refused, undefined, "the same request is its own job, not a second batch")
+  const second = await asks("job-2", NOW + 2000)
+  assert.equal(second.created, false); assert.match(second.refused!, /still running/)
+  assert.equal(db.docs.has("content_pipeline_jobs/job-2"), false, "a refused batch writes nothing")
+  // The first finishes; the next may start. Then ten in the hour.
+  const finish = (id: string) => { const r = db.docs.get(`content_pipeline_jobs/${id}`)!; (r.job as McuJob).status = "done" }
+  finish("job-1")
+  for (let i = 2; i <= 10; i++) { const r = await asks(`job-${i}`, NOW + i * 60_000); assert.equal(r.created, true, `start ${i}`); finish(`job-${i}`) }
+  const eleventh = await asks("job-11", NOW + 11 * 60_000)
+  assert.equal(eleventh.created, false); assert.match(eleventh.refused!, /started 10 Generate batches in the last hour\. Try again in 49 minutes\./)
+  assert.equal((await asks("job-11", NOW + 61 * 60_000)).created, true, "an hour after the first, one more may start")
+  // The record holds no email: its id is a hash, its fields are job ids and times.
+  const [path, record] = [...db.docs].find(([p]) => p.startsWith("content_pipeline_generate_limits/"))!
+  assert.doesNotMatch(path + JSON.stringify(record), /@/)
+  // A batch stuck past staleMs no longer blocks its requester; the hourly count still applies.
+  const other = { ...job({ id: "job-x" }), request: { actorEmail: "other@example.com", actorName: "O" } }
+  assert.equal((await store.createJob(other, { nowMs: NOW })).created, true)
+  const later = { ...other, id: "job-y" }
+  assert.match((await store.createJob(later, { nowMs: NOW + 60_000 })).refused!, /still running/)
+  assert.equal((await store.createJob(later, { nowMs: NOW + GENERATE_LIMIT.staleMs })).created, true)
 })

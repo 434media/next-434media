@@ -1,17 +1,21 @@
 import { FieldPath } from "firebase-admin/firestore"
 import { getDb } from "./firebase-admin"
 import { CRM_COLLECTIONS } from "../types/crm-types"
-import type { McuDraft, McuJob, McuStore } from "./content-pipeline/store"
+import { randomUUID } from "node:crypto"
+import { LeaseLost, type McuDraft, type McuJob, type McuStore } from "./content-pipeline/store"
+import { GENERATE_LIMIT, batchRunning, generateLimitDocId, generateRefusal, recentStarts, startsToCheck, type GenerateStart } from "./content-pipeline/generate-limit"
 import type { McuSeeds } from "./content-pipeline/seeds"
 
 /**
  * Firestore for the content pipeline: jobs and drafts with their leases, and the run-time settings (the MCU seeds).
  * No list cache: a lease must be read fresh, and the Generate panel polls for live state. Records hold the job or
- * draft as one JSON-clean object beside the lease fields (due, leaseUntil, attempts), as the pilot stored them.
+ * draft as one JSON-clean object beside the lease fields (due, leaseUntil, attempts, leaseToken), as the pilot stored
+ * them. leaseToken fences a step that outlives its lease (security log CP-5): see claim below.
  */
 const JOBS = CRM_COLLECTIONS.CONTENT_PIPELINE_JOBS
 const DRAFTS = CRM_COLLECTIONS.CONTENT_PIPELINE_DRAFTS
 const CONFIG = CRM_COLLECTIONS.CONTENT_PIPELINE_CONFIG
+const LIMITS = CRM_COLLECTIONS.CONTENT_PIPELINE_GENERATE_LIMITS
 const SEEDS_DOC = "mcu_seeds"
 const ICYMI_WINDOW_DOC = "icymi_window"
 const CRON_SKIP_DOC = "cron_skip"
@@ -22,32 +26,93 @@ const clean = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T
 export function firestorePipelineStore(db: FirebaseFirestore.Firestore = getDb()): McuStore {
   const jobs = db.collection(JOBS), drafts = db.collection(DRAFTS)
   const col = (k: "job" | "draft") => k === "job" ? jobs : drafts
+  // The lease tokens this store took (claim), by "kind:id". Each run builds its own store, so a token here is this run's.
+  // LOST marks a lease found taken by another run: every later write to that item is refused too, until a new claim.
+  const held = new Map<string, string>()
+  const LOST = "lost"
+  const key = (k: "job" | "draft", id: string) => `${k}:${id}`
+  /**
+   * A write to a job or draft. While this store holds the item's lease, the write happens only if the stored token is
+   * still this one; otherwise LeaseLost, and nothing is written. Without a lease (the Admin's own edits) it writes as
+   * before.
+   */
+  const write = async (k: "job" | "draft", id: string, apply: (w: { set(data: object, mergeFields: string[]): void; update(data: object): void }) => void) => {
+    const ref = col(k).doc(id), token = held.get(key(k, id))
+    if (token === LOST) throw new LeaseLost(k, id)
+    if (!token) {
+      let op: Promise<unknown> = Promise.resolve()
+      apply({ set: (data, mergeFields) => { op = ref.set(data, { mergeFields }) }, update: data => { op = ref.update(data) } })
+      await op
+      return
+    }
+    try {
+      await db.runTransaction(async tx => {
+        const current = (await tx.get(ref)).data()
+        if (!current || current.leaseToken !== token) throw new LeaseLost(k, id)
+        apply({ set: (data, mergeFields) => { tx.set(ref, data, { mergeFields }) }, update: data => { tx.update(ref, data) } })
+      })
+    } catch (e) {
+      if (e instanceof LeaseLost) held.set(key(k, id), LOST)
+      throw e
+    }
+  }
+  // Ends this store's hold after release or backoff: forgotten when they wrote, kept as LOST when the lease was gone.
+  const end = async (k: "job" | "draft", id: string, op: Promise<void>) => { await op; held.delete(key(k, id)) }
   return {
-    createJob: job => db.runTransaction(async tx => {
+    createJob: (job, limit) => db.runTransaction(async tx => {
       const ref = jobs.doc(job.id), current = (await tx.get(ref)).data()
       if (current) return { created: false, job: current.job as McuJob }
+      // Generate's limit (security log CP-8). The requester's record is read and written in this transaction, so two
+      // presses at once are serialized and the second sees the first's start.
+      let starts: GenerateStart[] | null = null
+      const limitRef = db.collection(LIMITS).doc(generateLimitDocId(job.request.actorEmail))
+      if (limit) {
+        const values = limit.values ?? GENERATE_LIMIT
+        const record = (await tx.get(limitRef)).data()
+        starts = recentStarts(Array.isArray(record?.starts) ? record.starts as GenerateStart[] : [], limit.nowMs, values)
+        let running = 0
+        for (const s of startsToCheck(starts, limit.nowMs, values)) {
+          const j = (await tx.get(jobs.doc(s.jobId))).data()?.job as McuJob | undefined
+          const ds = j?.status === "drafting" && j.drafts.length ? (await tx.getAll(...j.drafts.map(id => drafts.doc(id)))).map(d => d.data()?.draft as McuDraft | undefined).filter((d): d is McuDraft => !!d) : []
+          if (batchRunning(j ?? null, ds)) running++
+        }
+        const refused = generateRefusal(starts, running, limit.nowMs, values)
+        if (refused) return { created: false, job, refused }
+      }
       tx.set(ref, { job: clean(job), due: true, leaseUntil: 0, attempts: 0, createdAt: job.createdAt, actor: job.request.actorEmail })
+      if (starts) tx.set(limitRef, { starts: [...starts, { jobId: job.id, at: limit!.nowMs }], updatedAt: new Date(limit!.nowMs).toISOString() })
       return { created: true, job }
     }),
     getJob: async id => ((await jobs.doc(id).get()).data()?.job as McuJob | undefined) ?? null,
     // mergeFields replaces the whole job or draft object and keeps the lease fields beside it. A plain merge kept every
     // field the new object no longer has: a cleared caption (undefined, dropped by clean) survived a subject switch
     // and a later step read it back (gate round 3, 2026-10-17: DT101-10 captioned for Raid Hunter, sourced for Thunder).
-    saveJob: async job => { await jobs.doc(job.id).set({ job: clean(job) }, { mergeFields: ["job"] }) },
+    saveJob: job => write("job", job.id, w => w.set({ job: clean(job) }, ["job"])),
     createDraft: async draft => { await drafts.doc(draft.id).create({ draft: clean(draft), due: true, leaseUntil: 0, attempts: 0, jobId: draft.jobId, createdAt: draft.createdAt }).catch(e => { if ((e as { code?: number }).code !== 6) throw e }) },
     getDraft: async id => ((await drafts.doc(id).get()).data()?.draft as McuDraft | undefined) ?? null,
-    saveDraft: async draft => { await drafts.doc(draft.id).set({ draft: clean(draft) }, { mergeFields: ["draft"] }) },
+    saveDraft: draft => write("draft", draft.id, w => w.set({ draft: clean(draft) }, ["draft"])),
     choosingDrafts: async () => (await drafts.where("draft.status", "==", "choosing").limit(20).get()).docs.map(d => d.id),
-    claim: (k, id, nowMs, leaseMs) => db.runTransaction(async tx => {
-      const ref = col(k).doc(id), d = (await tx.get(ref)).data()
-      if (!d || d.due !== true || (typeof d.leaseUntil === "number" && d.leaseUntil > nowMs)) return 0
-      const attempts = (typeof d.attempts === "number" ? d.attempts : 0) + 1
-      tx.update(ref, { leaseUntil: nowMs + leaseMs, attempts })
+    // Each claim takes a fresh token. A run whose step outlived its lease, while another run claimed the item, no longer
+    // holds the stored token, so its next save, release or backoff is refused (LeaseLost) instead of overwriting.
+    claim: async (k, id, nowMs, leaseMs) => {
+      const token = randomUUID()
+      const attempts = await db.runTransaction(async tx => {
+        const ref = col(k).doc(id), d = (await tx.get(ref)).data()
+        if (!d || d.due !== true || (typeof d.leaseUntil === "number" && d.leaseUntil > nowMs)) return 0
+        const n = (typeof d.attempts === "number" ? d.attempts : 0) + 1
+        tx.update(ref, { leaseUntil: nowMs + leaseMs, attempts: n, leaseToken: token })
+        return n
+      })
+      if (attempts) held.set(key(k, id), token)
       return attempts
-    }),
+    },
     // A step that finished cleanly resets the attempt count; only repeated failure of the same step closes the item.
-    release: async (k, id, due) => { await col(k).doc(id).update({ leaseUntil: 0, due, attempts: 0 }) },
-    backoff: async (k, id, untilMs) => { await col(k).doc(id).update({ leaseUntil: untilMs }) },
+    release: async (k, id, due) => {
+      await end(k, id, write(k, id, w => w.update({ leaseUntil: 0, due, attempts: 0, leaseToken: "" })))
+    },
+    backoff: async (k, id, untilMs) => {
+      await end(k, id, write(k, id, w => w.update({ leaseUntil: untilMs, leaseToken: "" })))
+    },
     due: async (nowMs, limit) => {
       const out: { kind: "job" | "draft"; id: string; at: string }[] = []
       for (const k of ["job", "draft"] as const) {

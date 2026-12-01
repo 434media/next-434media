@@ -1402,16 +1402,25 @@ export async function getContentPostById(id: string): Promise<ContentPost | null
   }
 }
 
-export async function createContentPost(postData: Omit<ContentPost, "id" | "created_at" | "updated_at">): Promise<ContentPost> {
+/**
+ * Creates a content post. With opts.id, the post is created under that id only if none exists there; otherwise the
+ * post already there is returned unchanged (the content pipeline's one post per request, security log CP-5).
+ */
+export async function createContentPost(postData: Omit<ContentPost, "id" | "created_at" | "updated_at">, opts: { id?: string } = {}): Promise<ContentPost> {
   guardedContentUpdate({}, postData as unknown as Record<string, unknown>)
   try {
     const db = getDb()
     const FieldValue = admin.firestore.FieldValue
-    const docRef = await db.collection(CRM_COLLECTIONS.CONTENT_POSTS).add({
-      ...postData,
-      created_at: FieldValue.serverTimestamp(),
-      updated_at: FieldValue.serverTimestamp(),
-    })
+    const fields = { ...postData, created_at: FieldValue.serverTimestamp(), updated_at: FieldValue.serverTimestamp() }
+    const col = db.collection(CRM_COLLECTIONS.CONTENT_POSTS)
+    let docRef: FirebaseFirestore.DocumentReference
+    if (opts.id) {
+      docRef = col.doc(opts.id)
+      // ALREADY_EXISTS (6): another run made it first; read and return that post.
+      await docRef.create(fields).catch(e => { if ((e as { code?: number }).code !== 6) throw e })
+    } else {
+      docRef = await col.add(fields)
+    }
     
     invalidateCache(CRM_COLLECTIONS.CONTENT_POSTS)
     

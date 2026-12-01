@@ -6,7 +6,7 @@ import { PIPELINE_MODELS } from "./models"
 import { fetchImage, fetchSourcePage, searchCommons, searchDvids, searchNasa, searchOpenverse } from "./sources"
 import { runDue, label, type ChoiceTasks, type WorkerDeps } from "./worker"
 import type { McuDraft, McuJob } from "./store"
-import { adoptablePost, pipelineMarked } from "./ownership"
+import { adoptablePost, createPipelinePostOnce, pipelineMarked } from "./ownership"
 import { brandPostRows } from "./roundup"
 
 /** Every post the pipeline writes carries the published profile version it ran under (crm_content_posts). */
@@ -58,11 +58,12 @@ export async function pipelineDeps(): Promise<WorkerDeps> {
       writePost: async p => {
         const now = new Date().toISOString()
         // Idempotent on requestId: a resumed step finds the post it already created, and only a post it created.
-        const post = adoptablePost(await tools.intake.findByRequestId(p.requestId)) ?? await crm.createContentPost(pipelineMarked({
+        // The post's id comes from the request id, so two runs of this step make one post (security log CP-5).
+        const post = adoptablePost(await tools.intake.findByRequestId(p.requestId)) ?? await createPipelinePostOnce(p.requestId, id => crm.createContentPost(pipelineMarked({
           user: p.requestedBy.name, date_created: now.slice(0, 10), platform: p.property, status: "needs_approval", title: p.title,
           notes: p.notes, social_copy: p.caption, links: p.links, pipeline_media: p.media, assets: [], tags: BRAND.posts.tag, social_platforms: ["instagram", "facebook"], ...profileStamp(),
           intake: { requestId: p.requestId, metaBrand: BRAND.posts.metaBrand, requestedBy: p.requestedBy.email, at: now },
-        }))
+        }), { id }))
         if (post.assets.length && post.export_fingerprint) return { postId: post.id, holds: [] }
         // Fresh exports in frame order; a single design is bound to the post as its Canva source. Slides (an ICYMI
         // roundup's published story cards) follow the exports as they are, so such a post is bound to no one design.
@@ -83,13 +84,13 @@ export async function pipelineDeps(): Promise<WorkerDeps> {
         const existing = adoptablePost(await tools.intake.findByRequestId(p.requestId))
         if (existing) return { postId: existing.id }
         // A notice, not a post: no assets, no platforms, no Canva design. pipeline_outcome marks it everywhere.
-        const post = await crm.createContentPost(pipelineMarked({
+        const post = await createPipelinePostOnce(p.requestId, id => crm.createContentPost(pipelineMarked({
           user: p.requestedBy.name, date_created: now.slice(0, 10), platform: p.property, status: "needs_approval", title: p.title.slice(0, 200),
           notes: `The content pipeline found no new content for this request, so nothing was drafted. Confirm to close it.\n\nWhy: ${p.reason}`.slice(0, 4000),
           links: p.tried.map(t => t.url), assets: [], tags: BRAND.posts.tag, social_platforms: [], ...profileStamp(),
           intake: { requestId: p.requestId, metaBrand: BRAND.posts.metaBrand, requestedBy: p.requestedBy.email, at: now },
           pipeline_outcome: { kind: "no_new_content", job_id: p.jobId, reason: p.reason, tried: p.tried },
-        }))
+        }), { id }))
         return { postId: post.id }
       },
     },

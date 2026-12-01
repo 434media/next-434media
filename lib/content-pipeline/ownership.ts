@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto"
 import type { ContentPost } from "@/components/crm/types"
 
 /**
@@ -28,4 +29,21 @@ export function adoptablePost<T extends Pick<ContentPost, "id" | "intake" | "arc
   if (!found || found.archived === true) return null
   if (found.intake?.source !== PIPELINE_SOURCE) throw new Error(`Post ${found.id} already holds this draft's request id but was not created by the content pipeline, so it is not adopted`)
   return found
+}
+
+/**
+ * The content post's document id for a pipeline request id (security log CP-5). Two runs of the same step that both
+ * find no post create the same document, so only one post is made; the second gets the first's.
+ */
+export function pipelinePostId(requestId: string): string {
+  return `pipeline-${createHash("sha256").update(requestId).digest("hex").slice(0, 32)}`
+}
+
+/**
+ * Creates the pipeline's post for a request id once. create(id) makes the post under that id, or returns the post
+ * already there. A post already there that was deleted (archived) is not adopted, as adoptablePost says, so the run
+ * makes a new post under a fresh id instead.
+ */
+export async function createPipelinePostOnce<T extends Pick<ContentPost, "id" | "intake" | "archived">>(requestId: string, create: (id?: string) => Promise<T>): Promise<T> {
+  return adoptablePost(await create(pipelinePostId(requestId))) ?? await create()
 }
