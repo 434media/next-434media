@@ -24,6 +24,7 @@ const input = z.object({
  * POST /api/admin/content-pipeline/generate — start a batch for a property (MilCityUSA only, for now) by template and count. Opens a durable job (idempotent on
  * requestId, so a double click starts one run) and runs it after responding. Drafts land in the board's Review
  * column; nothing is prepared, approved or published. Feed placement only (no benefit-led DT101 Reels template yet).
+ * A person with a batch still running, or ten started in the last hour, is refused with 429 and the reason.
  */
 export async function POST(req: NextRequest) {
   const auth = await requireSuperAdmin()
@@ -51,7 +52,11 @@ export async function POST(req: NextRequest) {
   let created: boolean
   try {
     const { firestorePipelineStore } = await import("@/lib/firestore-content-pipeline")
-    created = (await firestorePipelineStore().createJob(job)).created
+    // Generate's per-person limit (lib/content-pipeline/generate-limit.ts, security log CP-8): one batch running at a
+    // time and at most ten started an hour. A repeat of this request (a double click) returns its job without counting.
+    const r = await firestorePipelineStore().createJob(job, { nowMs: Date.now() })
+    if (r.refused) return NextResponse.json({ error: r.refused }, { status: 429 })
+    created = r.created
   } catch (err) {
     console.error("[POST /api/admin/content-pipeline/generate] job not saved:", err)
     return NextResponse.json({ error: "Could not start the run" }, { status: 500 })

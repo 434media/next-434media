@@ -7,7 +7,7 @@ import { contentPropertyOf } from "./properties"
 import type { ContentProperty, PipelineMedia } from "@/components/crm/types"
 import type { McuSeeds } from "./seeds"
 import { MIN_SHORT_SIDE, archiveRelevant, federalHost, imageSize, isDvidsImagePage, isOutlet, pageImageCandidate, type MediaCandidate, type SourcePage } from "./sources"
-import { MAX_ATTEMPTS, WORKING, type CheckedPhoto, type ChosenMedia, type CropBox, type FrameCopy, type FrameDesign, type McuDraft, type McuJob, type McuStore, type RequestRef, type RoundupItem, type SourcedFact, type Story } from "./store"
+import { MAX_ATTEMPTS, WORKING, isLeaseLost, type CheckedPhoto, type ChosenMedia, type CropBox, type FrameCopy, type FrameDesign, type McuDraft, type McuJob, type McuStore, type RequestRef, type RoundupItem, type SourcedFact, type Story } from "./store"
 import { canvaEditUrl } from "../canva-create"
 
 /**
@@ -122,6 +122,11 @@ const MAX_DVIDS_QUERIES = 3
 const MAX_DVIDS_SHOWN = 4
 const MAX_VISION_BYTES = 4_500_000
 
+/** A step that outlived its lease (store.ts LeaseLost): the run now holding the item carries on, so this one only logs. */
+function leaseLost(kind: "job" | "draft", id: string): void {
+  console.warn("[content-pipeline] lease lost; another run holds it", JSON.stringify({ kind, id }))
+}
+
 const iso = (deps: Pick<WorkerDeps, "nowMs">) => new Date(deps.nowMs()).toISOString()
 /** Each request kind's code in draft ids ("MCU-NEWS-20261018-01"), and its label, from the brand profile. */
 export const KIND_CODE = live(() => Object.fromEntries(BRAND.requestKinds.map(k => [k.kind, k.code])) as Record<RequestKind, string>)
@@ -143,6 +148,7 @@ export async function runDue(deps: WorkerDeps, budgetMs = 240_000): Promise<numb
       const property = (() => { try { return activeProfile().versionId.split("@")[0] } catch { return undefined } })()
       await withTask({ task: `${item.kind}:${item.id}`, kind: "content-pipeline", ...(property ? { property } : {}) }, () =>
         item.kind === "job" ? jobStep(deps, item.id, attempt) : draftStep(deps, item.id, attempt))
+        .catch(err => { if (!isLeaseLost(err)) throw err; leaseLost(item.kind, item.id) })
       break // re-read due work after every step
     }
     if (!ran) break
@@ -240,6 +246,7 @@ async function jobStep(deps: WorkerDeps, id: string, attempt: number): Promise<v
     }
     console.info("[content-pipeline] job drafting", JSON.stringify({ job: id, kind: job.kind, drafts: job.drafts, stories: stories.map(s => s.primaryUrl) }))
   } catch (err) {
+    if (isLeaseLost(err)) return leaseLost("job", id)
     console.error("[content-pipeline] research failed", id, err instanceof Error ? err.message : err)
     const why = err instanceof Error ? err.message.slice(0, 200) : "error"
     if (attempt >= MAX_ATTEMPTS) {
@@ -645,6 +652,7 @@ async function draftStep(deps: WorkerDeps, id: string, attempt: number): Promise
     await deps.store.release("draft", id, WORKING.includes(d.status))
     if (!WORKING.includes(d.status)) await maybeNotify(deps, d.jobId)
   } catch (err) {
+    if (isLeaseLost(err)) return leaseLost("draft", id)
     d.error = err instanceof Error ? err.message.slice(0, 300) : "error"
     console.error("[content-pipeline] step failed", d.id, d.status, d.error)
     if (attempt >= MAX_ATTEMPTS) {

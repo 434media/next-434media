@@ -20,7 +20,9 @@ class ReplayStore implements McuStore {
   jobs = new Map<string, { job: McuJob; due: boolean; leaseUntil: number; attempts: number }>()
   drafts = new Map<string, { draft: McuDraft; due: boolean; leaseUntil: number; attempts: number }>()
   private col(k: "job" | "draft") { return (k === "job" ? this.jobs : this.drafts) as Map<string, { due: boolean; leaseUntil: number; attempts: number }> }
-  async createJob(job: McuJob, due = true) { const c = this.jobs.get(job.id); if (c) return { created: false, job: structuredClone(c.job) }; this.jobs.set(job.id, { job: structuredClone(job), due, leaseUntil: 0, attempts: 0 }); return { created: true, job } }
+  async createJob(job: McuJob) { return this.seedJob(job, true) }
+  /** Opens a job as createJob does; due false records it without making it due (the replay's finished jobs). */
+  async seedJob(job: McuJob, due: boolean) { const c = this.jobs.get(job.id); if (c) return { created: false, job: structuredClone(c.job) }; this.jobs.set(job.id, { job: structuredClone(job), due, leaseUntil: 0, attempts: 0 }); return { created: true, job } }
   async getJob(id: string) { const j = this.jobs.get(id); return j ? structuredClone(j.job) : null }
   async saveJob(job: McuJob) { this.jobs.get(job.id)!.job = structuredClone(job) }
   async createDraft(d: McuDraft) { if (!this.drafts.has(d.id)) this.drafts.set(d.id, { draft: structuredClone(d), due: true, leaseUntil: 0, attempts: 0 }) }
@@ -141,7 +143,7 @@ export async function replayStory(s: ReplayStory, captured: CapturedPages | null
     }
     const id = `${BRAND.draftPrefix}-${KIND_CODE[s.kind]}-${day}-01`
     job.drafts = [id]
-    await store.createJob(job, false)
+    await store.seedJob(job, false)
     await store.createDraft({ id, jobId: job.id, kind: s.kind, placement: "feed", request, status: "queued", version: 1, story, frames: [], media: [], designs: [], qa: [], notices: [], calls: [], history: [{ at, event: `opened under ${BRAND.rulesVersion} (replay)` }], createdAt: at, updatedAt: at })
   }
   // A failed step waits RETRY_MS for its retry: the clock moves on rather than the replay waiting.

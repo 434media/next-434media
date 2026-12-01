@@ -157,13 +157,20 @@ export interface McuDraft {
 }
 
 export interface McuStore {
-  createJob(job: McuJob): Promise<{ created: boolean; job: McuJob }>
+  /**
+   * Opens a job once per id (a repeated request returns the existing job). With a limit (Generate's, generate-limit.ts),
+   * the requester's running batches and starts in the last hour are checked in the same transaction that opens it,
+   * so two presses at once cannot both pass; refused carries the reason and nothing is written.
+   */
+  createJob(job: McuJob, limit?: { nowMs: number; values?: import("./generate-limit").GenerateLimit }): Promise<{ created: boolean; job: McuJob; refused?: string }>
   getJob(id: string): Promise<McuJob | null>
   saveJob(job: McuJob): Promise<void>
   createDraft(draft: McuDraft): Promise<void>
   getDraft(id: string): Promise<McuDraft | null>
   saveDraft(draft: McuDraft): Promise<void>
-  /** Take the lease on a due job or draft: the attempt number, or 0 when it is not due or another run holds it. */
+  /** Take the lease on a due job or draft: the attempt number, or 0 when it is not due or another run holds it. The claim
+   * takes a fresh lease token; until release or backoff, this store writes the item only while it still holds that token
+   * (LeaseLost otherwise). */
   claim(kind: "job" | "draft", id: string, nowMs: number, leaseMs: number): Promise<number>
   release(kind: "job" | "draft", id: string, due: boolean): Promise<void>
   /** After a failed step: keep the attempt count and hold the lease until untilMs, so the retry waits. */
@@ -183,6 +190,16 @@ export interface McuStore {
   /** Ids of ICYMI drafts waiting for the requester's choice, so a new roundup can close them. */
   choosingDrafts(): Promise<string[]>
 }
+
+/**
+ * A step that ran past its lease while another run claimed the item (security log CP-5). Each claim carries a fresh
+ * lease token, and the store refuses a write whose token is no longer the item's, so the earlier run stops at its next
+ * save instead of overwriting the later one. The worker drops the step quietly: the run holding the lease carries on.
+ */
+export class LeaseLost extends Error {
+  constructor(readonly kind: "job" | "draft", readonly id: string) { super(`lease on ${kind} ${id} was taken by another run`); this.name = "LeaseLost" }
+}
+export const isLeaseLost = (e: unknown): e is LeaseLost => e instanceof LeaseLost || (e as { name?: string } | null)?.name === "LeaseLost"
 
 export const WORKING: readonly DraftStatus[] = ["queued", "writing", "media", "designing", "reviewing", "posting"]
 
