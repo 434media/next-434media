@@ -234,6 +234,20 @@
 /app/api/admin/crm/tags/                     @434media/founder
 /app/api/admin/migrate-partner-leads-to-audience/ @434media/founder
 /scripts/send-broadcast*.ts                  @434media/founder
+# Sends found uncovered in the send-and-post sweep: the public forms and the cohort task route email the team,
+# prospecting opens cold outreach under the jurisdiction gate and spends Apollo credits, and the partner-list import
+# and audience promotion create cold leads. The tests pin the gates, so they take the same lane.
+/app/api/public/contact-form/                @434media/founder
+/app/api/public/painpoint-intake/            @434media/founder
+/app/api/admin/crm/cohort-tasks/             @434media/founder
+/app/api/admin/prospecting/                  @434media/founder
+/app/api/admin/leads/import-partner-list/    @434media/founder
+/app/api/admin/leads/promote-from-audience/  @434media/founder
+/lib/__tests__/cold-outreach-jurisdiction.test.ts @434media/founder
+/lib/__tests__/outreach-claim.test.ts        @434media/founder
+/lib/__tests__/mailchimp-*.test.ts           @434media/founder
+/lib/__tests__/contact-form-dedupe.test.ts   @434media/founder
+/lib/__tests__/brand-book-publish.test.ts    @434media/founder
 
 # Posts
 /lib/instagram-publishing.ts                 @434media/founder
@@ -243,6 +257,22 @@
 /app/api/admin/crm/content-posts/*/publish/  @434media/founder
 /app/api/cron/content-exceptions/            @434media/founder
 /app/api/admin/crm/content-posts/*/owned-meta/ @434media/founder
+# The content pipeline end to end (found uncovered in the send-and-post sweep): Generate and Run write the posts that
+# get published and post Slack notices, the approval drawer binds publisher approvals, Send back revokes one, the
+# content-post routes send the approval notice, the exceptions report picks who is emailed, and Feed submit can
+# publish to the public Feed. The tests pin those rules, so they take the same lane.
+/app/api/admin/content-pipeline/             @434media/founder
+/lib/content-pipeline/                       @434media/founder
+/lib/firestore-content-pipeline.ts           @434media/founder
+/app/api/admin/content/                      @434media/founder
+/app/api/admin/crm/content-posts/            @434media/founder
+/lib/content-post-guards.ts                  @434media/founder
+/lib/content-exceptions.ts                   @434media/founder
+/app/api/feed-submit/                        @434media/founder
+/lib/__tests__/owned-meta-*.test.ts          @434media/founder
+/lib/__tests__/content-pipeline.test.ts      @434media/founder
+/lib/__tests__/content-posts-emulator.test.ts @434media/founder
+/lib/__tests__/content-exceptions.test.ts    @434media/founder
 # Sends and approvals for every path, the agent ledger and the kill switch (V1 item 4, the proof slice).
 /lib/send-approval.ts                        @434media/founder
 /lib/agent/                                  @434media/founder
