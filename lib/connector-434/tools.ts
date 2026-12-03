@@ -24,6 +24,7 @@
 import type { ToolClass } from "../engine/tool-policy"
 import { POLI_SKILL } from "../agent/poli"
 import { skillToolName } from "./skills"
+import { READ_SKILL_FILE } from "./skill-files"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
@@ -221,6 +222,18 @@ export const OWNER_READ_TOOLS: Tool434[] = [
   },
 ]
 
+/**
+ * Reads one more file of a skill the caller holds, at the same pinned (or catalog) commit and fingerprint check as its
+ * skill tool (lib/connector-434/skill-files.ts; founder, 2026-12-02). Offered with any skill tool.
+ */
+export const READ_SKILL_FILE_TOOL: Tool434 = {
+  name: READ_SKILL_FILE,
+  title: "Read a skill file",
+  description: "Read one file of a skill you loaded, by the skill's name and the file's path as its tool listed under other_files (e.g. references/policy.md). Read only. Only files inside the skill's folder, never its scripts.",
+  readOnly: true,
+  class: "read",
+}
+
 export function connectorToolsFor(caller: Caller434 | null, servable: { name: string; version: string | null; description: string }[] = []): (Tool434 | SkillTool434)[] {
   if (!caller) return []
   const work = caller.skills.includes(WORK_TOOLS_SKILL) ? WORK_TOOLS : []
@@ -230,12 +243,12 @@ export function connectorToolsFor(caller: Caller434 | null, servable: { name: st
     .map((s): SkillTool434 => ({
       name: skillToolName(s.name),
       title: `Skill: ${s.name}${s.version ? ` ${s.version}` : ""}`,
-      description: `Load the ${s.name} skill's procedure at the pinned version. It runs nothing. ${s.description}`.slice(0, 1000),
+      description: `Load the ${s.name} skill at the pinned version: its instructions and the files it needs, inline. It runs nothing. ${s.description}`.slice(0, 1000),
       readOnly: true,
       class: "read",
       skill: s.name,
     }))
-  return [CONTEXT_TOOL, ...work, ...reads, ...skills]
+  return [CONTEXT_TOOL, ...work, ...reads, ...skills, ...(skills.length ? [READ_SKILL_FILE_TOOL] : [])]
 }
 
 /** The tools one caller is offered: the context tool to everyone, the Ask tools only to a holder of `admin-ask`. */
