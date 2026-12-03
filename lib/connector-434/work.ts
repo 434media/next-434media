@@ -79,10 +79,18 @@ const text = (v: unknown, field: string, max: number, opts: { min?: number; oneL
   return s
 }
 
-/** The skill version the caller loaded (decision 8), as stored: `chief-of-staff@1.3.0`. */
+/**
+ * The skill version the caller loaded (decision 8), as stored: `chief-of-staff@1.3.0`. Missing or malformed fails
+ * closed; whether it is the published version is checked before any write (lib/connector-434/sop.ts versionRefusal).
+ */
 export function skillVersionOf(v: unknown): string {
   const s = typeof v === "string" ? v.trim().replace(new RegExp(`^${WORK_SKILL}@`), "") : ""
-  if (!VERSION.test(s)) throw new WorkRefused("skill_version is the chief-of-staff version you loaded, e.g. 1.3.0.", "bad-input")
+  if (!VERSION.test(s)) {
+    throw new WorkRefused(
+      `skill_version is missing or is not a version (e.g. 1.6.8). Nothing was written. Call skill_chief_of_staff, read the SOP it returns, and pass its version. If you cannot load it, write nothing: give the person only the brief, flagged "SOP not loaded".`,
+      "sop-not-loaded",
+    )
+  }
   return `${WORK_SKILL}@${s}`
 }
 

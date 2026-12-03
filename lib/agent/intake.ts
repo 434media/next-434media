@@ -106,6 +106,8 @@ export interface SkillPin {
   catalogSha256: string
   ceiling: string
   model?: string
+  /** SKILL.md's `metadata.version` at the pinned commit, when it has one. */
+  version?: string
   pinnedBy: string
   pinnedAt: string
 }
