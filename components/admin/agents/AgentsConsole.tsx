@@ -34,6 +34,8 @@ interface Console {
   controls: { stopped: boolean; stoppedAt?: string; skills: Record<string, Mode>; sends: Record<string, boolean>; ask?: boolean }
   pin: { commit: string; sha256: string; model?: string; ceiling: string; pinnedAt: string } | null
   askPin?: { commit: string; sha256: string; model?: string; ceiling: string; pinnedAt: string } | null
+  /** The Chief of Staff's pin: the version the 434 connector serves and every write must carry. None: it serves main. */
+  poliPin?: { commit: string; sha256: string; version?: string; pinnedAt: string } | null
   askMonth?: { spentUsd: number | null; capUsd: number }
   /** Exams and smoke tests, and intake drafts, against their monthly caps (lib/spend-caps.ts). */
   examMonth?: { spentUsd: number | null; capUsd: number }
@@ -165,8 +167,23 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
 
   async function pinLatest(skill = SKILL) {
     const r = await post("/api/admin/agent/skills/pin", { skill, ref: "main" })
-    if (r.ok) say("success", `Pinned ${skill === SKILL ? "the intake skill" : "the Ask skill"} at ${String((r.body.pin as { commit?: string })?.commit ?? "").slice(0, 7)}.`)
+    const what = skill === SKILL ? "the intake skill" : skill === POLI_SKILL ? "Chief of Staff" : "the Ask skill"
+    if (r.ok) say("success", `Pinned ${what} at ${String((r.body.pin as { commit?: string })?.commit ?? "").slice(0, 7)}.`)
     else say("error", String(r.body.error ?? "The pin failed"))
+    await load()
+  }
+
+  async function unpinPoli() {
+    if (!window.confirm("Unpin Chief of Staff? The connector then serves the latest version on main, and every write must carry that version.")) return
+    setBusy(true)
+    try {
+      const res = await fetch(`/api/admin/agent/skills/pin?skill=${POLI_SKILL}`, { method: "DELETE" })
+      const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
+      if (res.ok) say("success", "Chief of Staff follows main.")
+      else say("error", String(body.error ?? "The pin could not be removed"))
+    } finally {
+      setBusy(false)
+    }
     await load()
   }
 
@@ -235,7 +252,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
           <>
             <ControlsBar data={data} busy={busy} onControls={controls} onPin={() => pinLatest()} onExam={runExam} />
             <AskBar data={data} busy={busy} onControls={controls} onPin={() => pinLatest(ASK_SKILL)} onExam={(m) => runExam(m, "admin-ask")} />
-            <PoliBar data={data} busy={busy} onControls={controls} onRun={() => void runPoli()} />
+            <PoliBar data={data} busy={busy} onControls={controls} onRun={() => void runPoli()} onPin={() => void pinLatest(POLI_SKILL)} onUnpin={() => void unpinPoli()} />
 
             <ConsoleView data={data} exams={examReports} onLoadExams={loadExams} onOpenExam={(r) => setExam(examView(r))} />
           </>
@@ -382,7 +399,7 @@ function AskBar({ data, busy, onControls, onPin, onExam }: { data: Console; busy
  * Polí's row (V1 item 4, Polí slice 1): its mode and Run now. Rules only, no model call, never sends. Off at merge.
  * `proof` reports what it would raise on Today and writes nothing; `draft` raises founder-owned tasks.
  */
-function PoliBar({ data, busy, onControls, onRun }: { data: Console; busy: boolean; onControls: (c: Record<string, unknown>, done: string) => void; onRun: () => void }) {
+function PoliBar({ data, busy, onControls, onRun, onPin, onUnpin }: { data: Console; busy: boolean; onControls: (c: Record<string, unknown>, done: string) => void; onRun: () => void; onPin: () => void; onUnpin: () => void }) {
   const mode = data.controls.skills[POLI_SKILL] ?? "off"
   const running = data.poli?.mode ?? "off"
   return (
@@ -405,6 +422,24 @@ function PoliBar({ data, busy, onControls, onRun }: { data: Console; busy: boole
         <span className="text-xs text-neutral-500">Raises a task for you when one needs an owner, a date or a nudge; never sends, calls a model or changes a stage.</span>
       </div>
       <div className="flex flex-wrap items-center gap-2">
+        <span className="text-xs text-neutral-500" title={data.poliPin ? `The connector serves this version; every write must carry it. Fingerprint ${data.poliPin.sha256.slice(0, 12)}` : "The connector serves the latest version on main; every write must carry it"}>
+          {data.poliPin ? (
+            <>
+              Skill {data.poliPin.version ? `${data.poliPin.version} · ` : ""}
+              <span className="font-mono">{data.poliPin.commit.slice(0, 7)}</span>
+            </>
+          ) : (
+            "Skill follows main"
+          )}
+        </span>
+        <button disabled={busy} onClick={onPin} className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40">
+          <Pin className="w-3.5 h-3.5" /> Pin latest
+        </button>
+        {data.poliPin && (
+          <button disabled={busy} onClick={onUnpin} className="rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40">
+            Follow main
+          </button>
+        )}
         <button disabled={busy || running === "off"} onClick={onRun} className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40">
           <Play className="w-3.5 h-3.5" /> Run now
         </button>

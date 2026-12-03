@@ -34,7 +34,8 @@ import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from 
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
-import { CLOSE_ANY_ROLES, TASK_BRANDS, WorkRefused } from "@/lib/connector-434/work"
+import { CLOSE_ANY_ROLES, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
+import { servedSkillOf, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
@@ -138,6 +139,38 @@ async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/r
   }
 }
 
+/**
+ * The Chief of Staff as the connector serves it now (lib/connector-434/sop.ts): read live from 434-context at the
+ * founder's pin of `chief-of-staff` when there is one, otherwise at the catalog's commit on `main`, checked against the
+ * pin. Null when it cannot be read or is inconsistent: then the skill tool serves nothing and every write is refused.
+ * Read once per request; content at a commit is cached by commit (lib/skills/source.ts).
+ */
+async function readServedChief(): Promise<{ served: ServedSkill; commit: string; pinned: boolean } | null> {
+  try {
+    const [{ readPin }, { readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/agent/intake-server"), import("@/lib/skills/source"), import("@/lib/skills/loader")])
+    const pin = await readPin(WORK_SKILL)
+    if (!pin?.commit) await readCatalog()
+    const commit = pin?.commit ?? catalogCache?.commit
+    if (!commit) return null
+    const files = await readSkillAt(WORK_SKILL, commit)
+    if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
+    const parsed = parseSkill(files, { folder: WORK_SKILL })
+    if (!parsed.ok) throw new Error(parsed.problems.join("; "))
+    const served = servedSkillOf(files, parsed.skill.metadata, parsed.skill.body)
+    if (!served) throw new Error("the SOP, the manifest or their versions are missing or differ")
+    return { served, commit, pinned: !!pin }
+  } catch (error) {
+    console.error("[connector-434] chief-of-staff unreadable; writes refused:", error instanceof Error ? error.message : error)
+    return null
+  }
+}
+
+/** The served version, read at most once per request. */
+function publishedVersionOnce(): () => Promise<string | null> {
+  let read: Promise<string | null> | null = null
+  return () => (read ??= readServedChief().then((r) => r?.served.version ?? null))
+}
+
 /** A working tool's call: refused plainly, logged by tool and code only. */
 async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T>, logged: (r: T) => Record<string, unknown> = () => ({})) {
   if (!p.work) {
@@ -163,6 +196,7 @@ async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T
  * skill is read at the catalog's commit (exams gate only unattended runs and other people; founder, 2026-11-30).
  */
 async function skillTool(t: SkillTool434, p: Person) {
+  if (t.skill === WORK_SKILL) return chiefTool(t, p)
   const pin = p.pins.get(t.skill)
   const commit = pin?.commit ?? catalogCache?.commit
   if (!commit) return text({ error: "This skill is not pinned." }, true)
@@ -181,11 +215,34 @@ async function skillTool(t: SkillTool434, p: Person) {
   }
 }
 
-const VERSION_ARG = z.string().describe("The chief-of-staff version you loaded, e.g. 1.3.0.")
+/**
+ * The Chief of Staff: its SKILL.md, SOP and manifest inline, with the published version every write must carry (founder,
+ * 2026-12-02, Slice A). SKILL.md names the SOP and does not restate it, so the SOP must travel with it.
+ */
+async function chiefTool(t: SkillTool434, p: Person) {
+  const r = await readServedChief()
+  if (!r) {
+    log(t.name, p.caller, { refused: "sop-unavailable" })
+    return text({ error: `The Chief of Staff SOP could not be read at its published version. Write nothing: give the person only the brief, flagged "${SOP_NOT_LOADED}".` }, true)
+  }
+  log(t.name, p.caller, { version: r.served.version })
+  return text({
+    skill: WORK_SKILL,
+    version: r.served.version,
+    commit: r.commit,
+    pinned: r.pinned,
+    read_first: `State this version (${r.served.version}) first. Follow the SOP below; it is the procedure, and SKILL.md does not restate it. Pass skill_version "${r.served.version}" on every write: any other version is refused.`,
+    instructions: r.served.instructions,
+    files: { "references/MANIFEST.md": r.served.manifest, "references/sop.md": r.served.sop },
+  })
+}
+
+const VERSION_ARG = z.string().describe("The version skill_chief_of_staff returned, e.g. 1.6.8. A write with any other version, or none, is refused.")
 const annotations = (t: Tool434) => ({ readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false })
 
 /** One MCP server for one caller, holding only that caller's tools. */
 function serverFor(p: Person) {
+  const published = publishedVersionOnce()
   return createMcpHandler((server) => {
     for (const tool of connectorToolsFor(p.caller, p.servable)) {
       const meta = { title: tool.title, description: tool.description, annotations: annotations(tool) }
@@ -193,7 +250,7 @@ function serverFor(p: Person) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
       } else if (tool.name === "my_open_tasks") {
         server.registerTool(tool.name, { ...meta, inputSchema: z.object({ ref: z.string().optional().describe("One task's reference, e.g. TSK-142.") }) },
-          async ({ ref }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(), w, ref), (r) => ({ count: r.tasks.length, can_send: r.can_send })))
+          async ({ ref }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(published), w, ref), (r) => ({ count: r.tasks.length, can_send: r.can_send })))
       } else if (tool.name === "create_task") {
         server.registerTool(tool.name, {
           ...meta,
@@ -206,7 +263,7 @@ function serverFor(p: Person) {
             skill_version: VERSION_ARG,
             source_key: z.string().optional().describe("The item's own id, e.g. the email thread id, so it is never raised twice."),
           }),
-        }, async (args) => work(tool.name, p, async (w) => createConnectorTask(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref })))
+        }, async (args) => work(tool.name, p, async (w) => createConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref })))
       } else if (tool.name === "save_draft") {
         server.registerTool(tool.name, {
           ...meta,
@@ -217,7 +274,7 @@ function serverFor(p: Person) {
             skill_version: VERSION_ARG,
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link, so To do can open it."),
           }),
-        }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref })))
+        }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref })))
       } else if (tool.name === "log_sent_email") {
         server.registerTool(tool.name, {
           ...meta,
@@ -232,7 +289,7 @@ function serverFor(p: Person) {
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
             skill_version: VERSION_ARG,
           }),
-        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat })))
+        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat, flags: r.flags })))
       } else if (tool.name === "close_task") {
         server.registerTool(tool.name, {
           ...meta,
@@ -241,7 +298,7 @@ function serverFor(p: Person) {
             note: z.string().describe("Why it is closed, in a sentence, e.g. \"On auto-replenish with the vendor.\""),
             skill_version: VERSION_ARG,
           }),
-        }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(), w, args), (r) => ({ ref: r.ref, for_other: r.for_other })))
+        }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, for_other: r.for_other })))
       } else if (tool.name === "log_email") {
         server.registerTool(tool.name, {
           ...meta,
@@ -255,7 +312,7 @@ function serverFor(p: Person) {
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
             skill_version: VERSION_ARG,
           }),
-        }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(), w, args), (r) => ({ repeat: r.repeat })))
+        }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(published), w, args), (r) => ({ repeat: r.repeat, flags: r.flags })))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       } else if (tool.name === "find") {

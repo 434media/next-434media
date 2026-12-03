@@ -515,7 +515,7 @@ export async function readConsole(now = new Date().toISOString()) {
   const poli = import("./poli-server").then(({ readPoliToday }) => readPoliToday(now))
   const month = readAskMonth(now)
   const months = import("../spend-caps-server").then(({ monthStatus }) => Promise.all([monthStatus("engine-exam", now), monthStatus("intake", now)]))
-  const [approvalsSnap, tasksSnap, ledgerSnap, costsSnap, controls, pin, askPin] = await Promise.all([
+  const [approvalsSnap, tasksSnap, ledgerSnap, costsSnap, controls, pin, askPin, poliPin] = await Promise.all([
     d.collection(SEND_APPROVALS_COLLECTION).orderBy("createdAt", "desc").limit(100).get(),
     d.collection(AGENT_TASKS_COLLECTION).where("updatedAt", ">=", since).limit(500).get(),
     d.collection(AGENT_LEDGER_COLLECTION).where("at", ">=", since).limit(3000).get(),
@@ -523,6 +523,7 @@ export async function readConsole(now = new Date().toISOString()) {
     readStoredControls(),
     readPin(),
     readPin("admin-ask"),
+    readPin("chief-of-staff"),
   ])
   const askMonth = await month
   const [examMonth, intakeMonth] = await months
@@ -538,6 +539,7 @@ export async function readConsole(now = new Date().toISOString()) {
     controls,
     pin,
     askPin,
+    poliPin,
     askMonth,
     examMonth,
     intakeMonth,

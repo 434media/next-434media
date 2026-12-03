@@ -17,6 +17,11 @@
  *    `run_started`, `sent` (refs.activity = the message record, hashes.sent), then `done`. A repeat changes nothing.
  * No new ledger kind or collection.
  *
+ * Slice A (founder, 2026-12-02, "approve"): every write first checks its skill_version against the published Chief of
+ * Staff version the connector serves (lib/connector-434/sop.ts), failing closed. save_draft refuses a draft that breaks
+ * the founder's sign-off or holds a wrapped link; log_sent_email and log_email, whose mail has already gone, record
+ * either as `flags` (on the task's `sent` mark, and as the ledger's `sent` entry's reason code).
+ *
  * Server only. `WorkDeps` is injectable so the tests run on the in-memory store.
  */
 import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
@@ -30,6 +35,8 @@ import {
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
 import { assistantReplyMessage } from "../core-model/message-paths"
+import { versionRefusal } from "./sop"
+import { draftFlags, draftRuleProblem, flagReason, type DraftFlag } from "./draft-rules"
 
 export const CRM_TASKS = "crm_tasks"
 
@@ -57,9 +64,19 @@ export interface WorkDeps {
   tasksWhere: (field: string, value: string, limit: number) => Promise<{ id: string; data: Record<string, unknown> }[]>
   /** Stores a message in full on the CRM (lib/core-model/messages-server.ts recordMessage). */
   recordMessage: (m: MessageInput) => Promise<RecordOutcome>
+  /**
+   * The published Chief of Staff version the connector serves now (lib/connector-434/sop.ts), or null when it cannot be
+   * read. Every write is refused unless its skill_version equals it (fails closed).
+   */
+  publishedVersion: () => Promise<string | null>
 }
 
-async function gate(deps: WorkDeps, caller: WorkCaller): Promise<string> {
+/** Whether the caller is the founder, whose drafts and sends carry his sign-off. */
+const isFounder = (caller: WorkCaller) => caller.actor === "founder"
+
+async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string): Promise<string> {
+  const stale = versionRefusal(skillVersion, await deps.publishedVersion().catch(() => null))
+  if (stale) throw stale
   const off = workAllowed(await deps.controls())
   if (off) throw off
   const now = deps.now()
@@ -100,7 +117,7 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
 /** create_task: one task assigned to the caller. Returns its reference and id. */
 export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CreateTaskInput): Promise<{ ref: string; id: string }> {
   const c = checkCreate(input, caller.actor)
-  const now = await gate(deps, caller)
+  const now = await gate(deps, caller, c.skillVersion)
   if (c.sourceKeyHash) {
     const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => data.status !== "completed" && data.status !== "deferred")
     if (open.length) {
@@ -126,7 +143,10 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
 /** save_draft: a reply draft on one of the caller's own open tasks. Returns the task's reference and the draft's hash. */
 export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, input: SaveDraftInput): Promise<{ ref: string; saved: true; hash: string }> {
   const d = checkDraft(input)
-  const now = await gate(deps, caller)
+  const now = await gate(deps, caller, d.skillVersion)
+  // The founder's sign-off and no wrapped links (lib/connector-434/draft-rules.ts): a draft that breaks either is refused.
+  const problem = draftRuleProblem(d.body, isFounder(caller))
+  if (problem) throw new WorkRefused(problem, "draft-rules")
   const found = await deps.tasksWhere("ref", d.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${d.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const refused = draftRefusal(found[0]?.data ?? null, caller.assignee)
@@ -151,10 +171,12 @@ export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, inp
  * log_sent_email: the reply the caller's assistant just sent from their own Gmail, on their instruction. Stored in full on
  * the CRM, the task completed, the ledger written. Returns the task's reference and the message record's id.
  */
-export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: LogSentInput): Promise<{ ref: string; recorded: true; activity: string; completed: boolean; repeat: boolean }> {
+export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: LogSentInput): Promise<{ ref: string; recorded: true; activity: string; completed: boolean; repeat: boolean; flags: DraftFlag[] }> {
   const now0 = deps.now()
   const c = checkSent(input, now0)
-  const now = await gate(deps, caller)
+  const now = await gate(deps, caller, c.skillVersion)
+  // The mail has gone: a rule it broke is recorded, not refused.
+  const flags = draftFlags(c.text, isFounder(caller))
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const first = sentRefusal(found[0]?.data ?? null, caller.assignee, c.messageId)
@@ -163,7 +185,7 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
   // The message first: write-once by its Gmail id, so a retry after a failed step below stores nothing twice.
   const recorded = await deps.recordMessage(assistantReplyMessage({ from: caller.email, to: c.to, cc: c.cc, subject: c.subject, text: c.text, messageId: c.messageId, at: c.sentAt, sentBy: caller.actor }))
   if (!recorded.recorded) throw new WorkRefused("The email was sent but could not be stored on the CRM. Nothing else changed; call log_sent_email again.", "record-failed")
-  if (first === "repeat") return { ref: c.ref, recorded: true, activity: recorded.id, completed: false, repeat: true }
+  if (first === "repeat") return { ref: c.ref, recorded: true, activity: recorded.id, completed: false, repeat: true, flags }
   const record = `${CRM_TASKS}:${id}`
   const taskId = `connector-sent-${id}-${messageKey(c.messageId).slice(0, 16)}`
   return deps.db.run(async (tx) => {
@@ -171,12 +193,13 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
     const existing = await tx.getTask(taskId)
     const again = sentRefusal(current, caller.assignee, c.messageId)
     if (again instanceof WorkRefused) throw again
-    if (again === "repeat" || existing) return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: false, repeat: true }
-    const { task, entries } = ledgerTask(taskId, SENT_OBJECTIVE, "log-sent", record, caller, now, { kind: "sent", actor: caller.actor, refs: { record, activity: recorded.id }, hashes: { sent: c.hash } })
-    tx.mergeDoc(CRM_TASKS, id, { status: "completed", completed_date: now, sent: sentMark(c, caller.actor, recorded.id) }, { touchUpdatedAt: true })
+    if (again === "repeat" || existing) return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: false, repeat: true, flags }
+    const reasonCode = flagReason(flags)
+    const { task, entries } = ledgerTask(taskId, SENT_OBJECTIVE, "log-sent", record, caller, now, { kind: "sent", actor: caller.actor, refs: { record, activity: recorded.id }, hashes: { sent: c.hash }, ...(reasonCode ? { reasonCode } : {}) })
+    tx.mergeDoc(CRM_TASKS, id, { status: "completed", completed_date: now, sent: { ...sentMark(c, caller.actor, recorded.id), ...(flags.length ? { flags } : {}) } }, { touchUpdatedAt: true })
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
-    return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: true, repeat: false }
+    return { ref: c.ref, recorded: true as const, activity: recorded.id, completed: true, repeat: false, flags }
   })
 }
 
@@ -189,7 +212,7 @@ const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, a
  */
 export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CloseTaskInput): Promise<{ ref: string; closed: true; for_other: boolean }> {
   const c = checkClose(input)
-  const now = await gate(deps, caller)
+  const now = await gate(deps, caller, c.skillVersion)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
@@ -224,24 +247,26 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
  * log_email: an email the caller sent from their own Gmail with no task for it, stored in full on the CRM and linked to
  * the contact by address. Completes nothing. Returns the message record's id.
  */
-export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEmailInput): Promise<{ recorded: true; activity: string; repeat: boolean }> {
+export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEmailInput): Promise<{ recorded: true; activity: string; repeat: boolean; flags: DraftFlag[] }> {
   const c = checkLogEmail(input, deps.now())
-  const now = await gate(deps, caller)
+  const now = await gate(deps, caller, c.skillVersion)
+  const flags = draftFlags(c.text, isFounder(caller))
   const recorded = await deps.recordMessage(assistantReplyMessage({ from: caller.email, to: c.to, cc: c.cc, subject: c.subject, text: c.text, messageId: c.messageId, at: c.sentAt, sentBy: caller.actor }))
   if (!recorded.recorded) throw new WorkRefused("The email was sent but could not be stored on the CRM. Nothing changed; call log_email again.", "record-failed")
   const activity = `crm_activities:${recorded.id}`
   const taskId = `connector-logged-${messageKey(c.messageId).slice(0, 24)}`
   return deps.db.run(async (tx) => {
-    if (await tx.getTask(taskId)) return { recorded: true as const, activity: recorded.id, repeat: true }
-    const { task, entries } = ledgerTask(taskId, LOGGED_OBJECTIVE, "log-email", activity, caller, now, { kind: "sent", actor: caller.actor, refs: { record: activity, activity: recorded.id }, hashes: { sent: c.hash } })
+    if (await tx.getTask(taskId)) return { recorded: true as const, activity: recorded.id, repeat: true, flags }
+    const reasonCode = flagReason(flags)
+    const { task, entries } = ledgerTask(taskId, LOGGED_OBJECTIVE, "log-email", activity, caller, now, { kind: "sent", actor: caller.actor, refs: { record: activity, activity: recorded.id }, hashes: { sent: c.hash }, ...(reasonCode ? { reasonCode } : {}) })
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
-    return { recorded: true as const, activity: recorded.id, repeat: false }
+    return { recorded: true as const, activity: recorded.id, repeat: false, flags }
   })
 }
 
-/** The live store and switch. */
-export async function liveWorkDeps(): Promise<WorkDeps> {
+/** The live store and switch. `publishedVersion` is the connector's served Chief of Staff version (app/api/434/mcp/route.ts). */
+export async function liveWorkDeps(publishedVersion: () => Promise<string | null>): Promise<WorkDeps> {
   const [{ getDb }, { firestoreAgentDb }, { readAgentControls }, { AGENT_TASKS_COLLECTION }, { recordMessage }] = await Promise.all([
     import("../firebase-admin"), import("../agent/ledger-server"), import("../agent/controls"), import("../agent/ledger"), import("../core-model/messages-server"),
   ])
@@ -254,5 +279,6 @@ export async function liveWorkDeps(): Promise<WorkDeps> {
     recentTasks: async (since) => (await db.collection(AGENT_TASKS_COLLECTION).where("createdAt", ">=", since).limit(1000).get()).docs.map((x) => x.data()),
     tasksWhere: async (field, value, limit) => (await db.collection(CRM_TASKS).where(field, "==", value).limit(limit).get()).docs.map((x) => ({ id: x.id, data: x.data() })),
     recordMessage: (m) => recordMessage(m),
+    publishedVersion,
   }
 }
