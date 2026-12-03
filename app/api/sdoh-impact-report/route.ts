@@ -1,5 +1,7 @@
-import { NextResponse } from "next/server"
+import { NextResponse, after } from "next/server"
 import { requireHumanRequest } from "@/lib/botid-guard"
+import { isEmailShape } from "@/lib/email-shape"
+import { sendWelcomeEmail } from "@/lib/welcome-email"
 import { subscribeEmail } from "@/lib/newsletter-subscribe"
 import { tagsForSource, brandTag } from "@/lib/mailchimp-tags"
 
@@ -19,7 +21,8 @@ export async function POST(request: Request) {
     if (!human.ok) return human.response
 
     const { email, subscribeToNewsletter } = await request.json()
-    if (!email || typeof email !== "string" || !email.includes("@")) {
+    // The address's shape, checked on the server (SP-7): one "@", a dotted domain, no spaces, 254 characters at most.
+    if (typeof email !== "string" || !isEmailShape(email.trim())) {
       return NextResponse.json({ error: "Valid email is required" }, { status: 400 })
     }
 
@@ -34,6 +37,13 @@ export async function POST(request: Request) {
       status: subscribeToNewsletter ? "subscribed" : "transactional",
       mergeFields: { SOURCE: "SDOH Impact Report" },
     })
+
+    // The welcome goes after the response, so the form never waits on it and a failed send never fails the sign-up.
+    // Not when the sign-up itself was not stored: Firestore is the record the Mailchimp push reads.
+    // Only for a newsletter opt-in: a report download alone is transactional and gets no welcome.
+    if (subscribeToNewsletter && !result.warnings.includes("Firestore save failed")) {
+      after(() => sendWelcomeEmail({ email, brand: "sdoh" }))
+    }
 
     // Timestamp-based token authorizing the PDF download; expires in 5 minutes.
     const downloadToken = Buffer.from(
