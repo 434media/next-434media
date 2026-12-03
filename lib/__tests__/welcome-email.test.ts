@@ -52,7 +52,7 @@ test("only known brands pass", () => {
 })
 
 test("the server-side shape check refuses what an '@' check let through", () => {
-  for (const bad of ["@", "a@", "@b.co", "a@b", "a b@c.co", "a@@b.co", "a@.co", "a@b.", `${"a".repeat(250)}@b.co`]) {
+  for (const bad of ["@", "a@", "@example.com", "a@example", "a b@example.com", "a@@example.com", "a@.com", "a@example.", `${"a".repeat(250)}@example.com`]) {
     assert.equal(isEmailShape(bad), false, bad)
   }
   assert.equal(isEmailShape("fan@example.com"), true)
