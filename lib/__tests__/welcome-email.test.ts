@@ -39,6 +39,12 @@ test("the sign-up site can be named when the form is not on the brand's own site
   assert.ok(buildWelcomeEmail("txmx", UNSUB).text.includes("txmxboxing.com"))
 })
 
+test("a fan account's welcome is worded as an account and promises no updates", () => {
+  const { subject, text } = buildWelcomeEmail("txmxfan", UNSUB)
+  assert.ok(subject.includes("fan account"))
+  assert.ok(!text.includes("updates at this address"))
+})
+
 test("only known brands pass", () => {
   assert.equal(isWelcomeBrand("ampd"), true)
   assert.equal(isWelcomeBrand("digitalcanvas"), false)

@@ -12,14 +12,15 @@ import type { WelcomeBrand } from "@/lib/email-templates/welcome"
  * has no BotID check of its own; it is gated by its own key, WELCOME_EMAIL_API_KEY, in the `x-api-key` header, which
  * fails closed (503) when unset in production. The key opens nothing but this one send.
  *
- * Body: { "email": "fan@example.com", "brand": "ampd" | "salutetotroops" | "txmx" }
+ * Body: { "email": "fan@example.com", "brand": "ampd" | "salutetotroops" | "txmx" | "txmxfan" }
+ * ("txmxfan" is a new TXMX Boxing fan account, worded as an account, not a list sign-up.)
  *
  * The send itself is lib/welcome-email.ts: suppression, one welcome per brand per address, the signed unsubscribe
  * link. A repeat call for the same address sends nothing, so a leaked key can at most send each address one welcome
  * per brand. The answer never says whether an address was suppressed or already welcomed.
  */
 
-const REMOTE_BRANDS: readonly WelcomeBrand[] = ["ampd", "salutetotroops", "txmx"]
+const REMOTE_BRANDS: readonly WelcomeBrand[] = ["ampd", "salutetotroops", "txmx", "txmxfan"]
 
 export async function POST(request: Request) {
   const denied = requireSecret(request, "WELCOME_EMAIL_API_KEY", { where: "Welcome email" })
