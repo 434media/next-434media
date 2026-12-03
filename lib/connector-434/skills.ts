@@ -15,6 +15,12 @@
  *  - the caller holds it (lib/connector-434/permissions.ts).
  * On 2026-11-30 no catalog skill has a passed exam, so only the owner sees skill tools.
  *
+ * And for everyone, the owner included (founder, 2026-12-02, the wider Slice A): the skill has a connector bundle, a
+ * `skills-api` executor (`03 Skills/<name>/`), because that folder is what the connector reads. An adapter-only skill
+ * (`executors` names only `claude-code`: add-work-record, brand-content-production, meta-account-governance) points
+ * to an SOP in `06 Standards/` and runs in a session on 434-context; read from the connector it was "Nothing at 03
+ * Skills/<name>", so it is not offered. A skill served by the connector must work when loaded from it.
+ *
  * Pure. The route reads the catalog, the pins and the skill files.
  */
 
@@ -29,6 +35,8 @@ export interface CatalogSkill {
   dataClass: string | null
   examStatus: string
   description: string
+  /** Whether it has a connector bundle: a `skills-api` executor, the `03 Skills/<name>/` folder the connector reads. */
+  bundle: boolean
 }
 
 /** The catalog file (03 Skills/skills-index.json), read leniently: an entry that is not an object is left out. */
@@ -47,16 +55,19 @@ export function catalogSkills(catalogText: string): CatalogSkill[] {
     .map(([name, raw]) => {
       const e = raw as Record<string, unknown>
       const exam = (e.exam ?? {}) as Record<string, unknown>
-      return { name, version: str(e.version), status: str(e.status), dataClass: str(e.data_class), examStatus: str(exam.status) ?? "none", description: str(e.description) ?? "" }
+      const executors = (e.executors ?? {}) as Record<string, unknown>
+      const bundle = str(executors["skills-api"])?.replace(/\/+$/, "") === `03 Skills/${name}`
+      return { name, version: str(e.version), status: str(e.status), dataClass: str(e.data_class), examStatus: str(exam.status) ?? "none", description: str(e.description) ?? "", bundle }
     })
 }
 
 /**
- * The skills that may become tools before the caller's grants are applied. Never a retired or client-sealed skill. For
+ * The skills that may become tools before the caller's grants are applied. Never a retired or client-sealed skill, nor
+ * one without a connector bundle. For
  * the owner, every other one; for anyone else, only one whose exam passed and which the founder pinned.
  */
 export function servableSkills(catalog: CatalogSkill[], pinned: ReadonlySet<string>, owner = false): CatalogSkill[] {
-  return catalog.filter((s) => s.status === "active" && s.dataClass !== "client-sealed" && (owner || (s.examStatus === EXAM_PASSED && pinned.has(s.name))))
+  return catalog.filter((s) => s.status === "active" && s.dataClass !== "client-sealed" && s.bundle && (owner || (s.examStatus === EXAM_PASSED && pinned.has(s.name))))
 }
 
 /** The tool name for a skill: `skill_` and the name with hyphens as underscores. */

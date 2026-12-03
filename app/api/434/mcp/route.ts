@@ -35,7 +35,9 @@ import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, 
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
 import { CLOSE_ANY_ROLES, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
-import { servedSkillOf, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
+import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
+import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
+import type { Skill, SkillFiles } from "@/lib/skills/loader"
 import { closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
@@ -145,7 +147,7 @@ async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/r
  * pin. Null when it cannot be read or is inconsistent: then the skill tool serves nothing and every write is refused.
  * Read once per request; content at a commit is cached by commit (lib/skills/source.ts).
  */
-async function readServedChief(): Promise<{ served: ServedSkill; commit: string; pinned: boolean } | null> {
+async function readServedChief(): Promise<{ served: ServedSkill; skill: Skill; files: SkillFiles; commit: string; pinned: boolean } | null> {
   try {
     const [{ readPin }, { readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/agent/intake-server"), import("@/lib/skills/source"), import("@/lib/skills/loader")])
     const pin = await readPin(WORK_SKILL)
@@ -158,7 +160,7 @@ async function readServedChief(): Promise<{ served: ServedSkill; commit: string;
     if (!parsed.ok) throw new Error(parsed.problems.join("; "))
     const served = servedSkillOf(files, parsed.skill.metadata, parsed.skill.body)
     if (!served) throw new Error("the SOP, the manifest or their versions are missing or differ")
-    return { served, commit, pinned: !!pin }
+    return { served, skill: parsed.skill, files, commit, pinned: !!pin }
   } catch (error) {
     console.error("[connector-434] chief-of-staff unreadable; writes refused:", error instanceof Error ? error.message : error)
     return null
@@ -197,21 +199,54 @@ async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T
  */
 async function skillTool(t: SkillTool434, p: Person) {
   if (t.skill === WORK_SKILL) return chiefTool(t, p)
-  const pin = p.pins.get(t.skill)
-  const commit = pin?.commit ?? catalogCache?.commit
-  if (!commit) return text({ error: "This skill is not pinned." }, true)
   try {
-    const [{ readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/skills/source"), import("@/lib/skills/loader")])
-    const files = await readSkillAt(t.skill, commit)
-    if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
-    const parsed = parseSkill(files, { folder: t.skill })
-    if (!parsed.ok) throw new Error(parsed.problems.join("; "))
-    const entry = p.servable.find((s) => s.name === t.skill)
+    const r = await readHeldSkill(t.skill, p)
+    const out = skillPayload(r.skill, r.files)
+    if (!out.ok) throw new Error(out.problems.join("; "))
     log(t.name, p.caller)
-    return text({ skill: t.skill, version: entry?.version ?? null, commit, pinned: !!pin, instructions: parsed.skill.body, resources: parsed.skill.resources })
+    return text({ skill: t.skill, version: r.version, commit: r.commit, pinned: r.pinned, ...out.payload })
   } catch (error) {
     console.error(`[connector-434] ${t.name} failed:`, error instanceof Error ? error.message : error)
     return text({ error: "The skill could not be read at its pinned version." }, true)
+  }
+}
+
+/**
+ * A skill the caller holds and may load (lib/connector-434/skills.ts servableSkills and their grants), read at its pin
+ * and checked against it, or, unpinned, at the catalog's commit. The one reader for skill tools and read_skill_file,
+ * so both see the same files.
+ */
+async function readHeldSkill(name: string, p: Person): Promise<{ skill: Skill; files: SkillFiles; commit: string; pinned: boolean; version: string | null }> {
+  const entry = p.servable.find((s) => s.name === name)
+  if (!entry || !p.caller.skills.includes(name)) throw new WorkRefused("You do not hold that skill on the connector.", "not-held")
+  const pin = p.pins.get(name)
+  const commit = pin?.commit ?? catalogCache?.commit
+  if (!commit) throw new Error("the skill is not pinned and the catalog commit is unknown")
+  const [{ readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/skills/source"), import("@/lib/skills/loader")])
+  const files = await readSkillAt(name, commit)
+  if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
+  const parsed = parseSkill(files, { folder: name })
+  if (!parsed.ok) throw new Error(parsed.problems.join("; "))
+  return { skill: parsed.skill, files, commit, pinned: !!pin, version: entry.version }
+}
+
+/** read_skill_file: one more file of a skill the caller holds, as the in-app engine's read_skill_file (lib/skills/loader.ts). */
+async function readSkillFileTool(p: Person, skill: string, path: string) {
+  try {
+    const r = await readHeldSkill(skill, p)
+    if (!isReadable(r.skill, path)) {
+      log(READ_SKILL_FILE, p.caller, { skill, refused: "not-a-file" })
+      return text({ skill, path, error: "No such file in this skill. Use a path its skill tool listed under other_files; SKILL.md and scripts are not read here." }, true)
+    }
+    log(READ_SKILL_FILE, p.caller, { skill, path })
+    return text({ skill, commit: r.commit, path, content: r.files[path] })
+  } catch (error) {
+    if (error instanceof WorkRefused) {
+      log(READ_SKILL_FILE, p.caller, { skill, refused: error.code })
+      return text({ error: error.message, code: error.code }, true)
+    }
+    console.error(`[connector-434] ${READ_SKILL_FILE} failed:`, error instanceof Error ? error.message : error)
+    return text({ error: "The file could not be read at the skill's pinned version." }, true)
   }
 }
 
@@ -225,15 +260,20 @@ async function chiefTool(t: SkillTool434, p: Person) {
     log(t.name, p.caller, { refused: "sop-unavailable" })
     return text({ error: `The Chief of Staff SOP could not be read at its published version. Write nothing: give the person only the brief, flagged "${SOP_NOT_LOADED}".` }, true)
   }
+  // The SOP and the manifest load with it whether or not SKILL.md marks them (lib/connector-434/skill-files.ts).
+  const out = skillPayload(r.skill, r.files, [SOP_FILE, MANIFEST_FILE])
+  if (!out.ok) {
+    log(t.name, p.caller, { refused: "sop-unavailable" })
+    return text({ error: `The Chief of Staff could not be served (${out.problems.join("; ")}). Write nothing: give the person only the brief, flagged "${SOP_NOT_LOADED}".` }, true)
+  }
   log(t.name, p.caller, { version: r.served.version })
   return text({
     skill: WORK_SKILL,
     version: r.served.version,
     commit: r.commit,
     pinned: r.pinned,
-    read_first: `State this version (${r.served.version}) first. Follow the SOP below; it is the procedure, and SKILL.md does not restate it. Pass skill_version "${r.served.version}" on every write: any other version is refused.`,
-    instructions: r.served.instructions,
-    files: { "references/MANIFEST.md": r.served.manifest, "references/sop.md": r.served.sop },
+    read_first: `State this version (${r.served.version}) first. Follow the SOP under "files"; it is the procedure, and SKILL.md does not restate it. Pass skill_version "${r.served.version}" on every write: any other version is refused.`,
+    ...out.payload,
   })
 }
 
@@ -313,6 +353,14 @@ function serverFor(p: Person) {
             skill_version: VERSION_ARG,
           }),
         }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(published), w, args), (r) => ({ repeat: r.repeat, flags: r.flags })))
+      } else if (tool.name === READ_SKILL_FILE) {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            skill: z.string().max(64).describe("The skill's name, e.g. 434-intake-qualification."),
+            path: z.string().max(300).describe("The file's path inside the skill, as listed under other_files, e.g. references/policy.md."),
+          }),
+        }, async ({ skill, path }) => readSkillFileTool(p, skill, path))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       } else if (tool.name === "find") {

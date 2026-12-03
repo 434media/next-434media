@@ -23,6 +23,10 @@ import { routeTask } from "../agent/poli"
 import { taskView } from "../agent/poli-server"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { manifestSopVersion, servedSkillOf, versionRefusal } from "../connector-434/sop"
+import { isReadable, namedPaths, namedScripts, requiredFiles, skillPayload, unreachableFiles } from "../connector-434/skill-files"
+import { parseSkill, readSkillFolder } from "../skills/loader"
+import { readdirSync } from "node:fs"
+import { join } from "node:path"
 import { FOUNDER_SIGNOFF, draftFlags, draftRuleProblem, endsWithFounderSignoff, wrappedLinks } from "../connector-434/draft-rules"
 
 const ISSUER = "https://434media.us.auth0.com/", AUDIENCE = "https://www.434media.com/api/434/mcp", CLIENT = "assistantClient01", SUB = "google-oauth2|1234567890"
@@ -196,9 +200,9 @@ test("working tools: offered only with skill:chief-of-staff; the Ask tools never
   for (const t of WORK_TOOLS) assert.ok(!/\b(send|post|publish|pay)\b/i.test(t.name), t.name)
 
   const catalog = catalogSkills(JSON.stringify({ skills: {
-    "chief-of-staff": { version: "1.3.0", status: "active", data_class: "personal", exam: { status: "suite" } },
-    "brand-book-share": { version: "1.0.1", status: "active", data_class: "personal", exam: { status: "passed" } },
-    "content-delivery": { version: "0.2.0", status: "active", data_class: "client-sealed", exam: { status: "passed" } },
+    "chief-of-staff": { version: "1.3.0", status: "active", data_class: "personal", exam: { status: "suite" }, executors: { "skills-api": "03 Skills/chief-of-staff/" } },
+    "brand-book-share": { version: "1.0.1", status: "active", data_class: "personal", exam: { status: "passed" }, executors: { "skills-api": "03 Skills/brand-book-share/" } },
+    "content-delivery": { version: "0.2.0", status: "active", data_class: "client-sealed", exam: { status: "passed" }, executors: { "skills-api": "03 Skills/content-delivery/" } },
     "add-work-record": { version: "1.1.1", status: "retired", data_class: "internal", exam: { status: "passed" } },
     "meta-account-governance": { version: "1.0.1", status: "active", data_class: "internal", exam: { status: "passed" } },
   } }))
@@ -206,10 +210,11 @@ test("working tools: offered only with skill:chief-of-staff; the Ask tools never
   const servable = servableSkills(catalog, new Set(["brand-book-share", "content-delivery", "add-work-record", "chief-of-staff"]))
   assert.deepEqual(servable.map((s) => s.name), ["brand-book-share"])
   assert.deepEqual(connectorToolsFor({ ...base, skills: [] }, servable).map((t) => t.name), [CONTEXT_TOOL.name])
-  assert.deepEqual(connectorToolsFor({ ...base, skills: ["brand-book-share"] }, servable).map((t) => t.name), [CONTEXT_TOOL.name, skillToolName("brand-book-share")])
+  assert.deepEqual(connectorToolsFor({ ...base, skills: ["brand-book-share"] }, servable).map((t) => t.name), [CONTEXT_TOOL.name, skillToolName("brand-book-share"), "read_skill_file"])
   assert.deepEqual(catalogSkills("not json"), [])
-  // The owner, on his instruction: every active skill that is not client-sealed, exam or pin or not (founder, 2026-11-30).
-  assert.deepEqual(servableSkills(catalog, new Set(), true).map((s) => s.name).sort(), ["brand-book-share", "chief-of-staff", "meta-account-governance"])
+  // The owner, on his instruction: every active skill that is not client-sealed, exam or pin or not (founder, 2026-11-30),
+  // and that has a connector bundle (founder, 2026-12-02): meta-account-governance is an adapter only.
+  assert.deepEqual(servableSkills(catalog, new Set(), true).map((s) => s.name).sort(), ["brand-book-share", "chief-of-staff"])
 })
 
 test("create_task: one task assigned to the caller, with a TSK reference, an agent_task and its ledger, in one transaction", async () => {
@@ -611,4 +616,80 @@ test("Slice A: the founder's sign-off and wrapped links: save_draft refuses, the
   assert.deepEqual(logged.flags, [])
   const clean = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === "connector-log-email")
   assert.equal(db.entries(clean[0].id)[2].reasonCode, undefined)
+})
+
+// ── Layered skill files (founder, 2026-12-02, "approve", the wider Slice A) ──────────────────────────────────────
+
+/** The live catalog's shape on 2026-12-02: names, statuses, data classes and executors as they are (versions aside). */
+const REAL_CATALOG = { skills: {
+  "434-intake-qualification": { version: "2.1.3", status: "active", data_class: "personal", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/434-intake-qualification/SKILL.md", "skills-api": "03 Skills/434-intake-qualification/" } },
+  "434-outbound-personalization": { version: "2.0.1", status: "active", data_class: "personal", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/434-outbound-personalization/SKILL.md", "skills-api": "03 Skills/434-outbound-personalization/" } },
+  "add-work-record": { version: "1.1.1", status: "active", data_class: "internal", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/add-work-record/SKILL.md" } },
+  "admin-ask": { version: "1.1.1", status: "active", data_class: "personal", exam: { status: "suite" }, executors: { "claude-code": ".claude/skills/admin-ask/SKILL.md", "skills-api": "03 Skills/admin-ask/" } },
+  "brand-book-share": { version: "1.0.1", status: "active", data_class: "personal", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/brand-book-share/SKILL.md", "skills-api": "03 Skills/brand-book-share/" } },
+  "brand-content-production": { version: "1.0.1", status: "active", data_class: "brand", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/brand-content-production/SKILL.md" } },
+  "chief-of-staff": { version: "1.6.8", status: "active", data_class: "personal", exam: { status: "suite" }, executors: { "claude-code": ".claude/skills/chief-of-staff/SKILL.md", "skills-api": "03 Skills/chief-of-staff/" } },
+  "content-delivery": { version: "0.2.0", status: "active", data_class: "client-sealed", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/content-delivery/SKILL.md" } },
+  "content-optimize": { version: "0.1.0", status: "active", data_class: "client-sealed", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/content-optimize/SKILL.md" } },
+  "meta-account-governance": { version: "1.0.1", status: "active", data_class: "internal", exam: { status: "none" }, executors: { "claude-code": ".claude/skills/meta-account-governance/SKILL.md" } },
+} }
+
+test("layered skill files: only a skill with a connector bundle is served; adapter-only skills are not", () => {
+  const catalog = catalogSkills(JSON.stringify(REAL_CATALOG))
+  assert.deepEqual(servableSkills(catalog, new Set(), true).map((s) => s.name), ["434-intake-qualification", "434-outbound-personalization", "admin-ask", "brand-book-share", "chief-of-staff"])
+  for (const adapter of ["add-work-record", "brand-content-production", "meta-account-governance"]) assert.equal(catalog.find((c) => c.name === adapter)?.bundle, false, adapter)
+  // A skills-api path that is not the skill's own folder is not a bundle.
+  assert.equal(catalogSkills(JSON.stringify({ skills: { x: { status: "active", executors: { "skills-api": "03 Skills/y/" } } } }))[0].bundle, false)
+  // read_skill_file comes only with a skill tool.
+  const owner = { email: "o@434media.com", role: "crm_super_admin", owner: true, skills: catalog.map((c) => c.name) }
+  const names = connectorToolsFor(owner, servableSkills(catalog, new Set(), true)).map((t) => t.name)
+  assert.ok(names.includes("read_skill_file"))
+  assert.ok(!names.includes(skillToolName("add-work-record")))
+  assert.ok(!connectorToolsFor({ ...owner, skills: [] }, servableSkills(catalog, new Set(), true)).map((t) => t.name).includes("read_skill_file"))
+})
+
+test("layered skill files: required files load inline, the rest are readable on demand, scripts and SKILL.md never", async () => {
+  const files = await readSkillFolder(join(__dirname, "fixtures/skills/connector-sample"))
+  const parsed = parseSkill(files, { folder: "connector-sample" })
+  assert.ok(parsed.ok)
+  if (!parsed.ok) return
+  const skill = parsed.skill
+  assert.deepEqual(requiredFiles(skill), { paths: ["references/sop.md", "references/MANIFEST.md"], problems: [] })
+  const out = skillPayload(skill, files)
+  assert.ok(out.ok)
+  if (!out.ok) return
+  assert.deepEqual(Object.keys(out.payload.files), ["references/MANIFEST.md", "references/sop.md"])
+  assert.equal(out.payload.files["references/sop.md"], files["references/sop.md"])
+  assert.deepEqual(out.payload.other_files, ["assets/reply-template.md", "references/long-form.md"])
+  assert.match(out.payload.how, /read_skill_file/)
+  assert.match(out.payload.how, /scripts\/check\.py/)
+  for (const p of ["references/long-form.md", "assets/reply-template.md", "references/sop.md"]) assert.equal(isReadable(skill, p), true, p)
+  for (const p of ["SKILL.md", "scripts/check.py", "../connector-sample/SKILL.md", "/etc/passwd", "references/../SKILL.md", "references/missing.md", "06 Standards/X.md", 7]) assert.equal(isReadable(skill, p), false, String(p))
+  assert.deepEqual(namedScripts(skill), ["scripts/check.py"])
+  assert.deepEqual(unreachableFiles(skill), [])
+  // A required file that is not in the folder, or is a script, fails closed.
+  assert.equal(skillPayload(skill, files, ["references/missing.md"]).ok, false)
+  assert.equal(skillPayload(skill, files, ["scripts/check.py"]).ok, false)
+  assert.deepEqual(unreachableFiles({ ...skill, body: skill.body + "\nThen read `references/gone.md`." }), ["references/gone.md"])
+  assert.deepEqual(namedPaths("See `references/a.md`, [b](assets/b.txt) and references/c.json."), ["assets/b.txt", "references/a.md", "references/c.json"])
+})
+
+test("layered skill files: every servable skill in 434-context reaches every file it names (local, when docs/context is there)", async (t) => {
+  const root = join(__dirname, "../../docs/context/03 Skills")
+  if (!existsSync(root)) return t.skip("docs/context is not cloned here (CI); the fixture test above covers the rule")
+  const catalog = catalogSkills(readFileSync(join(root, "skills-index.json"), "utf8"))
+  const served = servableSkills(catalog, new Set(), true)
+  assert.ok(served.length >= 1)
+  for (const s of served) {
+    const files = await readSkillFolder(join(root, s.name))
+    const parsed = parseSkill(files, { folder: s.name })
+    assert.ok(parsed.ok, `${s.name}: ${parsed.ok ? "" : parsed.problems.join("; ")}`)
+    if (!parsed.ok) continue
+    const extra = s.name === "chief-of-staff" ? ["references/sop.md", "references/MANIFEST.md"] : []
+    assert.deepEqual(unreachableFiles(parsed.skill, extra), [], `${s.name} names a file the connector cannot reach`)
+    assert.ok(skillPayload(parsed.skill, files, extra).ok, `${s.name}: its required files are not all in the folder`)
+  }
+  for (const dir of readdirSync(root, { withFileTypes: true }).filter((d) => d.isDirectory() && d.name !== "evals")) {
+    assert.ok(catalog.some((c) => c.name === dir.name), `${dir.name} has a folder but no catalog entry`)
+  }
 })
