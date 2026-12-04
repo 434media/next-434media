@@ -34,9 +34,18 @@ test("brand names are the master's spellings and are escaped in the HTML", () =>
   assert.ok(!html.includes("<script>"))
 })
 
+/** The site named in the footer's "you signed up at <url>." sentence, parsed rather than substring-matched. */
+function signupUrl(text: string): URL {
+  const match = /signed up at (\S+?)\.(?:\s|$)/.exec(text)
+  assert.ok(match, "footer names the sign-up site")
+  return new URL(match[1])
+}
+
 test("the sign-up site can be named when the form is not on the brand's own site", () => {
-  assert.ok(buildWelcomeEmail("txmx", UNSUB, "https://www.434media.com/shop").text.includes("434media.com/shop"))
-  assert.ok(buildWelcomeEmail("txmx", UNSUB).text.includes("txmxboxing.com"))
+  const shop = signupUrl(buildWelcomeEmail("txmx", UNSUB, "https://www.434media.com/shop").text)
+  assert.equal(shop.hostname, "www.434media.com")
+  assert.equal(shop.pathname, "/shop")
+  assert.equal(signupUrl(buildWelcomeEmail("txmx", UNSUB).text).hostname, "www.txmxboxing.com")
 })
 
 test("a fan account's welcome is worded as an account and promises no updates", () => {
