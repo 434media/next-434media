@@ -95,6 +95,7 @@
 /app/api/434/                                @434media/founder
 /lib/connector-434/                          @434media/founder
 /lib/__tests__/connector-434.test.ts         @434media/founder
+/lib/__tests__/connector-434-brand-profile.test.ts @434media/founder
 # The Ask panel (V1 item 4, Ask panel slice 1): CRM writes as the signed-in person, under their permissions; stage changes
 # and the agent switch. The panel itself (components/admin/ask/) is lane 3.
 /lib/ask/                                    @434media/founder
