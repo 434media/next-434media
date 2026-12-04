@@ -187,6 +187,8 @@
 /lib/outreach-*.ts                           @434media/founder
 /lib/mailchimp-*.ts                          @434media/founder
 /lib/newsletter-subscribe.ts                 @434media/founder
+/lib/welcome-email.ts                        @434media/founder
+/lib/__tests__/welcome-email.test.ts         @434media/founder
 /lib/firestore-suppression.ts                @434media/founder
 /lib/firestore-mailchimp-push-state.ts       @434media/founder
 /lib/firestore-mailchimp-removed.ts          @434media/founder
@@ -222,6 +224,7 @@
 /app/api/thefeed-newsletter/                 @434media/founder
 /app/api/txmx-newsletter/                    @434media/founder
 /app/api/unsubscribe/                        @434media/founder
+/app/api/public/welcome/                     @434media/founder
 /app/api/lead-with-ops/                      @434media/founder
 /app/api/admin/mailchimp/                    @434media/founder
 /app/api/admin/audiences/                    @434media/founder

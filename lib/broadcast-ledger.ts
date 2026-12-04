@@ -14,6 +14,12 @@ export async function getSentEmails(campaign: string): Promise<Set<string>> {
   return new Set(snap.docs.map((d) => String(d.data().email ?? "").toLowerCase()))
 }
 
+/** Whether this one email was already sent for this campaign: one document read, for a single-recipient send. */
+export async function hasSent(campaign: string, email: string): Promise<boolean> {
+  const doc = await getDb().collection(COLLECTION).doc(docId(campaign, email)).get()
+  return doc.exists
+}
+
 /** Record that these emails were sent for this campaign (idempotent by doc id). */
 export async function recordSent(
   campaign: string,
