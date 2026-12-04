@@ -20,6 +20,11 @@ import { brandName, buildWelcomeEmail, type WelcomeBrand } from "./email-templat
  *   newsletter box ticked gets no welcome.
  *
  * Never throws: a failed welcome is logged and reported, and never fails the sign-up that triggered it.
+ *
+ * Kill switch: nothing is sent unless WELCOME_EMAIL_ENABLED is exactly "true". Unset, empty or any other value means
+ * off, so the welcome is off by default and a deploy without the variable sends nothing. It is off while the postal
+ * address in the template is out of date (founder, 2026-12-03). When off, the sign-up still succeeds and the outcome is
+ * "disabled"; /api/public/welcome still answers 200, so the brand sites that call it behave the same either way.
  */
 
 const REPLY_TO = "hello@434media.com"
@@ -28,13 +33,22 @@ function baseUrl(): string {
   return process.env.NEXT_PUBLIC_APP_URL || "https://www.434media.com"
 }
 
-export type WelcomeOutcome = "sent" | "suppressed" | "already_sent" | "invalid" | "failed"
+export type WelcomeOutcome = "sent" | "suppressed" | "already_sent" | "invalid" | "failed" | "disabled"
+
+/** True only when WELCOME_EMAIL_ENABLED is exactly "true". */
+export function welcomeEmailEnabled(env: Record<string, string | undefined> = process.env): boolean {
+  return env.WELCOME_EMAIL_ENABLED === "true"
+}
 
 export async function sendWelcomeEmail(opts: {
   email: string
   brand: WelcomeBrand
   signupSite?: string
 }): Promise<WelcomeOutcome> {
+  if (!welcomeEmailEnabled()) {
+    console.info(`[welcome-email] ${opts.brand} welcome skipped: WELCOME_EMAIL_ENABLED is not "true"`)
+    return "disabled"
+  }
   const email = opts.email.toLowerCase().trim()
   if (!isEmailShape(email)) return "invalid"
   const campaign = `welcome:${opts.brand}`
