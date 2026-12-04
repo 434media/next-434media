@@ -37,6 +37,8 @@ import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connecto
 import { CLOSE_ANY_ROLES, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
+import { BRAND_PROFILE_SKILL, READ_BRAND_PROFILE, brandProfileRead } from "@/lib/connector-434/brand-profile"
+import { BRAND_ID } from "@/lib/content-pipeline/profile-store"
 import type { Skill, SkillFiles } from "@/lib/skills/loader"
 import { closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
@@ -251,6 +253,33 @@ async function readSkillFileTool(p: Person, skill: string, path: string) {
 }
 
 /**
+ * read_brand_profile (lib/connector-434/brand-profile.ts): a brand's current published profile, read fresh from the
+ * database, only for a caller the connector serves brand-content-production to. Reads only. Logged by brand and
+ * version, never the profile.
+ */
+async function brandProfileTool(p: Person, brandId: string, includeLook: boolean) {
+  if (!p.caller.skills.includes(BRAND_PROFILE_SKILL) || !p.servable.some((s) => s.name === BRAND_PROFILE_SKILL)) {
+    log(READ_BRAND_PROFILE, p.caller, { refused: "not-held" })
+    return text({ error: "You do not hold the brand-content-production skill on the connector.", code: "not-held" }, true)
+  }
+  try {
+    const { firestoreBrandProfiles } = await import("@/lib/firestore-brand-profiles")
+    const id = brandId.trim()
+    const doc = BRAND_ID.test(id) ? await firestoreBrandProfiles().get(id) : null
+    const r = brandProfileRead(id, doc, { owner: !!p.caller.owner, includeLook })
+    if (!r.ok) {
+      log(READ_BRAND_PROFILE, p.caller, { brand: id, refused: r.code })
+      return text({ error: r.message, code: r.code }, true)
+    }
+    log(READ_BRAND_PROFILE, p.caller, { brand: id, version: r.payload.version_id, look: includeLook })
+    return text(r.payload)
+  } catch (error) {
+    console.error(`[connector-434] ${READ_BRAND_PROFILE} failed:`, error instanceof Error ? error.message : error)
+    return text({ error: "The brand profile could not be read." }, true)
+  }
+}
+
+/**
  * The Chief of Staff: its SKILL.md, SOP and manifest inline, with the published version every write must carry (founder,
  * 2026-12-02, Slice A). SKILL.md names the SOP and does not restate it, so the SOP must travel with it.
  */
@@ -361,6 +390,14 @@ function serverFor(p: Person) {
             path: z.string().max(300).describe("The file's path inside the skill, as listed under other_files, e.g. references/policy.md."),
           }),
         }, async ({ skill, path }) => readSkillFileTool(p, skill, path))
+      } else if (tool.name === READ_BRAND_PROFILE) {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            brand_id: z.string().max(31).describe("The brand's id, e.g. milcity."),
+            include_look: z.boolean().optional().describe("Add the brand book generated from the brand's visual standard."),
+          }),
+        }, async ({ brand_id, include_look }) => brandProfileTool(p, brand_id, !!include_look))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       } else if (tool.name === "find") {

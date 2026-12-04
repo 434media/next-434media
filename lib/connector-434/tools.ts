@@ -11,7 +11,8 @@
  * 2026-11-30, "approve") adds the working tools (WORK_TOOLS: my_open_tasks, create_task, save_draft) for a holder of
  * `skill:chief-of-staff`, and one tool per permitted skill generated from the catalog (lib/connector-434/skills.ts),
  * each gated by lib/connector-434/permissions.ts. `connectorToolsFor` is the route's list; the Ask panel's tools are
- * never served on the connector.
+ * never served on the connector. With the brand-content-production skill's tool comes `read_brand_profile`, a read of a
+ * brand's published profile (lib/connector-434/brand-profile.ts; founder, 2026-12-04), and with no other.
  *
  * The Ask panel's tools (V1 item 4, Ask panel slice 1; founder approval 2026-11-18) live here too, so there is one
  * list for the panel, outside assistants and, at item 7, Slack: a person who holds `admin-ask` is offered them, and
@@ -25,6 +26,7 @@ import type { ToolClass } from "../engine/tool-policy"
 import { POLI_SKILL } from "../agent/poli"
 import { skillToolName } from "./skills"
 import { READ_SKILL_FILE } from "./skill-files"
+import { BRAND_PROFILE_SKILL, BRAND_PROFILE_TOOL } from "./brand-profile"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
@@ -248,7 +250,8 @@ export function connectorToolsFor(caller: Caller434 | null, servable: { name: st
       class: "read",
       skill: s.name,
     }))
-  return [CONTEXT_TOOL, ...work, ...reads, ...skills, ...(skills.length ? [READ_SKILL_FILE_TOOL] : [])]
+  const profile = skills.some((s) => s.skill === BRAND_PROFILE_SKILL) ? [BRAND_PROFILE_TOOL] : []
+  return [CONTEXT_TOOL, ...work, ...reads, ...skills, ...(skills.length ? [READ_SKILL_FILE_TOOL] : []), ...profile]
 }
 
 /** The tools one caller is offered: the context tool to everyone, the Ask tools only to a holder of `admin-ask`. */
