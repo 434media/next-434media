@@ -79,3 +79,27 @@ test("every sign-up route checks the shape on the server and sends the welcome a
   const remote = readFileSync(join(root, "app", "api", "public", "welcome", "route.ts"), "utf8")
   assert.ok(remote.includes('requireSecret(request, "WELCOME_EMAIL_API_KEY"'), "remote welcome is key-gated")
 })
+
+test("the welcome is off unless WELCOME_EMAIL_ENABLED is exactly \"true\"", async () => {
+  const { welcomeEmailEnabled, sendWelcomeEmail } = await import("../welcome-email")
+  assert.equal(welcomeEmailEnabled({}), false)
+  assert.equal(welcomeEmailEnabled({ WELCOME_EMAIL_ENABLED: "" }), false)
+  assert.equal(welcomeEmailEnabled({ WELCOME_EMAIL_ENABLED: "TRUE" }), false)
+  assert.equal(welcomeEmailEnabled({ WELCOME_EMAIL_ENABLED: "1" }), false)
+  assert.equal(welcomeEmailEnabled({ WELCOME_EMAIL_ENABLED: "true" }), true)
+
+  // Off: returns before any suppression read, ledger read or send, so this runs with no Firestore and no Resend.
+  const saved = process.env.WELCOME_EMAIL_ENABLED
+  delete process.env.WELCOME_EMAIL_ENABLED
+  try {
+    assert.equal(await sendWelcomeEmail({ email: "fan@example.com", brand: "txmx" }), "disabled")
+  } finally {
+    if (saved !== undefined) process.env.WELCOME_EMAIL_ENABLED = saved
+  }
+})
+
+test("/api/public/welcome answers 200, not 5xx, when the welcome is off", () => {
+  const src = readFileSync(join(process.cwd(), "app/api/public/welcome/route.ts"), "utf8")
+  assert.ok(/if \(outcome === "failed"\) return/.test(src), "only a failed send is a 502")
+  assert.ok(!/"disabled"/.test(src), "disabled is not singled out for an error")
+})
