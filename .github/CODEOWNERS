@@ -312,3 +312,11 @@
 /app/api/admin/content/rows/*/               @434media/founder
 # The Instagram read routes hold each brand's Page access token, which can also publish.
 /app/api/instagram/                          @434media/founder
+# Polí in Slack (slice 4a): request signing, the member gate and writes to the CRM on a person's behalf.
+/app/api/slack/                              @434media/founder
+/lib/slack/                                  @434media/founder
+/lib/__tests__/poli-slack.test.ts            @434media/founder
+# The pilot migration (slice 4b): reads another project's store and writes the CRM's tasks in bulk.
+/app/api/admin/pilot-migration/              @434media/founder
+/lib/pilot-migration*.ts                     @434media/founder
+/lib/__tests__/pilot-migration.test.ts       @434media/founder
