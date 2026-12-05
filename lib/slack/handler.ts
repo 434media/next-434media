@@ -84,7 +84,7 @@ export function handleSlackRequest(rawBody: string, headers: Headers, deps: Slac
 }
 
 export function mentionsSomeoneElse(text: string, botUserId: string | undefined): boolean {
-  return [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)].some((m) => m[1] !== botUserId)
+  return [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^<>]*)?>/g)].some((m) => m[1] !== botUserId)
 }
 
 /** A direct message: Slack's `im` channel type, or a D… conversation id (app_mention events carry no channel type). */

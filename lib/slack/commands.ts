@@ -19,7 +19,7 @@ export const HELP =
 
 /** The message's words, without @mentions and Slack's link wrapping, on one line. */
 export function commandText(text: string): string {
-  return text.replace(/<@[UW][A-Z0-9]+(?:\|[^>]*)?>/g, " ").replace(/\s+/g, " ").trim()
+  return text.replace(/<@[UW][A-Z0-9]+(?:\|[^<>]*)?>/g, " ").replace(/\s+/g, " ").trim()
 }
 
 export function parseCommand(text: string): SlackCommand {

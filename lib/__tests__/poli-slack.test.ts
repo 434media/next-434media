@@ -16,6 +16,7 @@ import { readSlackControls, slackFence } from "../slack/fence"
 import { DM_ONLY, FAILED, NO_ACCESS, handleSlackRequest, isDm, mentionsSomeoneElse, taskLines, type SlackDeps } from "../slack/handler"
 import { parseSlackMembers, type SlackMember } from "../slack/members"
 import { checkSlackSignature, signSlackBody } from "../slack/signature"
+import { STAGING_PROJECT_ID } from "../preview-auth"
 import { MemoryAgentDb } from "./helpers/agent-db"
 
 const SECRET = "test-signing-secret", TEAM = "T0TEST", BOT = "UPOLI1"
@@ -156,6 +157,13 @@ test("relevance: mentions and DMs; bots, edits and the duplicate message copy of
 
 test("parser: the five commands, mentions stripped; anything else is unknown", () => {
   assert.equal(commandText(`<@${BOT}>   tasks  `), "tasks")
+  // A label never spans another "<", so a flood of unclosed mentions is linear, not polynomial (CodeQL js/polynomial-redos).
+  const flood = "<@U0|".repeat(50_000)
+  const t0 = Date.now()
+  commandText(flood)
+  mentionsSomeoneElse(flood, BOT)
+  assert.ok(Date.now() - t0 < 1000, "mention stripping stays linear")
+  assert.equal(commandText(`<@USTAFF|Staff Person> tasks`), "tasks")
   assert.deepEqual(parseCommand("tasks"), { cmd: "tasks" })
   assert.deepEqual(parseCommand("My tasks?"), { cmd: "tasks" })
   assert.deepEqual(parseCommand("help"), { cmd: "help" })
@@ -174,7 +182,7 @@ test("members: the variable fails closed; only the founder may hold new and done
     undefined, "", "nope", "{}", "[]",
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "new"] }]),
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "find"] }]),
-    JSON.stringify([{ userId: "USTAFF", email: "staff@gmail.com", commands: ["tasks"] }]),
+    JSON.stringify([{ userId: "USTAFF", email: "staff@example.org", commands: ["tasks"] }]),
     JSON.stringify([{ userId: "bad", email: STAFF_EMAIL, commands: ["tasks"] }]),
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks"], role: "admin" }]),
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks"] }, { userId: "USTAFF", email: "x@434media.com", commands: ["tasks"] }]),
@@ -354,7 +362,7 @@ test("MCP: staff without the skill still see only the context tool; Chief of Sta
 const SLACK_SET = { CONNECTOR_434_SLACK_SIGNING_SECRET: "s", CONNECTOR_434_SLACK_TEAM_ID: "T1", CONNECTOR_434_SLACK_BOT_TOKEN: "xoxb-test" }
 const STAGING_PREVIEW = {
   VERCEL_ENV: "preview", GCP_PROJECT_NUMBER: "1", GCP_WORKLOAD_IDENTITY_POOL_ID: "p", GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: "v",
-  GCP_SERVICE_ACCOUNT_EMAIL: "x@c434-staging.iam.gserviceaccount.com", FIREBASE_PROJECT_ID: "c434-staging", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "c434-staging",
+  GCP_SERVICE_ACCOUNT_EMAIL: `x@${STAGING_PROJECT_ID}.iam.gserviceaccount.com`, FIREBASE_PROJECT_ID: "c434-staging", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "c434-staging",
 }
 
 test("fence: production, or a preview wholly on staging; development and other previews refused; capture only on a preview", async () => {
