@@ -190,6 +190,13 @@ export const WORK_TOOLS: Tool434[] = [
     readOnly: false,
     class: "write",
   },
+  {
+    name: "add_task_note",
+    title: "Add a note to a task",
+    description: "Add a progress or result note to one CRM task, by its reference (TSK-142): a task you own or are assigned. The note is kept on the task as your comment; nothing else on the task changes. kind is progress (the default) or result. It sends nothing. Give skill_version: the version skill_chief_of_staff returned. Any other version, or none, is refused and nothing is written.",
+    readOnly: false,
+    class: "write",
+  },
 ]
 
 /** A catalog skill offered as a tool (lib/connector-434/skills.ts servableSkills). */

@@ -15,7 +15,14 @@
  *    `task-closed-for-other` when an admin closes someone else's; hashes.input = the note's hash), then `done`.
  *  - log_email (founder, 2026-12-01): an email sent with no task, stored like log_sent_email's, then `task_created`,
  *    `run_started`, `sent` (refs.activity = the message record, hashes.sent), then `done`. A repeat changes nothing.
+ *  - add_task_note (Polí slice 4; founder, 2026-12-05): a progress or result note on a task the caller owns or is
+ *    assigned, kept as their comment; `task_created`, `run_started`, `edit_applied` (refs.record = the task, reason
+ *    `task-noted`, hashes.input = the note's hash), then `done`.
  * No new ledger kind or collection.
+ *
+ * Slack (Polí slice 4, decision D2): a caller built by the Slack route carries `via: "slack-command"`, and its writes pass
+ * that in place of a skill version. The gate then skips only the version check; Stop all, Chief of Staff off and the
+ * hourly limit apply exactly as they do to an assistant.
  *
  * Slice A (founder, 2026-12-02, "approve"): every write first checks its skill_version against the published Chief of
  * Staff version the connector serves (lib/connector-434/sop.ts), failing closed. save_draft refuses a draft that breaks
@@ -28,7 +35,7 @@ import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
 import {
-  CLOSE_OBJECTIVE, CREATE_OBJECTIVE, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
+  CLOSE_OBJECTIVE, CREATE_OBJECTIVE, NOTE_OBJECTIVE, SLACK_VIA, checkNote, noteComment, noteRefusal, provenance, type AddNoteInput, type Via, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour,
   type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
 } from "./work"
@@ -50,6 +57,8 @@ export interface WorkCaller {
   assignee: string
   /** Whether their role closes anyone's task (lib/connector-434/work.ts CLOSE_ANY_ROLES). */
   admin?: boolean
+  /** Set only by the Slack route: the caller is a verified Slack member running a fixed command (decision D2). */
+  via?: Via
 }
 
 export interface WorkDeps {
@@ -75,8 +84,13 @@ export interface WorkDeps {
 const isFounder = (caller: WorkCaller) => caller.actor === "founder"
 
 async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string): Promise<string> {
-  const stale = versionRefusal(skillVersion, await deps.publishedVersion().catch(() => null))
-  if (stale) throw stale
+  if (skillVersion === SLACK_VIA) {
+    // Only the Slack route's caller may write under the Slack provenance; skillVersionOf never returns it otherwise.
+    if (caller.via !== SLACK_VIA) throw new WorkRefused("That provenance is for Slack commands only. Nothing was written.", "sop-not-loaded")
+  } else {
+    const stale = versionRefusal(skillVersion, await deps.publishedVersion().catch(() => null))
+    if (stale) throw stale
+  }
   const off = workAllowed(await deps.controls())
   if (off) throw off
   const now = deps.now()
@@ -116,7 +130,7 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
 
 /** create_task: one task assigned to the caller. Returns its reference and id. */
 export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CreateTaskInput): Promise<{ ref: string; id: string }> {
-  const c = checkCreate(input, caller.actor)
+  const c = checkCreate(input, caller.actor, caller.via)
   const now = await gate(deps, caller, c.skillVersion)
   if (c.sourceKeyHash) {
     const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => data.status !== "completed" && data.status !== "deferred")
@@ -211,7 +225,7 @@ const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, a
  * the closer's comment, the task records who closed it, and the ledger records it. Returns the reference.
  */
 export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CloseTaskInput): Promise<{ ref: string; closed: true; for_other: boolean }> {
-  const c = checkClose(input)
+  const c = checkClose(input, caller.via)
   const now = await gate(deps, caller, c.skillVersion)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
@@ -230,7 +244,7 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
       kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: forOther ? "task-closed-for-other" : "task-closed", hashes: { input: c.hash },
     })
     const comments = Array.isArray(current!.comments) ? current!.comments : []
-    const closed: ClosedMark = { at: now, by: caller.actor, for_other: forOther, note_hash: c.hash, skill_version: c.skillVersion }
+    const closed: ClosedMark = { at: now, by: caller.actor, for_other: forOther, note_hash: c.hash, ...provenance(c.skillVersion) }
     tx.mergeDoc(CRM_TASKS, id, {
       status: "completed",
       completed_date: now,
@@ -240,6 +254,36 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: c.ref, closed: true as const, for_other: forOther }
+  })
+}
+
+/**
+ * add_task_note: a progress or result note on a task the caller owns or is assigned, kept as their comment. Returns the
+ * reference. Changes nothing else on the task.
+ */
+export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: AddNoteInput): Promise<{ ref: string; noted: true; kind: string }> {
+  const c = checkNote(input, caller.via)
+  const now = await gate(deps, caller, c.skillVersion)
+  const found = await deps.tasksWhere("ref", c.ref, 2)
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
+  const who = closerOf(caller)
+  const refused = noteRefusal(found[0]?.data ?? null, who)
+  if (refused) throw refused
+  const id = found[0].id
+  const record = `${CRM_TASKS}:${id}`
+  return deps.db.run(async (tx) => {
+    // Read again inside the transaction: the task may have been closed or reassigned since.
+    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const again = noteRefusal(current, who)
+    if (again) throw again
+    const { task, entries } = ledgerTask(`connector-note-${id}-${c.hash.slice(0, 12)}-${Date.parse(now)}`, NOTE_OBJECTIVE, "add-note", record, caller, now, {
+      kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: "task-noted", hashes: { input: c.hash },
+    })
+    const comments = Array.isArray(current!.comments) ? current!.comments : []
+    tx.mergeDoc(CRM_TASKS, id, { comments: [...comments, noteComment(c, { name: caller.assignee, email: caller.email }, `note-${Date.parse(now)}`, now)] }, { touchUpdatedAt: true })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return { ref: c.ref, noted: true as const, kind: c.kind }
   })
 }
 

@@ -183,6 +183,9 @@ jobs:
       - run: tsx --test lib/__tests__/owned-meta-tool.test.ts
       # The 434 connector, slice 1 (2026-11-17): sign-in, roster skill permissions, the per-caller tool list and the 434 context.
       - run: tsx --test lib/__tests__/connector-434.test.ts
+      - run: tsx --test lib/__tests__/poli-slack.test.ts
+      # Polí slice 4b (2026-12-05): the pilot migration's mapping, skip list, idempotency, TSK reference and rollback.
+      - run: tsx --test lib/__tests__/pilot-migration.test.ts
       # The Ask panel, slice 1 (2026-11-18): tools per person, money and send refusals, Undo, the hash-bound Confirm, a turn.
       - run: tsx --test lib/__tests__/ask-panel.test.ts
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never

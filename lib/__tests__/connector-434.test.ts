@@ -196,7 +196,7 @@ test("working tools: offered only with skill:chief-of-staff; the Ask tools never
   assert.deepEqual(connectorToolsFor({ ...base, skills: [] }).map((t) => t.name), [CONTEXT_TOOL.name])
   assert.deepEqual(connectorToolsFor({ ...base, skills: ["admin-ask"] }).map((t) => t.name), [CONTEXT_TOOL.name])
   assert.deepEqual(connectorToolsFor({ ...base, skills: ["chief-of-staff"] }).map((t) => t.name), [CONTEXT_TOOL.name, ...WORK_TOOLS.map((t) => t.name)])
-  assert.deepEqual(WORK_TOOLS.map((t) => [t.name, t.class]), [["my_open_tasks", "read"], ["create_task", "write"], ["save_draft", "draft"], ["log_sent_email", "write"], ["close_task", "write"], ["log_email", "write"]])
+  assert.deepEqual(WORK_TOOLS.map((t) => [t.name, t.class]), [["my_open_tasks", "read"], ["create_task", "write"], ["save_draft", "draft"], ["log_sent_email", "write"], ["close_task", "write"], ["log_email", "write"], ["add_task_note", "write"]])
   for (const t of WORK_TOOLS) assert.ok(!/\b(send|post|publish|pay)\b/i.test(t.name), t.name)
 
   const catalog = catalogSkills(JSON.stringify({ skills: {

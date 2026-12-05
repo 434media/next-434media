@@ -45,7 +45,17 @@ export const DRAFT_OBJECTIVE = "connector-save-draft"
 export const SENT_OBJECTIVE = "connector-log-sent"
 export const CLOSE_OBJECTIVE = "connector-close-task"
 export const LOGGED_OBJECTIVE = "connector-log-email"
-export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE] as const
+export const NOTE_OBJECTIVE = "connector-add-note"
+export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE, NOTE_OBJECTIVE] as const
+
+/**
+ * The provenance a Slack command's write carries in place of a skill version (Polí slice 4, decision D2; founder,
+ * 2026-12-05): a deterministic command from a verified Slack member, with no model. Connector SOP §5 names it as the one
+ * exception to Slice A's version gate. Only a caller the Slack route built (`WorkCaller.via`) may use it; an assistant
+ * passing it as `skill_version` is refused like any other non-version.
+ */
+export const SLACK_VIA = "slack-command"
+export type Via = typeof SLACK_VIA
 /**
  * The roles that may close anyone's task through the connector (founder, 2026-12-01, "yes, both": "admins (super admin,
  * full admin) can close anyone's"). Everyone else closes only their own. The role is the admin gate's, read on every call.
@@ -83,7 +93,8 @@ const text = (v: unknown, field: string, max: number, opts: { min?: number; oneL
  * The skill version the caller loaded (decision 8), as stored: `chief-of-staff@1.3.0`. Missing or malformed fails
  * closed; whether it is the published version is checked before any write (lib/connector-434/sop.ts versionRefusal).
  */
-export function skillVersionOf(v: unknown): string {
+export function skillVersionOf(v: unknown, via?: Via): string {
+  if (via === SLACK_VIA) return SLACK_VIA
   const s = typeof v === "string" ? v.trim().replace(new RegExp(`^${WORK_SKILL}@`), "") : ""
   if (!VERSION.test(s)) {
     throw new WorkRefused(
@@ -119,12 +130,12 @@ export interface CheckedCreate {
 }
 
 /** create_task's input, checked. Throws WorkRefused. */
-export function checkCreate(i: CreateTaskInput, actor: string): CheckedCreate {
+export function checkCreate(i: CreateTaskInput, actor: string, via?: Via): CheckedCreate {
   const out: CheckedCreate = {
     title: text(i.title, "title", 140, { min: 3, oneLine: true }),
     description: i.description === undefined || i.description === "" ? "" : text(i.description, "description", 4000),
     priority: "medium",
-    skillVersion: skillVersionOf(i.skill_version),
+    skillVersion: skillVersionOf(i.skill_version, via),
   }
   if (i.due_date !== undefined && i.due_date !== "") {
     if (!DAY.test(i.due_date) || !Number.isFinite(Date.parse(i.due_date))) throw new WorkRefused("due_date is YYYY-MM-DD.", "bad-input")
@@ -142,6 +153,10 @@ export function checkCreate(i: CreateTaskInput, actor: string): CheckedCreate {
   return out
 }
 
+/** How a write records what it ran under: `skill_version`, or for a Slack command `via` (decision D2). */
+export const provenance = (skillVersion: string): { skill_version: string } | { via: Via } =>
+  skillVersion === SLACK_VIA ? { via: SLACK_VIA } : { skill_version: skillVersion }
+
 /** The CRM task create_task writes: assigned to the caller, by the caller, marked as the connector's. */
 export function connectorTaskRecord(c: CheckedCreate, who: { assignee: string; actor: string }, ref: string, now: string): Record<string, unknown> {
   return {
@@ -155,7 +170,7 @@ export function connectorTaskRecord(c: CheckedCreate, who: { assignee: string; a
     ...(c.due_date ? { due_date: c.due_date } : {}),
     ...(c.brand ? { brand: c.brand } : {}),
     source: CONNECTOR_SOURCE,
-    connector: { by: who.actor, skill_version: c.skillVersion, ...(c.sourceKeyHash ? { source_key: c.sourceKeyHash } : {}) },
+    connector: { by: who.actor, ...provenance(c.skillVersion), ...(c.sourceKeyHash ? { source_key: c.sourceKeyHash } : {}) },
     created_at: now,
     updated_at: now,
   }
@@ -412,11 +427,11 @@ export interface CheckedClose {
 }
 
 /** close_task's input, checked. Only a task reference (TSK-142) names the task. Throws WorkRefused. */
-export function checkClose(i: CloseTaskInput): CheckedClose {
+export function checkClose(i: CloseTaskInput, via?: Via): CheckedClose {
   const r = parseRef(i.ref, { strict: true })
   if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
   const note = text(i.note, "note", 2000, { min: 3 })
-  return { ref: r.ref, note, skillVersion: skillVersionOf(i.skill_version), hash: sha256(note) }
+  return { ref: r.ref, note, skillVersion: skillVersionOf(i.skill_version, via), hash: sha256(note) }
 }
 
 /** Who is closing: their assignee name, whether their role closes anyone's, and (for the founder) his To do's sources. */
@@ -452,7 +467,9 @@ export interface ClosedMark {
   /** True when the closer was not the task's assignee (an admin closing someone else's task). */
   for_other: boolean
   note_hash: string
-  skill_version: string
+  /** The Chief of Staff version, or for a Slack command `via` instead (decision D2). */
+  skill_version?: string
+  via?: Via
 }
 
 // ── log_email ────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -468,4 +485,52 @@ export function checkLogEmail(i: LogEmailInput, now: string): Omit<CheckedSent, 
   const { ref: _ref, ...rest } = checkSent({ ...i, ref: "TSK-1" }, now)
   void _ref
   return rest
+}
+
+// ── add_task_note ────────────────────────────────────────────────────────────────────────────────────────────────
+// Polí slice 4 (founder, 2026-12-05, "approved"): the pilot's Slack `note`, on the connector. A progress or result note
+// on a task the caller owns (assigned it) or is assigned, kept as their comment; the ledger records who, which task and
+// the note's hash. Offered in MCP with skill:chief-of-staff, under the version gate, and in Slack as `note`.
+
+export const NOTE_KINDS = ["progress", "result"] as const
+export type NoteKind = (typeof NOTE_KINDS)[number]
+
+export interface AddNoteInput {
+  ref: string
+  note: string
+  kind?: string
+  skill_version: string
+}
+
+export interface CheckedNote {
+  ref: string
+  note: string
+  kind: NoteKind
+  skillVersion: string
+  /** sha256 of the note, the ledger's `hashes.input`. */
+  hash: string
+}
+
+/** add_task_note's input, checked. Only a task reference (TSK-142) names the task. Throws WorkRefused. */
+export function checkNote(i: AddNoteInput, via?: Via): CheckedNote {
+  const r = parseRef(i.ref, { strict: true })
+  if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
+  const kind = i.kind === undefined || i.kind === "" ? "progress" : i.kind
+  if (!(NOTE_KINDS as readonly string[]).includes(kind)) throw new WorkRefused(`kind is one of ${NOTE_KINDS.join(", ")}.`, "bad-input")
+  const note = text(i.note, "note", 2000, { min: 3 })
+  return { ref: r.ref, note, kind: kind as NoteKind, skillVersion: skillVersionOf(i.skill_version, via), hash: sha256(note) }
+}
+
+/** Whether the caller may note this task: assigned to them, assigned by them, or (the founder) one of his To do's rows. */
+export function noteRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
+  if (!task) return new WorkRefused("No task has that reference.", "not-found")
+  const by = String(task.assigned_by ?? "").trim().toLowerCase()
+  if (!isOwnTask(task, who) && by !== who.assignee.trim().toLowerCase()) return new WorkRefused("That task is not yours: you can note only a task you own or are assigned.", "not-yours")
+  if (!OPEN(task.status)) return new WorkRefused("That task is closed. Nothing was written.", "closed")
+  return null
+}
+
+/** The comment the note becomes on the task, in the CRM's TaskComment shape. */
+export function noteComment(c: CheckedNote, who: { name: string; email: string }, id: string, now: string) {
+  return { id, content: `${c.kind === "result" ? "Result" : "Progress"}: ${c.note}`, author_name: who.name, author_email: who.email, created_at: now }
 }

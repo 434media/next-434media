@@ -1,0 +1,384 @@
+/**
+ * Offline. Polí in Slack on the 434 connector (Polí slice 4a; founder, 2026-12-05, "approved, 12-21"): request signing,
+ * relevance, the member and caller gates, the switch, the command parser, DM-only lists, a repeated event, the item
+ * key, add_task_note's permissions, the route's fence, and MCP's tool lists. No network, no Firestore.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
+import { slackPersonOf, type SlackPerson } from "../connector-434/dispatch"
+import { SLACK_VIA, WorkRefused, checkNote } from "../connector-434/work"
+import { addTaskNote, createConnectorTask, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
+import { CONTEXT_TOOL, WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
+import type { SlackApi, SlackMessage } from "../slack/api"
+import { HELP, commandText, parseCommand } from "../slack/commands"
+import { readSlackControls, slackFence } from "../slack/fence"
+import { DM_ONLY, FAILED, NO_ACCESS, handleSlackRequest, isDm, mentionsSomeoneElse, taskLines, type SlackDeps } from "../slack/handler"
+import { parseSlackMembers, type SlackMember } from "../slack/members"
+import { checkSlackSignature, signSlackBody } from "../slack/signature"
+import { STAGING_PROJECT_ID } from "../preview-auth"
+import { MemoryAgentDb } from "./helpers/agent-db"
+
+const SECRET = "test-signing-secret", TEAM = "T0TEST", BOT = "UPOLI1"
+const NOW_MS = Date.parse("2026-12-05T18:00:00.000Z"), NOW_S = Math.floor(NOW_MS / 1000)
+const FOUNDER_EMAIL = "founder@434media.com", STAFF_EMAIL = "staff@434media.com"
+const ENV = { ADMIN_FOUNDER_EMAIL: FOUNDER_EMAIL }
+const FOUNDER: WorkCaller = { actor: "founder", assignee: "Marcos", email: FOUNDER_EMAIL, via: SLACK_VIA }
+const STAFF: WorkCaller = { actor: "member:staff01", assignee: "Staff Person", email: STAFF_EMAIL, via: SLACK_VIA }
+const MEMBERS: SlackMember[] = [
+  { userId: "UFOUNDER", email: FOUNDER_EMAIL, commands: ["tasks", "new", "note", "done"] },
+  { userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "note"] },
+]
+const ON = { stopped: false, skills: { "chief-of-staff": "proof" } }
+
+function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
+  let n = 0
+  return {
+    recordMessage: async () => ({ recorded: true, id: "x", duplicate: false }),
+    db,
+    now: () => new Date(NOW_MS).toISOString(),
+    newId: () => `task${++n}`,
+    controls: async () => ON,
+    // Slack never asks for the version; a call would mean the D2 exception leaked.
+    publishedVersion: async () => { throw new Error("Slack must not read the published version") },
+    recentTasks: async (since) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.createdAt >= since),
+    tasksWhere: async (field, value, limit) =>
+      [...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })).filter(({ data }) => field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), data) === value)
+        .slice(0, limit),
+    ...over,
+  }
+}
+
+function fakeApi(history: SlackMessage[] = []) {
+  const posts: { channel: string; text: string; threadTs?: string }[] = []
+  const api: SlackApi = { post: async (channel, text, threadTs) => (posts.push({ channel, text, threadTs }), true), threadHistory: async () => history }
+  return { api, posts }
+}
+
+function slackDeps(db: MemoryAgentDb, over: Partial<SlackDeps> & { work?: Partial<WorkDeps> } = {}) {
+  const { api, posts } = fakeApi()
+  const persons: Record<string, SlackPerson> = {
+    [FOUNDER_EMAIL]: { ok: true, work: FOUNDER, role: "crm_super_admin", owner: true },
+    [STAFF_EMAIL]: { ok: true, work: STAFF, role: "crm_only", owner: false },
+  }
+  const { work, ...rest } = over
+  const wd = workDeps(db, work)
+  const d: SlackDeps = {
+    signingSecret: SECRET, teamId: TEAM, nowMs: () => NOW_MS, api, members: MEMBERS,
+    person: async (e) => persons[e] ?? { ok: false, reason: "not-a-caller" },
+    controls: async () => ON, workDeps: async () => wd, db, ...rest,
+  }
+  return { d, posts }
+}
+
+let seq = 0
+function envelope(event: Record<string, unknown>, over: Record<string, unknown> = {}) {
+  return JSON.stringify({ type: "event_callback", team_id: TEAM, event_id: `Ev${++seq}ABCD`, authorizations: [{ user_id: BOT, is_bot: true }], event: { ts: "1765000000.000100", ...event }, ...over })
+}
+function signed(body: string, ts = String(NOW_S), secret = SECRET) {
+  return new Headers({ "x-slack-request-timestamp": ts, "x-slack-signature": signSlackBody(body, ts, secret) })
+}
+const dm = (user: string, text: string) => ({ type: "message", channel_type: "im", channel: "D0DM1", user, text })
+const mention = (user: string, text: string) => ({ type: "app_mention", channel: "C0CHAN", user, text: `<@${BOT}> ${text}` })
+
+async function run(body: string, d: SlackDeps) {
+  const r = handleSlackRequest(body, signed(body), d)
+  assert.equal(r.response.status, 200)
+  return r.work ? r.work() : null
+}
+
+// ── Signing ─────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("signature: good, bad and stale; the signature is checked before the timestamp; malformed fails closed", () => {
+  const body = '{"a":1}', ts = String(NOW_S)
+  assert.equal(checkSlackSignature(body, ts, signSlackBody(body, ts, SECRET), SECRET, NOW_S), "ok")
+  assert.equal(checkSlackSignature(body + " ", ts, signSlackBody(body, ts, SECRET), SECRET, NOW_S), "bad-signature")
+  assert.equal(checkSlackSignature(body, ts, signSlackBody(body, ts, "other"), SECRET, NOW_S), "bad-signature")
+  const old = String(NOW_S - 301)
+  assert.equal(checkSlackSignature(body, old, signSlackBody(body, old, SECRET), SECRET, NOW_S), "stale")
+  // A stale timestamp with a wrong signature reads as a bad signature: the signature comes first.
+  assert.equal(checkSlackSignature(body, old, signSlackBody(body, old, "other"), SECRET, NOW_S), "bad-signature")
+  assert.equal(checkSlackSignature(body, ts, null, SECRET, NOW_S), "bad-signature")
+  assert.equal(checkSlackSignature(body, ts, signSlackBody(body, ts, SECRET), "", NOW_S), "bad-signature")
+  assert.equal(checkSlackSignature(body, "12a", "v0=" + "0".repeat(64), SECRET, NOW_S), "bad-signature")
+})
+
+test("request: 401 on a bad or stale signature, the URL challenge, another workspace ignored, no work", () => {
+  const db = new MemoryAgentDb()
+  const { d } = slackDeps(db)
+  const body = envelope(dm("UFOUNDER", "tasks"))
+  const bad = handleSlackRequest(body, signed(body, String(NOW_S), "nope"), d)
+  assert.equal(bad.response.status, 401)
+  assert.equal(bad.work, undefined)
+  const old = String(NOW_S - 600)
+  assert.equal(handleSlackRequest(body, signed(body, old), d).response.status, 401)
+  const challenge = JSON.stringify({ type: "url_verification", challenge: "abc" })
+  assert.equal(handleSlackRequest(challenge, signed(challenge), d).response.status, 200)
+  const other = envelope(dm("UFOUNDER", "tasks"), { team_id: "T0OTHER" })
+  const r = handleSlackRequest(other, signed(other), d)
+  assert.equal(r.response.status, 200)
+  assert.equal(r.work, undefined)
+})
+
+// ── Relevance ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("relevance: mentions and DMs; bots, edits and the duplicate message copy of a mention are dropped; thread replies only after a mention", async () => {
+  const db = new MemoryAgentDb()
+  const { d } = slackDeps(db)
+  const work = (e: Record<string, unknown>) => { const b = envelope(e); return handleSlackRequest(b, signed(b), d).work }
+  assert.ok(work(mention("UFOUNDER", "help")))
+  assert.ok(work(dm("UFOUNDER", "help")))
+  assert.equal(work({ ...dm("UFOUNDER", "help"), bot_id: "B1" }), undefined)
+  assert.equal(work({ ...dm("UFOUNDER", "help"), subtype: "message_changed" }), undefined)
+  assert.equal(work({ ...dm(BOT, "help") }), undefined)
+  // The "message" copy of an @mention in a thread is dropped (the app_mention carries it).
+  assert.equal(work({ type: "message", channel: "C0CHAN", thread_ts: "1.0", user: "UFOUNDER", text: `<@${BOT}> help` }), undefined)
+  // A thread reply addressed to someone else is theirs.
+  assert.equal(work({ type: "message", channel: "C0CHAN", thread_ts: "1.0", user: "UFOUNDER", text: "<@UOTHER1> can you?" }), undefined)
+  // A plain channel message, no thread: not for Polí.
+  assert.equal(work({ type: "message", channel: "C0CHAN", user: "UFOUNDER", text: "help" }), undefined)
+  assert.equal(mentionsSomeoneElse(`<@${BOT}> hi <@UOTHER1|x>`, BOT), true)
+  assert.equal(mentionsSomeoneElse(`<@${BOT}> hi`, BOT), false)
+  assert.equal(isDm({ channel: "D0ABC" }), true)
+  assert.equal(isDm({ channel: "C0ABC", channel_type: "channel" }), false)
+
+  // A plain thread reply counts only when the same person @mentioned Polí earlier in that thread.
+  const reply = { type: "message", channel: "C0CHAN", thread_ts: "1.0", ts: "1.5", user: "UFOUNDER", text: "help" }
+  const earlier = fakeApi([{ ts: "1.0", user: "UFOUNDER", text: `<@${BOT}> hi` }])
+  const yes = await run(envelope(reply), { ...d, api: earlier.api })
+  assert.equal(yes?.reply, HELP)
+  assert.equal(earlier.posts[0].threadTs, "1.0")
+  const someoneElse = fakeApi([{ ts: "1.0", user: "USTAFF", text: `<@${BOT}> hi` }])
+  assert.deepEqual(await run(envelope(reply), { ...d, api: someoneElse.api }), { reply: null, code: "not-addressed" })
+  assert.equal(someoneElse.posts.length, 0)
+})
+
+// ── Commands ────────────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("parser: the five commands, mentions stripped; anything else is unknown", () => {
+  assert.equal(commandText(`<@${BOT}>   tasks  `), "tasks")
+  // A label never spans another "<", so a flood of unclosed mentions is linear, not polynomial (CodeQL js/polynomial-redos).
+  const flood = "<@U0|".repeat(50_000)
+  const t0 = Date.now()
+  commandText(flood)
+  mentionsSomeoneElse(flood, BOT)
+  assert.ok(Date.now() - t0 < 1000, "mention stripping stays linear")
+  assert.equal(commandText(`<@USTAFF|Staff Person> tasks`), "tasks")
+  assert.deepEqual(parseCommand("tasks"), { cmd: "tasks" })
+  assert.deepEqual(parseCommand("My tasks?"), { cmd: "tasks" })
+  assert.deepEqual(parseCommand("help"), { cmd: "help" })
+  assert.deepEqual(parseCommand("new Call the venue due 2026-12-09"), { cmd: "new", title: "Call the venue", due: "2026-12-09" })
+  assert.deepEqual(parseCommand("new Call the venue"), { cmd: "new", title: "Call the venue" })
+  assert.deepEqual(parseCommand("note tsk-12 Sent the deck"), { cmd: "note", ref: "TSK-12", text: "Sent the deck", kind: "progress" })
+  assert.deepEqual(parseCommand("note TSK-12 result: signed"), { cmd: "note", ref: "TSK-12", text: "signed", kind: "result" })
+  assert.deepEqual(parseCommand("done TSK-7 Paid"), { cmd: "done", ref: "TSK-7", note: "Paid" })
+  for (const t of ["done TSK-7", "note TSK-7", "draft a reply to Jane", "find Jane", "finance", "close TSK-7 x", ""]) assert.deepEqual(parseCommand(t), { cmd: "unknown" }, t)
+})
+
+test("members: the variable fails closed; only the founder may hold new and done", () => {
+  const ok = JSON.stringify([{ userId: "UFOUNDER", email: "Founder@434media.com", commands: ["tasks", "new", "note", "done"] }, { userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "note"] }])
+  assert.deepEqual(parseSlackMembers({ ...ENV, CONNECTOR_434_SLACK_MEMBERS: ok }).map((m) => [m.userId, m.email, m.commands.length]), [["UFOUNDER", FOUNDER_EMAIL, 4], ["USTAFF", STAFF_EMAIL, 2]])
+  const bad = [
+    undefined, "", "nope", "{}", "[]",
+    JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "new"] }]),
+    JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "find"] }]),
+    JSON.stringify([{ userId: "USTAFF", email: "staff@example.org", commands: ["tasks"] }]),
+    JSON.stringify([{ userId: "bad", email: STAFF_EMAIL, commands: ["tasks"] }]),
+    JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks"], role: "admin" }]),
+    JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks"] }, { userId: "USTAFF", email: "x@434media.com", commands: ["tasks"] }]),
+  ]
+  for (const v of bad) assert.deepEqual(parseSlackMembers({ ...ENV, CONNECTOR_434_SLACK_MEMBERS: v }), [], String(v))
+  // Without the founder setting, nobody may hold new or done.
+  assert.deepEqual(parseSlackMembers({ CONNECTOR_434_SLACK_MEMBERS: ok }), [])
+})
+
+test("identity: on CONNECTOR_434_CALLERS, then the roster gate, then a roster name; writes carry the Slack provenance", async () => {
+  const callers = () => [FOUNDER_EMAIL, STAFF_EMAIL]
+  const roster = async (e: string) => (e === STAFF_EMAIL ? { id: "staff01", record: { name: "Staff Person" } } : { id: "f1", record: { name: "Marcos" } })
+  const authorize = async () => ({ authorized: true as const, role: "crm_only" })
+  assert.deepEqual(await slackPersonOf("other@434media.com", { callerEmails: callers, authorize, roster, env: ENV }), { ok: false, reason: "not-a-caller" })
+  assert.deepEqual(await slackPersonOf(STAFF_EMAIL, { callerEmails: callers, authorize: async () => ({ authorized: false, reason: "deactivated" }), roster, env: ENV }), { ok: false, reason: "roster" })
+  assert.deepEqual(await slackPersonOf(STAFF_EMAIL, { callerEmails: callers, authorize, roster: async () => null, env: ENV }), { ok: false, reason: "no-roster-identity" })
+  const staff = await slackPersonOf(" Staff@434media.com ", { callerEmails: callers, authorize, roster, env: ENV })
+  assert.ok(staff.ok)
+  assert.deepEqual(staff.ok && staff.work, { actor: "member:staff01", assignee: "Staff Person", email: STAFF_EMAIL, admin: false, via: SLACK_VIA })
+  const founder = await slackPersonOf(FOUNDER_EMAIL, { callerEmails: callers, authorize, roster, env: ENV })
+  assert.equal(founder.ok && founder.work.actor, "founder")
+})
+
+test("member and caller refusals: one no-access line, nothing written beyond the event's own ledger task", async () => {
+  const db = new MemoryAgentDb()
+  const { d, posts } = slackDeps(db)
+  assert.deepEqual(await run(envelope(dm("UNOBODY", "tasks")), d), { reply: NO_ACCESS, code: "not-a-member" })
+  // A member whose address is not (or no longer) a connector caller.
+  const off = slackDeps(db, { person: async () => ({ ok: false, reason: "not-a-caller" }) })
+  assert.deepEqual(await run(envelope(dm("UFOUNDER", "tasks")), off.d), { reply: NO_ACCESS, code: "not-a-caller" })
+  assert.equal(db.col("crm_tasks").size, 0)
+  assert.deepEqual(posts.map((p) => p.text), [NO_ACCESS])
+  const t = [...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[]
+  assert.equal(t.length, 2)
+  assert.ok(t.every((x) => x.state === "done" && x.objective === "slack-command"))
+})
+
+test("grants: staff hold tasks and note; new and done are refused with what they can use", async () => {
+  const db = new MemoryAgentDb()
+  const { d } = slackDeps(db)
+  const r = await run(envelope(dm("USTAFF", "new Do a thing")), d)
+  assert.equal(r?.code, "not-granted")
+  assert.match(r!.reply!, /`tasks`, `note`/)
+  assert.equal((await run(envelope(dm("USTAFF", "done TSK-1 ok")), d))?.code, "not-granted")
+  assert.equal(db.col("crm_tasks").size, 0)
+  // help and anything unknown need no grant, and answer with the one-line help.
+  assert.deepEqual(await run(envelope(dm("USTAFF", "write me an email")), d), { reply: HELP, code: "slack-unknown" })
+})
+
+test("Stop all and Chief of Staff off stop Slack, reads included", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("a", { ref: "TSK-2", title: "Mine", assigned_to: "Marcos", status: "not_started" })
+  for (const [controls, code] of [[{ stopped: true, skills: { "chief-of-staff": "proof" } }, "stopped"], [{ stopped: false, skills: {} }, "skill-off"], [{ stopped: false, skills: { "chief-of-staff": "off" } }, "skill-off"]] as [{ stopped: boolean; skills: Record<string, string> }, string][]) {
+    const { d } = slackDeps(db, { controls: async () => controls })
+    assert.equal((await run(envelope(dm("UFOUNDER", "tasks")), d))?.code, code)
+    assert.equal((await run(envelope(dm("UFOUNDER", "new Something")), d))?.code, code)
+  }
+  assert.equal(db.col("crm_tasks").size, 1)
+})
+
+test("tasks: listed only in a DM; in a channel the outcome only", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("a", { ref: "TSK-2", title: "Mine, later", assigned_to: "Marcos", status: "not_started", due_date: "2026-12-09" })
+  db.col("crm_tasks").set("b", { ref: "TSK-3", title: "Theirs", assigned_to: "Staff Person", status: "not_started" })
+  const { d, posts } = slackDeps(db)
+  const inDm = await run(envelope(dm("UFOUNDER", "tasks")), d)
+  assert.equal(inDm?.code, "slack-tasks")
+  assert.match(inDm!.reply!, /TSK-2 · Mine, later · due 2026-12-09/)
+  assert.doesNotMatch(inDm!.reply!, /Theirs/)
+  assert.equal(posts[0].threadTs, undefined)
+  const inChannel = await run(envelope(mention("UFOUNDER", "tasks")), d)
+  assert.deepEqual(inChannel, { reply: DM_ONLY, code: "dm-only" })
+  assert.doesNotMatch(posts[1].text, /TSK-2/)
+  assert.equal(posts[1].threadTs, "1765000000.000100")
+  assert.equal(taskLines([]), "You have no open tasks.")
+})
+
+test("new: one task with the event as its item key and the Slack provenance; done closes it", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_meta").set("ref_counter_TSK", { next: 40 })
+  const { d } = slackDeps(db)
+  const body = envelope(dm("UFOUNDER", "new Call the venue due 2026-12-09"))
+  const created = await run(body, d)
+  assert.deepEqual(created, { reply: "TSK-40 created, assigned to you.", code: "slack-new" })
+  const task = db.get<Record<string, unknown>>("crm_tasks", "task1")!
+  assert.equal(task.title, "Call the venue")
+  assert.equal(task.due_date, "2026-12-09")
+  const connector = task.connector as Record<string, unknown>
+  assert.equal(connector.via, SLACK_VIA)
+  assert.equal(connector.skill_version, undefined)
+  assert.match(String(connector.source_key), /^[a-f0-9]{64}$/)
+  // The same item key (the event id) again is refused as a duplicate by the connector itself.
+  const eventId = JSON.parse(body).event_id
+  await assert.rejects(createConnectorTask(workDeps(db, { newId: () => "task99" }), FOUNDER, { title: "Call the venue", skill_version: SLACK_VIA, source_key: `slack:${eventId}` }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
+
+  const done = await run(envelope(dm("UFOUNDER", "done TSK-40 Booked for Friday")), d)
+  assert.deepEqual(done, { reply: "TSK-40 closed.", code: "slack-done" })
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "task1")!.status, "completed")
+})
+
+test("a repeated event_id is claimed once: the second delivery stops before any work", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_meta").set("ref_counter_TSK", { next: 1 })
+  const { d, posts } = slackDeps(db)
+  const body = envelope(dm("UFOUNDER", "new Once only"))
+  assert.equal((await run(body, d))?.code, "slack-new")
+  assert.deepEqual(await run(body, d), { reply: null, code: "duplicate-event" })
+  assert.equal(db.col("crm_tasks").size, 1)
+  assert.equal(posts.length, 1)
+  const id = `slack-${JSON.parse(body).event_id}`
+  assert.equal(db.task(id)!.state, "done")
+  assert.deepEqual(db.entries(id).map((e) => e.kind), ["task_created", "run_started", "run_finished"])
+  assert.equal(db.entries(id)[2].reasonCode, "slack-new")
+  assert.equal(verifyChain(db.entries(id)).ok, true)
+})
+
+test("a failure replies that it didn't go through and marks the event failed; capture returns the reply without posting", async () => {
+  const db = new MemoryAgentDb()
+  const { d, posts } = slackDeps(db, { workDeps: async () => { throw new Error("store down") } })
+  const body = envelope(dm("UFOUNDER", "tasks"))
+  assert.deepEqual(await run(body, d), { reply: FAILED, code: "failed" })
+  assert.deepEqual(posts.map((p) => p.text), [FAILED])
+  assert.equal(db.task(`slack-${JSON.parse(body).event_id}`)!.state, "failed")
+
+  const cap = slackDeps(new MemoryAgentDb(), { capture: true })
+  assert.deepEqual(await run(envelope(dm("UFOUNDER", "help")), cap.d), { reply: HELP, code: "slack-help" })
+  assert.equal(cap.posts.length, 0)
+})
+
+// ── add_task_note ───────────────────────────────────────────────────────────────────────────────────────────────────
+
+test("add_task_note: on a task the caller owns or assigned; kept as their comment with an edit_applied entry and the note's hash", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("mine", { ref: "TSK-5", title: "Theirs to do", assigned_to: "Staff Person", status: "in_progress" })
+  db.col("crm_tasks").set("byme", { ref: "TSK-6", title: "Assigned by staff", assigned_to: "Marcos", assigned_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("other", { ref: "TSK-7", title: "Not theirs", assigned_to: "Marcos", status: "not_started" })
+  db.col("crm_tasks").set("shut", { ref: "TSK-8", title: "Closed", assigned_to: "Staff Person", status: "completed" })
+  const { d } = slackDeps(db)
+  assert.deepEqual(await run(envelope(dm("USTAFF", "note TSK-5 Sent the deck")), d), { reply: "Noted on TSK-5.", code: "slack-note" })
+  const comments = db.get<Record<string, unknown>>("crm_tasks", "mine")!.comments as Record<string, unknown>[]
+  assert.equal(comments.length, 1)
+  assert.equal(comments[0].content, "Progress: Sent the deck")
+  assert.equal(comments[0].author_email, STAFF_EMAIL)
+  const ledger = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).find((t) => t.objective !== "slack-command")!
+  const entry = db.entries(ledger.id).at(-1)!
+  assert.equal(entry.kind, "edit_applied")
+  assert.equal(entry.reasonCode, "task-noted")
+  assert.equal(entry.hashes?.input, checkNote({ ref: "TSK-5", note: "Sent the deck", skill_version: SLACK_VIA }, SLACK_VIA).hash)
+
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-6 result: done on my side")), d))?.code, "slack-note")
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-7 butting in")), d))?.code, "not-yours")
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-8 too late")), d))?.code, "closed")
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-99 nothing")), d))?.code, "not-found")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "other")!.comments, undefined)
+})
+
+test("the Slack provenance is for the Slack route's caller only; an assistant passing it is refused", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("mine", { ref: "TSK-5", title: "Mine", assigned_to: "Staff Person", status: "in_progress" })
+  const { via: _via, ...assistant } = STAFF
+  await assert.rejects(addTaskNote(workDeps(db), assistant, { ref: "TSK-5", note: "sneaky", skill_version: SLACK_VIA }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-not-loaded")
+  await assert.rejects(createConnectorTask(workDeps(db), assistant, { title: "sneaky", skill_version: SLACK_VIA }), (e: unknown) => e instanceof WorkRefused)
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "mine")!.comments, undefined)
+})
+
+test("MCP: staff without the skill still see only the context tool; Chief of Staff holders get add_task_note as a write; no Slack-only tool leaks", () => {
+  const staff = { email: STAFF_EMAIL, role: "crm_only" }
+  assert.deepEqual(connectorToolsFor({ ...staff, skills: [] }).map((t) => t.name), [CONTEXT_TOOL.name])
+  const owner = connectorToolsFor({ email: FOUNDER_EMAIL, role: "crm_super_admin", skills: ["chief-of-staff"], owner: true }).map((t) => t.name)
+  for (const t of WORK_TOOLS) assert.ok(owner.includes(t.name), t.name)
+  assert.equal(WORK_TOOLS.find((t) => t.name === "add_task_note")?.class, "write")
+  assert.ok(!owner.some((n) => n.startsWith("slack")))
+})
+
+// ── The route's fence ───────────────────────────────────────────────────────────────────────────────────────────────
+
+const SLACK_SET = { CONNECTOR_434_SLACK_SIGNING_SECRET: "s", CONNECTOR_434_SLACK_TEAM_ID: "T1", CONNECTOR_434_SLACK_BOT_TOKEN: "xoxb-test" }
+const STAGING_PREVIEW = {
+  VERCEL_ENV: "preview", GCP_PROJECT_NUMBER: "1", GCP_WORKLOAD_IDENTITY_POOL_ID: "p", GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: "v",
+  GCP_SERVICE_ACCOUNT_EMAIL: `x@${STAGING_PROJECT_ID}.iam.gserviceaccount.com`, FIREBASE_PROJECT_ID: "c434-staging", NEXT_PUBLIC_FIREBASE_PROJECT_ID: "c434-staging",
+}
+
+test("fence: production, or a preview wholly on staging; development and other previews refused; capture only on a preview", async () => {
+  assert.deepEqual(slackFence({ VERCEL_ENV: "production", ...SLACK_SET }), { ok: true, env: "production", capture: false, signingSecret: "s", teamId: "T1", botToken: "xoxb-test" })
+  // Capture is ignored in production.
+  assert.equal((slackFence({ VERCEL_ENV: "production", ...SLACK_SET, CONNECTOR_434_SLACK_CAPTURE: "1" }) as { capture: boolean }).capture, false)
+  assert.deepEqual(slackFence({ VERCEL_ENV: "production", ...SLACK_SET, FIREBASE_PROJECT_ID: "c434-staging" }), { ok: false, reason: "production-on-staging" })
+  assert.deepEqual(slackFence({ VERCEL_ENV: "development", ...SLACK_SET }), { ok: false, reason: "development" })
+  assert.deepEqual(slackFence({ VERCEL_ENV: "preview", ...SLACK_SET }), { ok: false, reason: "preview-not-on-staging" })
+  assert.deepEqual(slackFence({ VERCEL_ENV: "production" }), { ok: false, reason: "not-configured" })
+  const cap = slackFence({ ...STAGING_PREVIEW, CONNECTOR_434_SLACK_SIGNING_SECRET: "s", CONNECTOR_434_SLACK_TEAM_ID: "T1", CONNECTOR_434_SLACK_CAPTURE: "1" })
+  assert.equal(cap.ok && cap.capture, true)
+  assert.equal(cap.ok && cap.env, "preview")
+  // The switch: a staging preview reads the staging store's; production its own; anything else is stopped.
+  assert.equal((await readSlackControls(STAGING_PREVIEW, async () => ({ stopped: false, skills: { "chief-of-staff": "proof" } }))).stopped, false)
+  assert.equal((await readSlackControls({ VERCEL_ENV: "preview" }, async () => ({ stopped: false, skills: {} }))).stopped, true)
+  assert.equal((await readSlackControls({ VERCEL_ENV: "development" }, async () => ({ stopped: false, skills: {} }))).stopped, true)
+  assert.equal((await readSlackControls(STAGING_PREVIEW, async () => { throw new Error("down") })).stopped, true)
+})
