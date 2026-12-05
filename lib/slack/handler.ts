@@ -24,7 +24,7 @@ import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
 import { logCall, type SlackPerson } from "../connector-434/dispatch"
 import { SLACK_VIA, WORK_SKILL, WorkRefused, workAllowed } from "../connector-434/work"
-import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, type WorkDeps } from "../connector-434/work-server"
+import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
 import type { SlackApi } from "./api"
 import { HELP, parseCommand, type SlackCommand } from "./commands"
 import { memberOf, type SlackMember } from "./members"
@@ -193,7 +193,7 @@ async function respond(e: SlackEventFields, eventId: string, deps: SlackDeps): P
     logCall(tool, who, { refused: off.code })
     return { reply: off.message, code: off.code, actor: person.work.actor }
   }
-  const w = { ...person.work, via: SLACK_VIA }
+  const w: WorkCaller = { ...person.work, via: SLACK_VIA }
   try {
     switch (command.cmd) {
       case "tasks": {
