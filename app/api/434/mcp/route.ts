@@ -14,6 +14,9 @@
  * Each request reads the caller's roster record (their `skill:<name>` grants) and the skill catalog; the owner holds
  * every catalog skill (lib/connector-434/permissions.ts).
  *
+ * The per-person gate (who the caller is, their skills, pins and task identity) lives in lib/connector-434/dispatch.ts,
+ * shared with Polí's Slack route (Polí slice 4); the write checks live in lib/connector-434/work-server.ts.
+ *
  * Polí slice 2 (founder, 2026-11-30, "approve"): the working tools `my_open_tasks`, `create_task` and `save_draft` (and
  * since, `log_sent_email`, `close_task` and `log_email`) for a
  * holder of `skill:chief-of-staff` (lib/connector-434/work.ts), and one read-only tool per servable catalog skill
@@ -27,20 +30,18 @@ import type { AuthInfo } from "@modelcontextprotocol/server"
 import { createMcpHandler, withMcpAuth } from "mcp-handler"
 import { z } from "zod4"
 import { authorizeAdminSignIn } from "@/lib/auth"
-import { founderEmails } from "@/lib/founder-guard"
 import { loadConnectorConfig, remoteJwks, verifyConnectorToken } from "@/lib/owned-meta-oauth"
 import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
-import { isConnectorOwner, permittedSkills, readRosterEntry } from "@/lib/connector-434/permissions"
-import { catalogSkills, servableSkills, type CatalogSkill } from "@/lib/connector-434/skills"
-import { CLOSE_ANY_ROLES, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
+import { catalogCommit, logCall, personOf, readCatalog, type Person } from "@/lib/connector-434/dispatch"
+import { NOTE_KINDS, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
 import { BRAND_PROFILE_SKILL, READ_BRAND_PROFILE, brandProfileRead } from "@/lib/connector-434/brand-profile"
 import { BRAND_ID } from "@/lib/content-pipeline/profile-store"
 import type { Skill, SkillFiles } from "@/lib/skills/loader"
-import { closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
+import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -69,57 +70,7 @@ async function contextTool(caller: Caller434) {
   return text(context)
 }
 
-const log = (tool: string, caller: Caller434, extra: Record<string, unknown> = {}) =>
-  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...(caller.client ? { client: caller.client } : {}), ...extra }))
-
-/** The catalog, read through the read-only GitHub App and kept five minutes; unreadable means no skills (fails closed). */
-let catalogCache: { at: number; skills: CatalogSkill[]; commit: string } | null = null
-async function readCatalog(): Promise<CatalogSkill[]> {
-  if (catalogCache && Date.now() - catalogCache.at < 5 * 60 * 1000) return catalogCache.skills
-  try {
-    const { resolveCommit, readFileAt, CATALOG_PATH } = await import("@/lib/skills/source")
-    const commit = await resolveCommit("main")
-    const skills = catalogSkills(await readFileAt(commit, CATALOG_PATH))
-    catalogCache = { at: Date.now(), skills, commit }
-    return skills
-  } catch (error) {
-    console.error("[connector-434] catalog unreadable; no skills granted:", error instanceof Error ? error.message : error)
-    return []
-  }
-}
-
-/** The founder's pins (`agent_skills/<name>`) of the named skills. */
-async function readPins(names: string[]) {
-  const { readPin } = await import("@/lib/agent/intake-server")
-  const pins = await Promise.all(names.map((n) => readPin(n).catch(() => null)))
-  return new Map(names.flatMap((n, i) => (pins[i]?.commit && pins[i]?.sha256 ? [[n, pins[i]!] as const] : [])))
-}
-
-interface Person {
-  caller: Caller434
-  work: WorkCaller | null
-  servable: CatalogSkill[]
-  pins: Awaited<ReturnType<typeof readPins>>
-}
-
-/** Who is calling, with their skills (roster grants, or every catalog skill for the owner) and their task identity. */
-async function personOf(base: Caller434): Promise<Person> {
-  const [roster, catalog] = await Promise.all([readRosterEntry(base.email), readCatalog()])
-  const owner = isConnectorOwner(base.email)
-  const skills = permittedSkills(roster?.record ?? null, catalog.map((c) => c.name), owner)
-  const founder = founderEmails().includes(base.email.toLowerCase())
-  const name = typeof roster?.record.name === "string" ? roster.record.name.trim() : ""
-  const memberOk = !!roster?.id && /^[A-Za-z0-9_-]{1,64}$/.test(roster.id)
-  const actor = founder ? "founder" : memberOk ? `member:${roster!.id}` : null
-  const candidates = catalog.filter((c) => skills.includes(c.name))
-  const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
-  return {
-    caller: { ...base, skills, ...(owner ? { owner: true } : {}) },
-    work: actor && name ? { actor, assignee: name, email: base.email.toLowerCase(), admin: CLOSE_ANY_ROLES.includes(base.role) } : null,
-    servable: servableSkills(candidates, new Set(pins.keys()), owner),
-    pins,
-  }
-}
+const log = logCall
 
 /**
  * An owner read (Polí slice 3): the Ask panel's readers, as the owner sees the admin. The session is the connector's
@@ -154,7 +105,7 @@ async function readServedChief(): Promise<{ served: ServedSkill; skill: Skill; f
     const [{ readPin }, { readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/agent/intake-server"), import("@/lib/skills/source"), import("@/lib/skills/loader")])
     const pin = await readPin(WORK_SKILL)
     if (!pin?.commit) await readCatalog()
-    const commit = pin?.commit ?? catalogCache?.commit
+    const commit = pin?.commit ?? catalogCommit()
     if (!commit) return null
     const files = await readSkillAt(WORK_SKILL, commit)
     if (pin && fingerprint(files) !== pin.sha256) throw new Error("the skill does not match its pin")
@@ -222,7 +173,7 @@ async function readHeldSkill(name: string, p: Person): Promise<{ skill: Skill; f
   const entry = p.servable.find((s) => s.name === name)
   if (!entry || !p.caller.skills.includes(name)) throw new WorkRefused("You do not hold that skill on the connector.", "not-held")
   const pin = p.pins.get(name)
-  const commit = pin?.commit ?? catalogCache?.commit
+  const commit = pin?.commit ?? catalogCommit()
   if (!commit) throw new Error("the skill is not pinned and the catalog commit is unknown")
   const [{ readSkillAt }, { fingerprint, parseSkill }] = await Promise.all([import("@/lib/skills/source"), import("@/lib/skills/loader")])
   const files = await readSkillAt(name, commit)
@@ -368,6 +319,16 @@ function serverFor(p: Person) {
             skill_version: VERSION_ARG,
           }),
         }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, for_other: r.for_other })))
+      } else if (tool.name === "add_task_note") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().describe("The task's reference, e.g. TSK-142."),
+            note: z.string().describe("The note, in a sentence or two."),
+            kind: z.enum(NOTE_KINDS).optional().describe("progress (the default) or result."),
+            skill_version: VERSION_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => addTaskNote(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, kind: r.kind })))
       } else if (tool.name === "log_email") {
         server.registerTool(tool.name, {
           ...meta,
