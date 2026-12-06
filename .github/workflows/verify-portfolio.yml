@@ -89,6 +89,8 @@ jobs:
       # The headless Shopify theme sends storefront paths here unchanged (/products/<handle>?variant=<id>); each must
       # land on a page the site has, or Merchant Center disapproves the product. Uses Next's own path matcher.
       - run: tsx --test lib/__tests__/shopify-storefront-redirects.test.ts
+      # The shop's refund and shipping policy pages: Shopify's text renders non-empty, an empty policy 404s, and both are linked.
+      - run: tsx --test lib/__tests__/shop-policies.test.ts
       # The Merchant Center supplemental feed: every link must land on the product page with no redirect in between.
       - run: tsx --test lib/__tests__/merchant-feed.test.ts
 
