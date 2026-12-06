@@ -1,9 +1,10 @@
 import { jsonLdScript } from "@/lib/json-ld"
 import type { Metadata } from "next"
-import { notFound } from "next/navigation"
+import { notFound, redirect } from "next/navigation"
 import Link from "next/link"
 import { Suspense } from "react"
 import { HIDDEN_PRODUCT_TAG } from "@/lib/constants"
+import { variantSelectionQuery } from "@/lib/shopify-storefront-redirects"
 import { getProduct, getProductRecommendations } from "@/lib/shopify"
 import type { Image } from "@/lib/shopify/types"
 import { GridTileImage } from "@/components/shopify/grid/tile"
@@ -113,7 +114,13 @@ async function RelatedProducts({ id }: { id: string }) {
 }
 
 // Main ProductPage component with updated TXMX styling and responsive layout
-export default async function ProductPage({ params }: { params: Promise<{ handle: string }> }) {
+export default async function ProductPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ handle: string }>
+  searchParams: Promise<Record<string, string | string[] | undefined>>
+}) {
   const { handle } = await params
   let product;
   
@@ -125,6 +132,11 @@ export default async function ProductPage({ params }: { params: Promise<{ handle
   }
 
   if (!product) return notFound();
+
+  // A Shopify storefront link (via the /products redirect in next.config.ts) names its variant by id; land on the same
+  // variant selected the site's way. An unknown id renders the product as it is.
+  const selection = variantSelectionQuery(product.variants, await searchParams)
+  if (selection !== null) redirect(`/product/${handle}?${selection}`)
 
   const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"
 
