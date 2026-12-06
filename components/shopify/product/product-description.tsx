@@ -1,6 +1,7 @@
 "use client"
 
 import { AddToCart } from "../cart/add-to-cart"
+import { PolicyLinks } from "@/components/shop/PolicyLinks"
 import Prose from "../prose"
 import type { Product } from "../../../lib/shopify/types"
 import { VariantSelector } from "./variant-selector"
@@ -248,6 +249,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
           transition={{ delay: 0.6, duration: 0.5 }}
         >
           <AddToCart product={product} isTXMXStyle={true} quantity={quantity} />
+          <PolicyLinks className="mt-3 text-center" />
         </motion.div>
       </motion.div>
     )
@@ -369,6 +371,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
         transition={{ delay: 0.6, duration: 0.5 }}
       >
         <AddToCart product={product} isTXMXStyle={true} quantity={quantity} />
+        <PolicyLinks className="mt-3 text-center" />
       </motion.div>
     </motion.div>
   )
