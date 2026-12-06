@@ -89,6 +89,8 @@ jobs:
       # The headless Shopify theme sends storefront paths here unchanged (/products/<handle>?variant=<id>); each must
       # land on a page the site has, or Merchant Center disapproves the product. Uses Next's own path matcher.
       - run: tsx --test lib/__tests__/shopify-storefront-redirects.test.ts
+      # The Merchant Center supplemental feed: every link must land on the product page with no redirect in between.
+      - run: tsx --test lib/__tests__/merchant-feed.test.ts
 
       # The outreach sequence sends each step at most once, however runs overlap
       # (2b fix 11). In-memory store with Firestore-style transaction retries.
