@@ -13,6 +13,13 @@
 //   type=upemail       data[old_email]=…  data[new_email]=…  data[list_id]=…
 //   type=profile       data[email]=…  data[merges][…]=…
 //   type=subscribe     data[email]=…  data[merges][FNAME]=…  data[list_id]=…
+//
+// A `subscribe` event is also when a brand site's double opt-in completes (SP-7): the AMPD Project and Salute to Troops
+// forms add members as "pending", and Mailchimp fires `subscribe` when the person clicks its confirmation email. That
+// is the only point their welcome is sent (welcomeOnConfirmEmail, confirmedWelcomeBrands; the I/O is
+// lib/mailchimp-welcome-on-confirm.ts). Nothing is sent while a member is pending.
+
+import type { WelcomeBrand } from "./email-templates/welcome"
 
 /** `email_suppression` reasons this webhook writes. An existing record keeps its own reason (addSuppressions). */
 export const WEBHOOK_SUPPRESSION_REASONS = {
@@ -66,4 +73,41 @@ export function mailchimpWebhookAction(fields: Record<string, string | undefined
   const email = webhookEmail(type === "upemail" ? fields["data[old_email]"] : fields["data[email]"])
   if (!email) return { kind: "ignore", why: "no address" }
   return { kind: "suppress", email, reason: WEBHOOK_SUPPRESSION_REASONS[type] }
+}
+
+/**
+ * The address to look up for a confirmation welcome (SP-7), or undefined. Only a `subscribe` event in the one live
+ * audience, with a well-formed address. The event alone is not proof of consent: the caller reads the member back
+ * from Mailchimp and sends only when confirmedWelcomeBrands finds a confirmed (subscribed) brand-site sign-up.
+ */
+export function welcomeOnConfirmEmail(fields: Record<string, string | undefined>, audienceId: string | undefined): string | undefined {
+  if ((fields.type ?? "").trim() !== "subscribe") return undefined
+  if (!audienceId || (fields["data[list_id]"] ?? "").trim() !== audienceId) return undefined
+  return webhookEmail(fields["data[email]"])
+}
+
+/**
+ * The sign-up tag each brand site's newsletter form sets (its NEWSLETTER_TAGS), and the welcome it gets once the member
+ * confirms. Only these site tags count: the canonical brand:* tags are also set by the CRM push, which is not a
+ * double opt-in sign-up. Read only; this module writes no tags.
+ */
+export const CONFIRMED_WELCOME_TAGS: Readonly<Record<string, WelcomeBrand>> = {
+  "web-ampdproject": "ampd",
+  "web-salutetotroops": "salutetotroops",
+}
+
+/**
+ * The brand welcomes a member is due, from the member as Mailchimp returns it: none unless the status is exactly
+ * "subscribed" (pending, unsubscribed, cleaned and archived get nothing), then one per brand-site sign-up tag.
+ * sendWelcomeEmail still checks suppression and sends each brand once per address, ever.
+ */
+export function confirmedWelcomeBrands(member: { status?: unknown; tags?: unknown } | null | undefined): WelcomeBrand[] {
+  if (!member || member.status !== "subscribed" || !Array.isArray(member.tags)) return []
+  const brands = new Set<WelcomeBrand>()
+  for (const tag of member.tags) {
+    const name = typeof tag === "object" && tag && typeof (tag as { name?: unknown }).name === "string" ? (tag as { name: string }).name : ""
+    const brand = Object.hasOwn(CONFIRMED_WELCOME_TAGS, name) ? CONFIRMED_WELCOME_TAGS[name] : undefined
+    if (brand) brands.add(brand)
+  }
+  return [...brands]
 }

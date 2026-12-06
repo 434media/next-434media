@@ -6,7 +6,13 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
-import { WEBHOOK_SUPPRESSION_REASONS, mailchimpWebhookAction, webhookEmail } from "../mailchimp-webhook"
+import {
+  WEBHOOK_SUPPRESSION_REASONS,
+  confirmedWelcomeBrands,
+  mailchimpWebhookAction,
+  webhookEmail,
+  welcomeOnConfirmEmail,
+} from "../mailchimp-webhook"
 
 const AUD = "aud123"
 const ev = (type: string, data: Record<string, string>) => ({
@@ -80,4 +86,47 @@ test("only suppression reasons exist: the module has no clear or subscribe path"
   const route = readFileSync("app/api/webhooks/mailchimp/route.ts", "utf8")
   assert.match(route, /secretMatches\(provided, expected\)/)
   assert.doesNotMatch(route, /clearMailchimpRemoved|\.delete\(|status:\s*"subscribed"/)
+})
+
+// SP-7: the brand-site welcome goes out only once a double opt-in sign-up is confirmed.
+
+test("a subscribe event in the audience names the address to look up; nothing else does", () => {
+  assert.equal(welcomeOnConfirmEmail(ev("subscribe", { email: " Fan@Example.com ", list_id: AUD }), AUD), "fan@example.com")
+  assert.equal(welcomeOnConfirmEmail(ev("subscribe", { email: "fan@example.com", list_id: "other" }), AUD), undefined)
+  assert.equal(welcomeOnConfirmEmail(ev("subscribe", { email: "fan@example.com", list_id: AUD }), undefined), undefined)
+  assert.equal(welcomeOnConfirmEmail(ev("subscribe", { email: "not-an-address", list_id: AUD }), AUD), undefined)
+  for (const t of ["unsubscribe", "cleaned", "profile", "upemail", "campaign"]) {
+    assert.equal(welcomeOnConfirmEmail(ev(t, { email: "fan@example.com", list_id: AUD }), AUD), undefined, t)
+  }
+})
+
+test("a confirmed brand-site sign-up gets its brand's welcome", () => {
+  const tags = (...names: string[]) => names.map((name, id) => ({ id, name }))
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-ampdproject", "newsletter-signup") }), ["ampd"])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("newsletter-signup", "web-salutetotroops") }), ["salutetotroops"])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-ampdproject", "web-salutetotroops") }), ["ampd", "salutetotroops"])
+})
+
+test("no welcome while pending, or for any status but subscribed", () => {
+  const tags = [{ id: 1, name: "web-ampdproject" }]
+  for (const status of ["pending", "unsubscribed", "cleaned", "archived", "transactional", undefined]) {
+    assert.deepEqual(confirmedWelcomeBrands({ status, tags }), [], String(status))
+  }
+  assert.deepEqual(confirmedWelcomeBrands(null), [])
+})
+
+test("no welcome without a brand site's sign-up tag: canonical brand tags come from the CRM push, not a sign-up", () => {
+  const tags = (...names: string[]) => names.map((name, id) => ({ id, name }))
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("brand:ampd", "brand:salute", "newsletter-signup") }), [])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-txmxboxing", "constructor", "__proto__") }), [])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: "web-ampdproject" }), [])
+})
+
+test("the route sends the confirmation welcome only through the member re-read, after the response", () => {
+  const route = readFileSync("app/api/webhooks/mailchimp/route.ts", "utf8")
+  assert.match(route, /after\(\(\) => welcomeOnConfirm\(confirmed, audienceId\)\)/)
+  assert.doesNotMatch(route, /sendWelcomeEmail/)
+  const io = readFileSync("lib/mailchimp-welcome-on-confirm.ts", "utf8")
+  assert.match(io, /confirmedWelcomeBrands\(/)
+  assert.doesNotMatch(io, /method:\s*"(POST|PUT|PATCH|DELETE)"/)
 })

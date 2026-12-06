@@ -1,9 +1,10 @@
-import { type NextRequest, NextResponse } from "next/server"
+import { type NextRequest, NextResponse, after } from "next/server"
 import { captureLeadFromEmailSignup } from "@/lib/firestore-leads"
 import { secretMatches } from "@/lib/secret-compare"
 import { addSuppressions } from "@/lib/firestore-suppression"
 import { getDefaultAudienceId } from "@/lib/mailchimp-config"
-import { mailchimpWebhookAction } from "@/lib/mailchimp-webhook"
+import { mailchimpWebhookAction, welcomeOnConfirmEmail } from "@/lib/mailchimp-webhook"
+import { welcomeOnConfirm } from "@/lib/mailchimp-welcome-on-confirm"
 
 export const runtime = "nodejs"
 
@@ -21,6 +22,10 @@ export const runtime = "nodejs"
  * An unsubscribe, a cleaned address (hard bounce or abuse report) or an email change in the 434 Media audience adds a
  * suppression (email_suppression) at once, so the hourly push skips the address and no surface emails it (founder,
  * 2026-11-21). This route only adds suppressions; it never clears one or subscribes anyone (lib/mailchimp-webhook.ts).
+ *
+ * A `subscribe` event in that audience also sends the brand-site welcome once the member is confirmed (SP-7): the AMPD
+ * Project and Salute to Troops forms add members as pending, and this event is their confirmation click. The welcome
+ * runs after the response (lib/mailchimp-welcome-on-confirm.ts), so Mailchimp never waits on it.
  */
 const SECRET_PARAM = "secret"
 const SECRET_ENV = "MAILCHIMP_WEBHOOK_SECRET"
@@ -94,6 +99,12 @@ export async function POST(req: NextRequest) {
   if (typeof email !== "string" || !email.trim()) {
     return NextResponse.json({ ok: true, action: "no-op", reason: "no email" })
   }
+
+  // Brand-site double opt-in confirmed (SP-7): the welcome, after the response. It re-reads the member and sends
+  // only to a subscribed member with a brand site's sign-up tag.
+  const audienceId = getDefaultAudienceId()
+  const confirmed = welcomeOnConfirmEmail(fields, audienceId)
+  if (confirmed && audienceId) after(() => welcomeOnConfirm(confirmed, audienceId))
 
   const fname = (formData.get("data[merges][FNAME]") as string) ?? ""
   const lname = (formData.get("data[merges][LNAME]") as string) ?? ""
