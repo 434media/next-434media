@@ -105,6 +105,7 @@ test("a confirmed brand-site sign-up gets its brand's welcome", () => {
   assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-ampdproject", "newsletter-signup") }), ["ampd"])
   assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("newsletter-signup", "web-salutetotroops") }), ["salutetotroops"])
   assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-ampdproject", "web-salutetotroops") }), ["ampd", "salutetotroops"])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-txmxboxing", "newsletter-signup") }), ["txmx"])
 })
 
 test("no welcome while pending, or for any status but subscribed", () => {
@@ -118,7 +119,7 @@ test("no welcome while pending, or for any status but subscribed", () => {
 test("no welcome without a brand site's sign-up tag: canonical brand tags come from the CRM push, not a sign-up", () => {
   const tags = (...names: string[]) => names.map((name, id) => ({ id, name }))
   assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("brand:ampd", "brand:salute", "newsletter-signup") }), [])
-  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("web-txmxboxing", "constructor", "__proto__") }), [])
+  assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: tags("brand:txmx", "constructor", "__proto__") }), [])
   assert.deepEqual(confirmedWelcomeBrands({ status: "subscribed", tags: "web-ampdproject" }), [])
 })
 

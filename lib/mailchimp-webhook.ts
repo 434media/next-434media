@@ -94,6 +94,7 @@ export function welcomeOnConfirmEmail(fields: Record<string, string | undefined>
 export const CONFIRMED_WELCOME_TAGS: Readonly<Record<string, WelcomeBrand>> = {
   "web-ampdproject": "ampd",
   "web-salutetotroops": "salutetotroops",
+  "web-txmxboxing": "txmx",
 }
 
 /**
