@@ -86,6 +86,10 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: node --test lib/__tests__/proxy-matcher.test.mjs
 
+      # The headless Shopify theme sends storefront paths here unchanged (/products/<handle>?variant=<id>); each must
+      # land on a page the site has, or Merchant Center disapproves the product. Uses Next's own path matcher.
+      - run: tsx --test lib/__tests__/shopify-storefront-redirects.test.ts
+
       # The outreach sequence sends each step at most once, however runs overlap
       # (2b fix 11). In-memory store with Firestore-style transaction retries.
       - run: tsx --test lib/__tests__/outreach-claim.test.ts
