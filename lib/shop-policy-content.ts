@@ -16,6 +16,7 @@ export function policyContent(policy: ShopPolicy): { title: string; html: string
   if (!policy) return null
   const html = DOMPurify.sanitize(policy.body ?? "", { USE_PROFILES: { html: true } }).trim()
   // Text, not just markup: an empty paragraph is an empty policy.
-  if (html.replace(/<[^>]*>/g, "").replace(/&nbsp;/g, " ").trim() === "") return null
+  const text = DOMPurify.sanitize(html, { ALLOWED_TAGS: [], KEEP_CONTENT: true })
+  if (text.replace(/&nbsp;|\u00a0/g, " ").trim() === "") return null
   return { title: policy.title?.trim() || "", html }
 }
