@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import path from "node:path"
 import nextConfig from "../../next.config"
-import { MERCHANT_OFFER_ID_PREFIX, SITE_ORIGIN, merchantFeedRows, merchantFeedTsv, numericShopifyId } from "../shopify/merchant-feed"
+import { LISTING_PARAMS, MERCHANT_OFFER_ID_PREFIX, SITE_ORIGIN, merchantFeedRows, merchantFeedTsv, numericShopifyId } from "../shopify/merchant-feed"
 import { variantSelectionQuery } from "../shopify-storefront-redirects"
 
 // Next.js ships the matcher untyped.
@@ -32,12 +32,17 @@ const PRODUCTS = [
 
 test("one row per variant, the Shopify app's id and a link on the site", () => {
   assert.deepEqual(merchantFeedRows(PRODUCTS), [
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1001`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1001` },
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1002`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1002` },
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9002_2001`, link: `${SITE_ORIGIN}/product/one-size-cap?variant=2001` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1001`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1001&${LISTING_PARAMS}` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1002`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1002&${LISTING_PARAMS}` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9002_2001`, link: `${SITE_ORIGIN}/product/one-size-cap?variant=2001&${LISTING_PARAMS}` },
   ])
   assert.equal(MERCHANT_OFFER_ID_PREFIX.startsWith("shopify_"), true)
   assert.equal(SITE_ORIGIN, "https://www.434media.com")
+  // The Shopify app's own listing parameters, exactly as it submits them after ?variant=.
+  assert.equal(
+    LISTING_PARAMS,
+    "country=US&currency=USD&utm_medium=product_sync&utm_source=google&utm_content=sag_organic&utm_campaign=sag_organic",
+  )
 })
 
 test("an unreadable id or handle is skipped, not guessed", () => {
@@ -78,8 +83,11 @@ test("every link lands on the product page: no redirect catches it and the varia
 
       const variantId = url.searchParams.get("variant")!
       const variant = product.variants.find((v) => v.id.endsWith(`/${variantId}`))!
-      const expected = new URLSearchParams(variant.selectedOptions.map((o) => [o.name.toLowerCase(), o.value])).toString()
-      assert.equal(variantSelectionQuery(product.variants, Object.fromEntries(url.searchParams)), expected, row.link)
+      // The page lands on the variant's options with the listing's tracking parameters kept.
+      const expected = new URLSearchParams(LISTING_PARAMS)
+      for (const o of variant.selectedOptions) expected.set(o.name.toLowerCase(), o.value)
+      assert.equal(variantSelectionQuery(product.variants, Object.fromEntries(url.searchParams)), expected.toString(), row.link)
+      assert.equal(new URLSearchParams(url.search).get("utm_source"), "google", row.link)
     }
   }
 })
