@@ -1,0 +1,85 @@
+/**
+ * Offline. The Merchant Center supplemental feed (lib/shopify/merchant-feed.ts) gives each Shopify variant a link on
+ * this site. Every link must land on the product page itself: no redirect in next.config.ts may catch it, its path
+ * must match the product route, and its `?variant=` must become that variant's option selection. Matching uses
+ * path-to-regexp, the matcher Next.js compiles redirect sources with.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync } from "node:fs"
+import path from "node:path"
+import nextConfig from "../../next.config"
+import { MERCHANT_OFFER_ID_PREFIX, SITE_ORIGIN, merchantFeedRows, merchantFeedTsv, numericShopifyId } from "../shopify/merchant-feed"
+import { variantSelectionQuery } from "../shopify-storefront-redirects"
+
+// Next.js ships the matcher untyped.
+type Match = <P extends object>(pattern: string, opts: { decode: (s: string) => string }) => (p: string) => false | { params: P }
+const { match } = require("next/dist/compiled/path-to-regexp") as { match: Match }
+
+const ROOT = path.resolve(__dirname, "../..")
+
+const PRODUCTS = [
+  {
+    id: "gid://shopify/Product/9001",
+    handle: "txmx-boxing-founders-tee",
+    variants: [
+      { id: "gid://shopify/ProductVariant/1001", selectedOptions: [{ name: "Color", value: "Black" }, { name: "Size", value: "M" }] },
+      { id: "gid://shopify/ProductVariant/1002", selectedOptions: [{ name: "Color", value: "Black" }, { name: "Size", value: "2XL" }] },
+    ],
+  },
+  { id: "gid://shopify/Product/9002", handle: "one-size-cap", variants: [{ id: "gid://shopify/ProductVariant/2001", selectedOptions: [{ name: "Title", value: "Default Title" }] }] },
+]
+
+test("one row per variant, the Shopify app's id and a link on the site", () => {
+  assert.deepEqual(merchantFeedRows(PRODUCTS), [
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1001`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1001` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1002`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1002` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9002_2001`, link: `${SITE_ORIGIN}/product/one-size-cap?variant=2001` },
+  ])
+  assert.equal(MERCHANT_OFFER_ID_PREFIX.startsWith("shopify_"), true)
+  assert.equal(SITE_ORIGIN, "https://www.434media.com")
+})
+
+test("an unreadable id or handle is skipped, not guessed", () => {
+  assert.equal(numericShopifyId("gid://shopify/ProductVariant/1001", "ProductVariant"), "1001")
+  assert.equal(numericShopifyId("gid://shopify/Product/1001", "ProductVariant"), null)
+  assert.equal(numericShopifyId("1001", "Product"), null)
+  const rows = merchantFeedRows([
+    { id: "not-a-gid", handle: "a", variants: [{ id: "gid://shopify/ProductVariant/1" }] },
+    { id: "gid://shopify/Product/2", handle: "Bad Handle/..", variants: [{ id: "gid://shopify/ProductVariant/2" }] },
+    { id: "gid://shopify/Product/3", handle: "ok", variants: [{ id: "x" }, { id: "gid://shopify/ProductVariant/3" }] },
+  ])
+  assert.deepEqual(rows.map((r) => r.id), [`${MERCHANT_OFFER_ID_PREFIX}3_3`])
+})
+
+test("the feed is tab-separated with an id and link header", () => {
+  const tsv = merchantFeedTsv(merchantFeedRows(PRODUCTS))
+  const lines = tsv.trimEnd().split("\n")
+  assert.equal(lines[0], "id\tlink")
+  assert.equal(lines.length, 4)
+  for (const line of lines) assert.equal(line.split("\t").length, 2, line)
+})
+
+test("every link lands on the product page: no redirect catches it and the variant becomes its selection", async () => {
+  const redirects = (await nextConfig.redirects!()) as { source: string }[]
+  assert.ok(redirects.length > 0, "next.config.ts redirects() returned nothing")
+  const productRoute = match<{ handle: string }>("/product/:handle", { decode: decodeURIComponent })
+  assert.ok(existsSync(path.join(ROOT, "app/(shop)/product/[handle]/page.tsx")), "product page route is missing")
+
+  for (const product of PRODUCTS) {
+    for (const row of merchantFeedRows([product])) {
+      const url = new URL(row.link)
+      assert.equal(url.origin, SITE_ORIGIN, row.link)
+      for (const r of redirects) {
+        assert.equal(match(r.source, { decode: decodeURIComponent })(url.pathname), false, `${row.link} is caught by ${r.source}`)
+      }
+      const m = productRoute(url.pathname)
+      assert.ok(m && m.params.handle === product.handle, `${row.link} does not match /product/:handle`)
+
+      const variantId = url.searchParams.get("variant")!
+      const variant = product.variants.find((v) => v.id.endsWith(`/${variantId}`))!
+      const expected = new URLSearchParams(variant.selectedOptions.map((o) => [o.name.toLowerCase(), o.value])).toString()
+      assert.equal(variantSelectionQuery(product.variants, Object.fromEntries(url.searchParams)), expected, row.link)
+    }
+  }
+})

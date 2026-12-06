@@ -130,6 +130,8 @@
 
 # Money
 /lib/shopify/                                @434media/founder
+/app/api/public/merchant-feed/               @434media/founder
+/lib/__tests__/merchant-feed.test.ts         @434media/founder
 /components/shopify/cart/                    @434media/founder
 /lib/finance/                                @434media/founder
 /lib/quickbooks*                             @434media/founder
