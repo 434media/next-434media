@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 import { withBotId } from 'botid/next/config';
 import { REMOTE_IMAGE_PATTERNS } from './lib/image-hosts';
 import { securityHeaders } from './lib/security-headers';
+import { SHOPIFY_STOREFRONT_REDIRECTS } from './lib/shopify-storefront-redirects';
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
@@ -85,6 +86,8 @@ const nextConfig: NextConfig = {
       { source: '/admin/leads/prospect', destination: '/admin/prospect', permanent: false },
       // AI Studio promoted from a Content child to its own top-level route.
       { source: '/admin/content/studio', destination: '/admin/studio', permanent: false },
+      // The headless Shopify store's storefront paths, which its theme sends here (lib/shopify-storefront-redirects.ts).
+      ...SHOPIFY_STOREFRONT_REDIRECTS,
     ]
   },
 };
