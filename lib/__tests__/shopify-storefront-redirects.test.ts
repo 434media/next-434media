@@ -35,12 +35,14 @@ test("storefront product and collection paths land on the site's own pages", () 
     ["/collections/txmx", "/search/txmx"],
     ["/cart", "/shop"],
     ["/policies/privacy-policy", "/privacy-policy"],
+    ["/policies/refund-policy", "/refund-policy"],
+    ["/policies/shipping-policy", "/shipping-policy"],
   ]
   for (const [from, to] of cases) assert.equal(resolve(from), to, from)
 })
 
 test("the site's own shop paths are not redirected", () => {
-  for (const p of ["/product/txmx-boxing-founders-tee", "/shop", "/search", "/search/txmx", "/privacy-policy"]) {
+  for (const p of ["/product/txmx-boxing-founders-tee", "/shop", "/search", "/search/txmx", "/privacy-policy", "/refund-policy", "/shipping-policy"]) {
     assert.equal(resolve(p), null, p)
   }
 })
@@ -51,6 +53,8 @@ test("every redirect is permanent and lands on a route this app has", () => {
     "/shop": "app/(shop)/shop/page.tsx",
     "/search/:collection": "app/(shop)/search/[collection]/page.tsx",
     "/privacy-policy": "app/(site)/privacy-policy/page.tsx",
+    "/refund-policy": "app/(site)/refund-policy/page.tsx",
+    "/shipping-policy": "app/(site)/shipping-policy/page.tsx",
   }
   for (const r of SHOPIFY_STOREFRONT_REDIRECTS) {
     assert.equal(r.permanent, true, r.source)

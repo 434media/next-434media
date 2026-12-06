@@ -23,8 +23,10 @@ export const SHOPIFY_STOREFRONT_REDIRECTS: Redirect[] = [
   { source: "/collections/:collection", destination: "/search/:collection", permanent: true },
   // The cart lives in a drawer on the shop pages, not at its own address.
   { source: "/cart", destination: "/shop", permanent: true },
-  // Shopify's generated privacy page; the site has its own.
+  // Shopify's generated policy pages: the site has its own privacy page, and shows Shopify's refund and shipping text.
   { source: "/policies/privacy-policy", destination: "/privacy-policy", permanent: true },
+  { source: "/policies/refund-policy", destination: "/refund-policy", permanent: true },
+  { source: "/policies/shipping-policy", destination: "/shipping-policy", permanent: true },
 ]
 
 type VariantLike = { id: string; selectedOptions: { name: string; value: string }[] }

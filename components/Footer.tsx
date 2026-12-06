@@ -22,6 +22,8 @@ export default function Footer() {
   const legalLinks = [
     { label: "Privacy", href: "/privacy-policy" },
     { label: "Terms", href: "/terms-of-service" },
+    { label: "Shipping", href: "/shipping-policy" },
+    { label: "Refunds", href: "/refund-policy" },
   ]
 
   // The footer reveals when it nears the viewport, not when a fraction of it is
