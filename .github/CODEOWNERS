@@ -46,6 +46,8 @@
 /lib/fetch-metadata.ts                       @434media/founder
 /lib/__tests__/fetch-metadata.test.ts        @434media/founder
 /lib/session-cookie.ts                       @434media/founder
+/lib/session-roster.ts                       @434media/founder
+/lib/__tests__/session-revocation.test.ts    @434media/founder
 /lib/firebase-signin.ts                      @434media/founder
 /lib/preview-auth.ts                         @434media/founder
 /lib/__tests__/preview-auth.test.ts          @434media/founder

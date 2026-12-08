@@ -29,6 +29,7 @@ interface TeamMember {
   role: AdminRole
   created_at: string
   updated_at: string
+  sessions_valid_after?: string
 }
 
 const ROLE_LABELS: Record<AdminRole, { label: string; color: string }> = {
@@ -159,6 +160,37 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
       await refresh()
     } catch (err) {
       setToast({ message: err instanceof Error ? err.message : "Failed to delete member", type: "error" })
+    } finally {
+      setPendingId(null)
+    }
+  }
+
+  // Ends every session the member has open, on every device; they stay on the team and can sign in again
+  // (security log ADM-3). Super admins only: the API refuses anyone else.
+  const handleSignOutEverywhere = async (member: TeamMember) => {
+    const self = isSelf(member)
+    const warning = self
+      ? "Sign yourself out on every device, including this one? You will need to sign in again."
+      : `Sign ${member.name} out on every device? They stay on the team and can sign in again.`
+    if (!confirm(warning)) return
+    setPendingId(member.id)
+    try {
+      const res = await fetch("/api/admin/team-members", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: member.id, signOutEverywhere: true }),
+      })
+      const body = await res.json()
+      if (!res.ok || !body.success) throw new Error(body.error ?? "Failed to sign out everywhere")
+      if (self) {
+        window.location.href = "/admin"
+        return
+      }
+      setToast({ message: `${member.name} is signed out everywhere (within a minute)`, type: "success" })
+      setEditing((e) => (e && e.id === member.id ? { ...e, sessions_valid_after: body.sessions_valid_after } : e))
+      await refresh()
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Failed to sign out everywhere", type: "error" })
     } finally {
       setPendingId(null)
     }
@@ -509,6 +541,27 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
                 onChange={(e) => setEditForm((f) => ({ ...f, phone: e.target.value }))}
                 className="w-full px-3 py-2 text-sm bg-white border border-neutral-200/70 rounded-md focus:outline-none focus:border-neutral-400"
               />
+            </div>
+            <div className="pt-3 border-t border-neutral-200/70">
+              <label className="block text-[11px] font-semibold text-neutral-500 uppercase tracking-wider mb-1">
+                Sessions
+              </label>
+              <p className="text-[12px] text-neutral-500 mb-2">
+                Ends every session {isSelf(editing) ? "you have" : "they have"} open, on every device, for a lost laptop
+                or a stolen sign-in. {isSelf(editing) ? "You stay" : "They stay"} on the team and can sign in again.
+                {editing.sessions_valid_after && (
+                  <> Last used {new Date(editing.sessions_valid_after).toLocaleString()}.</>
+                )}
+              </p>
+              <button
+                type="button"
+                onClick={() => handleSignOutEverywhere(editing)}
+                disabled={pendingId === editing.id}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-red-200 text-red-700 text-[12px] font-semibold hover:bg-red-50 disabled:opacity-50"
+              >
+                {pendingId === editing.id && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
+                Sign out everywhere
+              </button>
             </div>
           </div>
         )}
