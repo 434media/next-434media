@@ -78,6 +78,8 @@ interface TasksViewProps {
   onOpenTask: (task: Task) => void
   onQuickStatusChange?: (taskId: string, newStatus: string) => void
   onBulkDelete?: (ids: string[]) => Promise<void> | void
+  /** Inside To do (All tasks), whose own title and line sit above: the "Tasks" title and its line are left out. */
+  hideTitle?: boolean
 }
 
 type StatusSort = "default" | "not_started" | "in_progress" | "to_do" | "ready_for_review" | "completed"
@@ -94,6 +96,7 @@ export function TasksView({
   onOpenTask,
   onQuickStatusChange,
   onBulkDelete,
+  hideTitle = false,
 }: TasksViewProps) {
   const [urgencyFilter, setUrgencyFilter] = useState<UrgencyFilter>("all")
   const [showCompleted, setShowCompleted] = useState(false)
@@ -258,12 +261,16 @@ export function TasksView({
     <div className="space-y-6">
       {/* Header with Quick Stats */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-lg font-semibold text-neutral-900">Tasks</h1>
-          <p className="text-sm text-neutral-500 mt-1">
-            Every task, not only deals. Sorted by urgency.
-          </p>
-        </div>
+        {hideTitle ? (
+          <p className="text-sm text-neutral-500">Every task, not only deals. Sorted by urgency.</p>
+        ) : (
+          <div>
+            <h1 className="text-lg font-semibold text-neutral-900">Tasks</h1>
+            <p className="text-sm text-neutral-500 mt-1">
+              Every task, not only deals. Sorted by urgency.
+            </p>
+          </div>
+        )}
         <div className="flex items-center gap-2 flex-wrap">
           {/* Overdue */}
           <button

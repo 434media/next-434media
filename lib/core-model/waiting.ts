@@ -53,3 +53,71 @@ export function waitingRows<D extends WaitingDraft>(drafts: D[], inbox: InboxIte
   for (const item of rest) rows.push({ kind: "arrival", key: `arrival:${item.activity.id}`, item })
   return rows
 }
+
+/**
+ * One open task assigned to the viewer, as Mine on To do shows it (founder, 2026-12-08: "Approve"; To do = one work
+ * area). Read from `crm_tasks` by assignee, whoever opened the task: the 434 connector, a session, Polí or a person.
+ */
+export interface AssignedTaskRow {
+  id: string
+  ref?: string
+  title: string
+  /** The description's first non-empty line, at most 200 characters. */
+  detail: string
+  status: string
+  priority?: string
+  /** YYYY-MM-DD, as tasks store it. */
+  dueDate?: string
+  source?: string
+  createdAt: string | null
+  overdue: boolean
+}
+
+const OPEN_TASK = (status: unknown) => status !== "completed" && status !== "deferred"
+const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined)
+
+/**
+ * The viewer's open tasks, from stored `crm_tasks` documents. A task is the viewer's when its `assigned_to` is their
+ * roster name or their email, compared without case or outer spaces, as the 434 connector compares it. Each task once;
+ * any id in `exclude` (the founder's Polí, security and saved-draft rows, already on To do) is left out, so a row is
+ * never shown twice. Overdue first, then by due date, then those with no due date, oldest first. `today` is YYYY-MM-DD.
+ */
+export function assignedTaskRows(
+  docs: { id: string; data: Record<string, unknown>; createdAt?: string | null }[],
+  who: { name?: string; email?: string },
+  exclude: ReadonlySet<string>,
+  today: string,
+): AssignedTaskRow[] {
+  const mine = new Set([who.name, who.email].map((v) => (v ?? "").trim().toLowerCase()).filter(Boolean))
+  if (mine.size === 0) return []
+  const rows = [...new Map(docs.map((d) => [d.id, d])).values()]
+    .filter(({ id, data }) => !exclude.has(id) && OPEN_TASK(data.status) && mine.has(String(data.assigned_to ?? "").trim().toLowerCase()))
+    .map(({ id, data, createdAt }): AssignedTaskRow => {
+      const due = str(data.due_date)?.slice(0, 10)
+      const detail = (str(data.description) ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? ""
+      return {
+        id,
+        ...(str(data.ref) ? { ref: str(data.ref) } : {}),
+        title: str(data.title) ?? "Untitled task",
+        detail: detail.slice(0, 200),
+        status: str(data.status) ?? "not_started",
+        ...(str(data.priority) ? { priority: str(data.priority) } : {}),
+        ...(due ? { dueDate: due } : {}),
+        ...(str(data.source) ? { source: str(data.source) } : {}),
+        createdAt: createdAt ?? null,
+        overdue: !!due && due < today,
+      }
+    })
+  return rows.sort(
+    (a, b) =>
+      (a.dueDate ?? "9999-99-99").localeCompare(b.dueDate ?? "9999-99-99") ||
+      (a.createdAt ?? "").localeCompare(b.createdAt ?? "") ||
+      a.id.localeCompare(b.id),
+  )
+}
+
+/** Mine's task rows: the assigned tasks less any already shown as a Polí, security or saved-draft row (one row each). */
+export function mineTaskRows<T extends { id: string }>(assigned: T[], shown: { id: string }[]): T[] {
+  const ids = new Set(shown.map((s) => s.id))
+  return assigned.filter((a) => !ids.has(a.id))
+}
