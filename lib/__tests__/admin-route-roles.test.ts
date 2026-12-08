@@ -293,7 +293,7 @@ test("every page narrower than all roles has a server gate in its folder's layou
     }
     const layout = join(dir, "layout.tsx")
     assert.ok(existsSync(layout), `${path}: no layout.tsx with gateAdminPage`)
-    assert.match(readFileSync(layout, "utf8"), new RegExp(`gateAdminPage\\("${path.replace(/[/-]/g, "\\$&")}"\\)`), path)
+    assert.ok(readFileSync(layout, "utf8").includes(`gateAdminPage("${path}")`), `${path}: layout does not call gateAdminPage("${path}")`)
   }
 })
 
