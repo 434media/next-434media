@@ -4,16 +4,18 @@
 // Provisional): the signed-in person's one list, a view over the approval records and the Inbox's untriaged
 // arrivals, never a store of its own (lib/core-model/waiting.ts). Drafts first, oldest first, then arrivals, newest
 // first; an arrival with a draft is one row. The Decided history is one tap away. A draft row opens the draft drawer;
-// an arrival row carries the Inbox's own triage actions and opens the arrival drawer.
+// an arrival row carries the Inbox's own triage actions and opens the arrival drawer. Since To do became the one work
+// area (founder, 2026-12-08: "Approve") this is its Mine view, and it also lists every open task assigned to the viewer,
+// whoever opened it; a task row opens the task's drawer over To do (?openTask=).
 
 import { useMemo, useState } from "react"
 import Link from "next/link"
-import { AlertTriangle, ClipboardList, Clock, ExternalLink, FileText } from "lucide-react"
+import { AlertTriangle, ClipboardList, Clock, ExternalLink, FileText, ListChecks } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { CopyDraftButtons, SavedReplyDraft } from "@/components/admin/review/SavedReplyDraft"
 import type { SavedDraftView } from "@/lib/connector-434/draft-view"
 import { OUTCOME_LABEL, Pill, STATUS_LABEL, when, type DraftItem } from "@/components/admin/review/DraftDrawer"
-import { waitingRows } from "@/lib/core-model/waiting"
+import { waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import type { InboxItem } from "@/types/core-model"
 
 function duration(ms: number | null): string {
@@ -60,6 +62,7 @@ export function WaitingOnYou({
   dismissing,
   confirmingDismiss,
   poli = [],
+  tasks = [],
 }: {
   drafts: DraftItem[]
   inbox: InboxItem[]
@@ -78,6 +81,8 @@ export function WaitingOnYou({
   confirmingDismiss?: string | null
   /** Polí's open tasks for the founder. They sit after the drafts and before the arrivals, oldest first. */
   poli?: PoliRow[]
+  /** Every other open task assigned to the viewer, whoever opened it, after the Polí rows and before the arrivals. */
+  tasks?: AssignedTaskRow[]
 }) {
   const [view, setView] = useState<"waiting" | "decided">("waiting")
   const [openDraft, setOpenDraft] = useState<PoliRow | null>(null)
@@ -86,8 +91,9 @@ export function WaitingOnYou({
     const cut = all.findIndex((r) => r.kind !== "draft")
     const at = cut === -1 ? all.length : cut
     const poliRows = poli.map((p) => ({ kind: "poli" as const, key: `poli:${p.id}`, poli: p }))
-    return [...all.slice(0, at), ...poliRows, ...all.slice(at)]
-  }, [drafts, inbox, poli])
+    const taskRows = tasks.map((t) => ({ kind: "task" as const, key: `task:${t.id}`, task: t }))
+    return [...all.slice(0, at), ...poliRows, ...taskRows, ...all.slice(at)]
+  }, [drafts, inbox, poli, tasks])
   const decided = drafts.filter((i) => i.status !== "pending")
   const late = drafts.filter((i) => i.status === "pending" && i.late).length
   return (
@@ -114,6 +120,8 @@ export function WaitingOnYou({
             {rows.map((r) =>
               r.kind === "draft" ? (
                 <DraftRow key={r.key} item={r.draft} arrival={r.item} onOpen={onOpen} />
+              ) : r.kind === "task" ? (
+                <TaskRow key={r.key} row={r.task} />
               ) : r.kind === "poli" ? (
                 r.poli.security ? <SecurityRow key={r.key} row={r.poli} security={r.poli.security} /> : r.poli.draft ? <DraftTaskRow key={r.key} row={r.poli} draft={r.poli.draft} onOpen={setOpenDraft} /> : <PoliTaskRow key={r.key} row={r.poli} />
               ) : (
@@ -165,11 +173,62 @@ export function WaitingOnYou({
   )
 }
 
-/** One Polí task: what to decide, the finding in one line, and its age. It opens the task on the Tasks page. */
+/** A task's drawer, opened over To do: the view the viewer is on stays (components/admin/todo/TodoViews.tsx). */
+const taskHref = (id: string) => `/admin/todo?openTask=${encodeURIComponent(id)}`
+
+const STATUS_WORDS: Record<string, string> = {
+  not_started: "Not started",
+  to_do: "To do",
+  in_progress: "In progress",
+  ready_for_review: "Ready for review",
+}
+
+/** "Dec 8" from YYYY-MM-DD, read as a calendar day, not a UTC instant. */
+function dueLabel(day: string): string {
+  const [y, m, d] = day.split("-").map(Number)
+  if (!y || !m || !d) return day
+  return new Date(y, m - 1, d).toLocaleDateString("en-US", { month: "short", day: "numeric" })
+}
+
+/**
+ * One open task assigned to the viewer, whoever opened it (the 434 connector, a session, Polí or a person): its title,
+ * a **Task** pill, its reference, its status, one line of its description, and its due date, red once overdue. It
+ * opens the task's drawer; it has no actions of its own, since the task is decided where it lives.
+ */
+function TaskRow({ row }: { row: AssignedTaskRow }) {
+  return (
+    <li>
+      <Link href={taskHref(row.id)} scroll={false} className="w-full flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3 text-left hover:bg-neutral-50">
+        <div className="flex-1 min-w-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-sm font-medium text-neutral-900">{row.title}</span>
+            <Pill><ListChecks className="w-2.5 h-2.5" /> Task</Pill>
+            {row.ref && <Pill>{row.ref}</Pill>}
+            {row.status !== "not_started" && STATUS_WORDS[row.status] && <Pill>{STATUS_WORDS[row.status]}</Pill>}
+          </div>
+          {row.detail && <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>}
+        </div>
+        <div className="flex items-center gap-2 md:w-48 md:justify-end text-xs text-neutral-500">
+          {row.dueDate ? (
+            row.overdue ? (
+              <Pill tone="red"><Clock className="w-2.5 h-2.5" /> Overdue · {dueLabel(row.dueDate)}</Pill>
+            ) : (
+              <span>Due {dueLabel(row.dueDate)}</span>
+            )
+          ) : (
+            <span>{row.createdAt ? when(row.createdAt) : "—"}</span>
+          )}
+        </div>
+      </Link>
+    </li>
+  )
+}
+
+/** One Polí task: what to decide, the finding in one line, and its age. It opens the task's drawer over To do. */
 function PoliTaskRow({ row }: { row: PoliRow }) {
   return (
     <li>
-      <Link href={`/admin/tasks?openTask=${encodeURIComponent(row.id)}`} className="w-full flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3 text-left hover:bg-neutral-50">
+      <Link href={taskHref(row.id)} className="w-full flex flex-col md:flex-row md:items-center gap-2 md:gap-3 px-4 py-3 text-left hover:bg-neutral-50">
         <div className="flex-1 min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <span className="text-sm font-medium text-neutral-900">{row.title}</span>
@@ -229,7 +288,7 @@ function SavedDraftDrawer({ row, onClose }: { row: PoliRow | null; onClose: () =
       width="lg"
       footer={
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <Link href={`/admin/tasks?openTask=${encodeURIComponent(row.id)}`} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900">
+          <Link href={taskHref(row.id)} className="inline-flex items-center gap-1 rounded-md px-2 py-1.5 text-xs font-medium text-neutral-600 hover:bg-neutral-100 hover:text-neutral-900">
             <ExternalLink className="w-3.5 h-3.5" /> Open task
           </Link>
           <CopyDraftButtons draft={draft} />

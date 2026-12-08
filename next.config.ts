@@ -86,6 +86,9 @@ const nextConfig: NextConfig = {
       { source: '/admin/leads/prospect', destination: '/admin/prospect', permanent: false },
       // AI Studio promoted from a Content child to its own top-level route.
       { source: '/admin/content/studio', destination: '/admin/studio', permanent: false },
+      // Tasks became To do's All tasks view (founder, 2026-12-08: To do = one work area). The query (?openTask=, ?new=)
+      // is carried over, so old links, bookmarks and task emails still open the task.
+      { source: '/admin/tasks', destination: '/admin/todo?view=all', permanent: false },
       // The headless Shopify store's storefront paths, which its theme sends here (lib/shopify-storefront-redirects.ts).
       ...SHOPIFY_STOREFRONT_REDIRECTS,
     ]

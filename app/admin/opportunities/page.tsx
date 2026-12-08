@@ -577,13 +577,13 @@ function SalesCRMPageInner() {
     // Legacy redirect — the Social Calendar moved to its own /admin/content
     // route. Old links (?tab=social-calendar, optionally ?openContent=) forward
     // there so bookmarks and notifications keep working.
-    // Tasks moved to their own route, /admin/tasks (founder, 2026-11-19). Old ?tab=tasks links forward there with
-    // the rest of the query (?openTask=, ?new=task), so a deep link still opens the task or the form.
+    // Tasks live in To do's All tasks view (founder, 2026-12-08; /admin/tasks before that). Old ?tab=tasks links forward
+    // there with the rest of the query (?openTask=, ?new=task), so a deep link still opens the task or the form.
     if (tabParam === "tasks") {
       const params = new URLSearchParams(searchParams?.toString() ?? "")
       params.delete("tab")
-      const qs = params.toString()
-      router.replace(qs ? `/admin/tasks?${qs}` : "/admin/tasks")
+      params.set("view", "all")
+      router.replace(`/admin/todo?${params.toString()}`)
       return
     }
     if (tabParam === "social-calendar") {
@@ -658,8 +658,8 @@ function SalesCRMPageInner() {
       })
       setShowOpportunityForm(true)
     } else if (newParam === "task") {
-      // Tasks have their own page (/admin/tasks); an old ?new=task link lands there.
-      router.replace("/admin/tasks?new=task")
+      // Tasks live in To do's All tasks view; an old ?new=task link lands there.
+      router.replace("/admin/todo?view=all&new=task")
       return
     }
     const params = new URLSearchParams(searchParams?.toString() ?? "")

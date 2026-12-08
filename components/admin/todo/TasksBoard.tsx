@@ -1,20 +1,26 @@
 "use client"
 
-import { useState, useEffect } from "react"
+import { useState, useEffect, type ReactNode } from "react"
 import { useSearchParams, useRouter, usePathname } from "next/navigation"
-import { AdminRoleGuard } from "@/components/AdminRoleGuard"
 import { Toast, TasksView, TaskDetailDrawer } from "@/components/crm"
 import type { Client, Task, Toast as ToastType, CurrentUser, TaskAttachment } from "@/components/crm/types"
 import { useTaskHandlers, EMPTY_TASK_FORM } from "@/hooks/useTaskHandlers"
 import type { TaskFormData } from "@/hooks/useTaskHandlers"
 
-// /admin/tasks: every task as one list, on its own page in the sidebar (founder, 2026-11-19: "approve list for Tasks";
-// tasks are not only deals, so not a tab on Opportunities). It restores the list the Opportunities page's Tasks tab
-// held until 2026-07-05. Opportunity tasks still show on the Pipeline kanban too. Display Standard §3.21 (Provisional).
+// All tasks on To do: every task as one list (founder, 2026-11-19: "approve list for Tasks"; tasks are not only deals).
+// It was its own page, /admin/tasks, until To do became the one work area (founder, 2026-12-08: "Approve"): now it is
+// To do's second view, loaded only when opened, and /admin/tasks redirects here (next.config.ts). Opportunity tasks
+// still show on the Pipeline kanban too. Display Standard §3.14 (Provisional).
 //
-// ?new=task opens the new-task form (the command palette's "Create task"); ?openTask=<id> opens that task.
+// ?new=task opens the new-task form (the command palette's "Create task"); ?openTask=<id> opens that task. Mine's task
+// rows open their task with ?openTask= too, so the board is mounted for its drawer with the list hidden (`showList`).
 
-function TasksPageInner() {
+export function TasksBoard({ showList, header }: {
+  /** false while Mine is shown: only the task drawer renders. */
+  showList: boolean
+  /** To do's title and view switch, above the list. */
+  header?: ReactNode
+}) {
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
@@ -208,9 +214,10 @@ function TasksPageInner() {
   }
 
   return (
-    <div className="min-h-full bg-neutral-50 text-neutral-900">
+    <div className={showList ? "min-h-full bg-neutral-50 text-neutral-900" : undefined}>
       <Toast toast={toast} />
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+      {showList && <div className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
+        {header}
         {isLoading ? (
           <div className="space-y-4 animate-pulse" aria-busy="true" aria-label="Loading tasks">
             <div className="h-5 w-24 rounded bg-neutral-200/80" />
@@ -237,9 +244,10 @@ function TasksPageInner() {
             onOpenTask={openTaskModal}
             onQuickStatusChange={handleQuickStatusChange}
             onBulkDelete={handleBulkDeleteTasks}
+            hideTitle
           />
         )}
-      </div>
+      </div>}
 
       <TaskDetailDrawer
         open={showTaskModal}
@@ -274,14 +282,5 @@ function TasksPageInner() {
         onClose={closeTaskDrawer}
       />
     </div>
-  )
-}
-
-// Same reach as the Opportunities page the list came from.
-export default function TasksPage() {
-  return (
-    <AdminRoleGuard allowedRoles={["full_admin", "crm_only", "intern"]}>
-      <TasksPageInner />
-    </AdminRoleGuard>
   )
 }
