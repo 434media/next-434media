@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, hasFullAdmin } from "@/lib/auth"
 import { bearerSecretMatches } from "@/lib/secret-compare"
 import { getDb } from "@/lib/firebase-admin"
 import { CRM_COLLECTIONS } from "@/types/crm-types"
@@ -48,6 +48,10 @@ async function requireAuth(request: NextRequest) {
   if (session) {
     if (!isAuthorizedAdmin(session.email)) {
       return { error: "Forbidden: Admin access required", status: 403 as const }
+    }
+    // A bulk migration: full admins and super admins only (role matrix, security log ADM-5).
+    if (!(await hasFullAdmin(session))) {
+      return { error: "Forbidden: full admin access required", status: 403 as const }
     }
     return { session, actor: session.email }
   }

@@ -65,6 +65,10 @@
 /proxy.ts                                    @434media/founder
 /app/api/auth/                               @434media/founder
 /components/AdminRoleGuard.tsx               @434media/founder
+/lib/admin-roles.ts                          @434media/founder
+/lib/admin-page-gate.ts                      @434media/founder
+/lib/__tests__/admin-route-roles.test.ts     @434media/founder
+/app/admin/**/layout.tsx                     @434media/founder
 /app/api/admin/team-members/                 @434media/founder
 /app/api/admin/profile/                      @434media/founder
 /components/crm/settings/TeamMembersTab.tsx  @434media/founder

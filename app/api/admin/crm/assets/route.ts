@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { listAssets, deleteAsset } from "@/lib/firestore-assets"
 
 // Reusable media library API.
@@ -35,7 +35,7 @@ export async function GET(req: NextRequest): Promise<NextResponse> {
 }
 
 export async function DELETE(req: NextRequest): Promise<NextResponse> {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
 
   const id = req.nextUrl.searchParams.get("id")

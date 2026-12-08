@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { getLeadById } from "@/lib/firestore-leads"
 import { getDb } from "@/lib/firebase-admin"
 import { GATEWAY_TEXT_MODELS, APICallError } from "@/lib/ai-gateway-text"
@@ -35,7 +35,7 @@ async function requireAdmin() {
 }
 
 export async function POST(_req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

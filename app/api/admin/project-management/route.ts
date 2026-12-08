@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   getPMEventsFromFirestore,
   getPMEventByIdFromFirestore,
@@ -172,7 +172,7 @@ export async function PUT(request: NextRequest) {
 // DELETE - Delete item
 export async function DELETE(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status })
     }

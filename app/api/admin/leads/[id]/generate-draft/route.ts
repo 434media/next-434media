@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { generateGatewayText, GATEWAY_TEXT_MODELS } from "@/lib/ai-gateway-text"
 import { buildLeadOutreachPrompt } from "@/lib/lead-prompt"
 import { getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
@@ -23,7 +23,7 @@ async function requireAdmin() {
 // `draft_generated_at` back to the lead. Auto-flips status `new` → `ready`
 // since we now have something to send.
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

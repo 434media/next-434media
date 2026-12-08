@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   getAnnotations,
   createAnnotation,
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
 
 // POST /api/admin/analytics/annotations  body: { propertyId, date, label, note? }
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
 
 // DELETE /api/admin/analytics/annotations?id=<id>
 export async function DELETE(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

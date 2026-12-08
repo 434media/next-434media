@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { getDb, getNamedDb, NAMED_DATABASES } from "@/lib/firebase-admin"
 
 export const runtime = "nodejs"
@@ -67,7 +67,7 @@ interface AimsatxRow {
 // data; the dual-read can be removed in a follow-up PR once the AIM website
 // is rewired to write directly to the default DB via /api/public/email-signup.
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

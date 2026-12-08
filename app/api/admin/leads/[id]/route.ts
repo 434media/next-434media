@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
+import { LEAD_OWNER_FIELDS, changesAny, ownsRecord } from "@/lib/admin-roles"
 import { deleteLead, getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
 import { coldGateEditRefusal } from "@/lib/prospecting/scorer"
 import { markPartnerListMemberPromoted } from "@/lib/firestore-partner-list-members"
@@ -169,6 +170,17 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     return NextResponse.json({ error: "No updatable fields supplied" }, { status: 400 })
   }
 
+  // Role matrix (security log ADM-5): crm_only and interns may edit any lead, but reassign only their own, so a delete
+  // (own leads only) cannot be reached by taking a lead over.
+  if ("assigned_to" in patch && !(await hasFullAdmin(auth.session))) {
+    const current = await getLeadById(id)
+    if (!current) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
+    if (changesAny(current as unknown as Record<string, unknown>, patch as Record<string, unknown>, LEAD_OWNER_FIELDS) &&
+        !ownsRecord(auth.session, current.assigned_to, current.created_by)) {
+      return NextResponse.json({ error: "Forbidden: you can reassign only your own leads" }, { status: 403 })
+    }
+  }
+
   // The cold-outreach gate's inputs are locked (master 5.3): no moving a lead
   // onto or off a cold source, and no editing a cold lead's country or
   // location. 403, like the send routes' jurisdiction refusals. Warm leads
@@ -218,6 +230,10 @@ export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ id: str
   try {
     const existing = await getLeadById(id)
     if (!existing) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
+    // Role matrix (security log ADM-5): full admins delete any lead; crm_only and interns only their own.
+    if (!(await hasFullAdmin(auth.session)) && !ownsRecord(auth.session, existing.assigned_to, existing.created_by)) {
+      return NextResponse.json({ error: "Forbidden: you can delete only your own leads" }, { status: 403 })
+    }
     await deleteLead(id)
     // Undo the audience-side promotion backlink if this lead came from one, so
     // the source record returns to the audience as re-promotable.

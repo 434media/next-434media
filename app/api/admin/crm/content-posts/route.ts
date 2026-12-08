@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin, canSend, canRunContent } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, canSend, canRunContent, requireFullAdmin } from "@/lib/auth"
 import {
   getContentPosts,
   getContentPostById,
@@ -216,7 +216,7 @@ export async function PUT(request: NextRequest) {
 // DELETE - Delete a content post
 export async function DELETE(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },

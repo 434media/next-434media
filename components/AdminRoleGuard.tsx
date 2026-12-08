@@ -1,12 +1,9 @@
 "use client"
 
 import { useEffect, useState } from "react"
-import { useRouter } from "next/navigation"
+import { usePathname, useRouter } from "next/navigation"
 import { Shield, AlertCircle } from "lucide-react"
-
-// Mirrors AdminRole in lib/auth.ts — kept local because this is a client
-// component (lib/auth pulls in next/headers). Keep the two in sync.
-type AdminRole = 'crm_super_admin' | 'full_admin' | 'crm_only' | 'intern'
+import { adminPageRoles, type AdminRole } from "@/lib/admin-roles"
 
 interface User {
   email: string
@@ -18,7 +15,12 @@ interface User {
 
 interface AdminRoleGuardProps {
   children: React.ReactNode
-  allowedRoles: AdminRole[]
+  /**
+   * Defaults to the page's roles in ADMIN_PAGE_ROLES (lib/admin-roles.ts), the table the server gate reads too
+   * (security log ADM-6). A page that passes its own list must match the table; lib/__tests__/admin-route-roles.test.ts
+   * fails when they differ.
+   */
+  allowedRoles?: readonly AdminRole[]
   fallbackUrl?: string
 }
 
@@ -28,10 +30,12 @@ interface AdminRoleGuardProps {
  */
 export function AdminRoleGuard({ 
   children, 
-  allowedRoles,
+  allowedRoles: allowedRolesProp,
   fallbackUrl = "/admin"
 }: AdminRoleGuardProps) {
   const router = useRouter()
+  const pathname = usePathname()
+  const allowedRoles = allowedRolesProp ?? adminPageRoles(pathname ?? "") ?? []
   const [user, setUser] = useState<User | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   const [hasAccess, setHasAccess] = useState(false)
