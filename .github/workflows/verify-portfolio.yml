@@ -176,6 +176,8 @@ jobs:
       - run: tsx --test lib/__tests__/today.test.ts
       # Polí slice 1 (2026-11-21): the rule pass on the sweep, its founder-owned tasks and ledger entries, no duplicates.
       - run: tsx --test lib/__tests__/poli.test.ts
+      # To do = one work area (2026-12-08): Mine lists every open task assigned to the viewer, whoever opened it, once.
+      - run: tsx --test lib/__tests__/todo-mine.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
       - run: tsx --test lib/__tests__/one-work-area.test.ts
       # A repeat inquiry from the same person reaches the inbox; only a double submit (same message within a minute) collapses (2026-11-17).
