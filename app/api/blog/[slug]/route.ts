@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isWorkspaceEmail } from "@/lib/auth"
+import { requireFullAdmin } from "@/lib/auth"
 import { 
   getBlogPostByIdFromFirestore,
   getBlogPostBySlugFromFirestore,
@@ -8,20 +8,8 @@ import {
 } from "@/lib/firestore-blog"
 import type { UpdateBlogPostData } from "@/types/blog-types"
 
-// Check if user is authenticated and has workspace email
-async function requireAdmin() {
-  const session = await getSession()
-  
-  if (!session) {
-    return { error: "Unauthorized", status: 401 }
-  }
-  
-  if (!isWorkspaceEmail(session.email)) {
-    return { error: "Forbidden: Workspace email required", status: 403 }
-  }
-  
-  return { session }
-}
+// Admin access (drafts, writes) follows the role matrix (security log ADM-5): a full admin or a CRM super admin, the
+// same as the /admin/blog page gate. Public reads of published posts need no session.
 
 // GET - Fetch a specific blog post (public for published, admin for drafts)
 export async function GET(
@@ -42,7 +30,7 @@ export async function GET(
       
       // If found by ID but it's a draft, require admin access
       if (post && post.status === "draft") {
-        const authResult = await requireAdmin()
+        const authResult = await requireFullAdmin()
         if ("error" in authResult) {
           return NextResponse.json(
             { error: "Post not found" },
@@ -75,7 +63,7 @@ export async function PATCH(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
@@ -153,7 +141,7 @@ export async function DELETE(
   { params }: { params: Promise<{ slug: string }> }
 ) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
