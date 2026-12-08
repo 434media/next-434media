@@ -6,6 +6,8 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { assignedTaskRows, mineTaskRows } from "../core-model/waiting"
+import { defaultAssigneeFilter, isAssignedTo } from "../task-default-filter"
+import { plainServerError, responseError } from "../server-error"
 
 const TODAY = "2026-12-08"
 const POLI = { name: "Polí Example", email: "poli@example.test" }
@@ -89,4 +91,48 @@ test("the detail is the description's first non-empty line, capped", () => {
   assert.equal(row.detail, "First line")
   const [long] = assignedTaskRows([doc("e", { title: "E", assigned_to: "Polí Example", status: "to_do", description: "x".repeat(500) })], POLI, new Set(), TODAY)
   assert.equal(long.detail.length, 200)
+})
+
+// All tasks on To do (follow-ups from the ADM-5/6 preview test; founder, 2026-12-08: "Build both"): the board starts
+// on the viewer's own tasks only when they hold an open one, and a refused request shows the server's own reason.
+const boardTasks = [
+  { status: "to_do", assigned_to: "Founder" },
+  { status: "in_progress", assigned_to: "Polí", secondary_assigned_to: ["Ana"] },
+  { status: "completed", assigned_to: "CRM Only Tester" },
+]
+
+test("starts on the viewer's own tasks when they hold an open one", () => {
+  assert.equal(defaultAssigneeFilter(boardTasks, "Founder"), "Founder")
+  assert.equal(defaultAssigneeFilter(boardTasks, "Ana"), "Ana")
+})
+
+test("starts on everyone's tasks when the viewer has none open", () => {
+  assert.equal(defaultAssigneeFilter(boardTasks, "CRM Only Tester"), "all")
+  assert.equal(defaultAssigneeFilter(boardTasks, "Nobody"), "all")
+  assert.equal(defaultAssigneeFilter(boardTasks, ""), "all")
+  assert.equal(defaultAssigneeFilter(boardTasks, null), "all")
+  assert.equal(defaultAssigneeFilter([], "Founder"), "all")
+})
+
+test("matches primary and secondary assignees exactly, as the board's filter does", () => {
+  assert.ok(isAssignedTo({ assigned_to: "Founder" }, "Founder"))
+  assert.ok(isAssignedTo({ secondary_assigned_to: "Ana" }, "Ana"))
+  assert.ok(!isAssignedTo({ assigned_to: "founder" }, "Founder"))
+})
+
+test("the server's refusal reads as plain words", () => {
+  assert.equal(plainServerError("Forbidden: you can delete only your own tasks", "x"), "You can delete only your own tasks.")
+  assert.equal(plainServerError("Forbidden: you can reassign only your own tasks", "x"), "You can reassign only your own tasks.")
+  assert.equal(plainServerError("Forbidden: full admin access required", "x"), "Only a full admin can do this.")
+  assert.equal(plainServerError("Unauthorized", "x"), "Your session has ended. Sign in again.")
+  assert.equal(plainServerError("Forbidden: Admin access required", "x"), "You don't have access to this.")
+  assert.equal(plainServerError("Apollo rate limit hit.", "x"), "Apollo rate limit hit.")
+  assert.equal(plainServerError(undefined, "Couldn't delete the task."), "Couldn't delete the task.")
+  assert.equal(plainServerError("   ", "fallback"), "fallback")
+})
+
+test("a failed Response yields its reason, or the fallback when the body has none", async () => {
+  const refused = new Response(JSON.stringify({ error: "Forbidden: you can delete only your own tasks" }), { status: 403 })
+  assert.equal(await responseError(refused, "x"), "You can delete only your own tasks.")
+  assert.equal(await responseError(new Response("<html>", { status: 500 }), "Couldn't save."), "Couldn't save.")
 })

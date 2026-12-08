@@ -1,11 +1,12 @@
 "use client"
 
-import { useState, useEffect, type ReactNode } from "react"
+import { useState, useEffect, useRef, type ReactNode } from "react"
 import { useSearchParams, useRouter, usePathname } from "next/navigation"
 import { Toast, TasksView, TaskDetailDrawer } from "@/components/crm"
 import type { Client, Task, Toast as ToastType, CurrentUser, TaskAttachment } from "@/components/crm/types"
 import { useTaskHandlers, EMPTY_TASK_FORM } from "@/hooks/useTaskHandlers"
 import type { TaskFormData } from "@/hooks/useTaskHandlers"
+import { defaultAssigneeFilter } from "@/lib/task-default-filter"
 
 // All tasks on To do: every task as one list (founder, 2026-11-19: "approve list for Tasks"; tasks are not only deals).
 // It was its own page, /admin/tasks, until To do became the one work area (founder, 2026-12-08: "Approve"): now it is
@@ -149,13 +150,17 @@ export function TasksBoard({ showList, header }: {
     return () => clearTimeout(timer)
   }, [toast])
 
-  // Start on the signed-in person's own tasks, as the Opportunities tab did.
+  // Start on the signed-in person's own tasks, as the Opportunities tab did, but only when they have an open one;
+  // otherwise on everyone's (lib/task-default-filter.ts). Chosen once, after the tasks load, so it never overrides a
+  // filter the person picked.
+  const startingFilterChosen = useRef(false)
   useEffect(() => {
+    if (startingFilterChosen.current || isLoading) return
     if (!currentUser?.email || Object.keys(teamMembersMap).length === 0) return
-    const matchedName = teamMembersMap[currentUser.email.toLowerCase()]
-    if (matchedName) setAssigneeFilter(matchedName)
-    else if (currentUser.name) setAssigneeFilter(currentUser.name)
-  }, [currentUser, teamMembersMap])
+    startingFilterChosen.current = true
+    const viewerName = teamMembersMap[currentUser.email.toLowerCase()] || currentUser.name
+    setAssigneeFilter(defaultAssigneeFilter(tasks, viewerName))
+  }, [currentUser, teamMembersMap, isLoading, tasks])
 
   const replaceQuery = (mutate: (params: URLSearchParams) => void) => {
     const params = new URLSearchParams(searchParams?.toString() ?? "")

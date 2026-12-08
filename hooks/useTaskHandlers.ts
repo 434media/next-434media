@@ -1,6 +1,7 @@
 "use client"
 
 import { useState, type Dispatch, type SetStateAction } from "react"
+import { responseError } from "@/lib/server-error"
 import {
   TEAM_MEMBERS,
 } from "../components/crm/types"
@@ -222,14 +223,14 @@ export function useTaskHandlers({
         method: "DELETE",
         credentials: "include",
       })
-      if (!response.ok) throw new Error("Failed to delete task")
+      if (!response.ok) throw new Error(await responseError(response, "Couldn't delete the task."))
 
       setToast({ message: "Task deleted", type: "success" })
       setShowTaskModal(false)
       setSelectedTask(null)
       loadTasks()
-    } catch {
-      setToast({ message: "Failed to delete task", type: "error" })
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Couldn't delete the task.", type: "error" })
     } finally {
       setIsSavingTask(false)
     }
@@ -243,16 +244,21 @@ export function useTaskHandlers({
 
     const results = await Promise.allSettled(
       ids.map((id) =>
-        fetch(`/api/admin/crm/tasks?id=${id}`, { method: "DELETE", credentials: "include" }).then((r) => {
-          if (!r.ok) throw new Error(id)
+        fetch(`/api/admin/crm/tasks?id=${id}`, { method: "DELETE", credentials: "include" }).then(async (r) => {
+          if (!r.ok) throw new Error(await responseError(r, "Couldn't delete the task."))
         })
       )
     )
-    const failed = results.filter((r) => r.status === "rejected").length
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    const failed = rejected.length
+    // The first refusal's own reason, e.g. "You can delete only your own tasks."
+    const reason = rejected[0]?.reason instanceof Error ? ` ${rejected[0].reason.message}` : ""
     if (failed === 0) {
       setToast({ message: `${ids.length} task${ids.length === 1 ? "" : "s"} deleted`, type: "success" })
+    } else if (failed === ids.length) {
+      setToast({ message: `${failed === 1 ? "The task wasn't" : `None of the ${failed} tasks were`} deleted.${reason}`, type: "error" })
     } else {
-      setToast({ message: `Deleted ${ids.length - failed} of ${ids.length}; ${failed} failed`, type: "error" })
+      setToast({ message: `Deleted ${ids.length - failed} of ${ids.length}; ${failed} not deleted.${reason}`, type: "error" })
     }
     loadTasks()
   }
@@ -314,7 +320,7 @@ export function useTaskHandlers({
             comments: selectedTask.comments || [],
           }),
         })
-        if (!response.ok) throw new Error("Failed to create task")
+        if (!response.ok) throw new Error(await responseError(response, "Couldn't create the task."))
 
         const result = await response.json()
         const newTaskId = result.id || result.data?.id
@@ -381,7 +387,7 @@ export function useTaskHandlers({
             ...taskForm,
           }),
         })
-        if (!response.ok) throw new Error("Failed to update task")
+        if (!response.ok) throw new Error(await responseError(response, "Couldn't save the task."))
 
         const result = await response.json()
 
@@ -442,8 +448,11 @@ export function useTaskHandlers({
       } else {
         setTaskOpenedFromLinkedPanel(false)
       }
-    } catch {
-      setToast({ message: `Failed to ${!selectedTask.id ? "create" : "update"} task`, type: "error" })
+    } catch (err) {
+      setToast({
+        message: err instanceof Error ? err.message : `Couldn't ${!selectedTask.id ? "create" : "save"} the task.`,
+        type: "error",
+      })
     } finally {
       setIsSavingTask(false)
     }
@@ -666,7 +675,7 @@ export function useTaskHandlers({
         credentials: "include",
         body: JSON.stringify({ id: taskId, status: newStatus }),
       })
-      if (!response.ok) throw new Error("Failed to update status")
+      if (!response.ok) throw new Error(await responseError(response, "Couldn't update the status."))
 
       const result = await response.json()
       if (result.reactivated) {
@@ -677,9 +686,9 @@ export function useTaskHandlers({
         setToast({ message: "Status updated", type: "success" })
       }
       loadTasks()
-    } catch {
+    } catch (err) {
       console.error("Failed to update status")
-      setToast({ message: "Failed to update status", type: "error" })
+      setToast({ message: err instanceof Error ? err.message : "Couldn't update the status.", type: "error" })
       setTasks(prev => prev.map(t => t.id === taskId ? task : t))
     }
   }
@@ -709,7 +718,7 @@ export function useTaskHandlers({
         credentials: "include",
         body: JSON.stringify(updatePayload),
       })
-      if (!response.ok) throw new Error("Failed to update task")
+      if (!response.ok) throw new Error(await responseError(response, "Couldn't move the task."))
 
       setTasks(prev =>
         prev.map(t => {
@@ -728,8 +737,8 @@ export function useTaskHandlers({
           ? `Opportunity moved to ${disposition === "proposal" ? "Proposal" : "Closed Lost"} (DOC set to 25%)`
           : "Task moved"
       setToast({ message: successMessage, type: "success" })
-    } catch {
-      setToast({ message: "Failed to move task", type: "error" })
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Couldn't move the task.", type: "error" })
     }
   }
 

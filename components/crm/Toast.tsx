@@ -16,7 +16,9 @@ export function Toast({ toast }: ToastProps) {
           initial={{ opacity: 0, y: -20 }}
           animate={{ opacity: 1, y: 0 }}
           exit={{ opacity: 0, y: -20 }}
-          className={`fixed top-20 right-4 z-50 flex items-center gap-3 px-4 py-3 rounded-lg border shadow-lg ${
+          role="status"
+          aria-live="polite"
+          className={`fixed top-20 right-4 z-[80] flex items-center gap-3 px-4 py-3 rounded-lg border shadow-lg ${
             toast.type === "success"
               ? "bg-emerald-50 border-emerald-200 text-emerald-700"
               : toast.type === "error"
