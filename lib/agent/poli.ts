@@ -238,5 +238,5 @@ export function poliTodayLine(plan: PoliPlan, mode: PoliMode, now: string): Toda
   if (mode === "draft" && plan.raise.length) parts.push(`${plan.raise.length} more to raise on the next pass`)
   if (mode !== "proof" && plan.held.length) parts.push(`${plan.held.length} more held back`)
   parts.push(`Last true-up: ${plan.lastTrueUp ? whenShort(plan.lastTrueUp, now) : "none yet"}`)
-  return { key: "poli", tone: openTotal ? "late" : "info", title: "Polí", detail: parts.join(" · "), href: "/admin/tasks", linkLabel: "Tasks" }
+  return { key: "poli", tone: openTotal ? "late" : "info", title: "Polí", detail: parts.join(" · "), href: "/admin/todo?view=all", linkLabel: "All tasks" }
 }

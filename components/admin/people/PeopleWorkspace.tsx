@@ -8,7 +8,7 @@ import { DraftDrawer, dismissOutcome, type DraftItem } from "@/components/admin/
 import { InboxReplyModal } from "@/components/admin/people/InboxReplyModal"
 import { WaitingOnYou, type HeldArrival, type PoliRow } from "@/components/admin/people/WaitingOnYou"
 import { TodayCard } from "@/components/admin/people/TodayCard"
-import { waitingRows } from "@/lib/core-model/waiting"
+import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
@@ -106,7 +106,13 @@ async function api<T>(url: string, init?: RequestInit): Promise<T> {
  * `records`: the People page, the Inbox, People and Organizations. One workspace, so a draft or an arrival opens and is
  * decided the same way on both.
  */
-export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records" }) {
+export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }: {
+  view?: "todo" | "records"
+  /** To do's Mine / All tasks control, beside the title (components/admin/todo/TodoViews.tsx). */
+  switcher?: React.ReactNode
+  /** Bumped when a task opened from Mine closes, so Mine reads its tasks again. */
+  mineVersion?: number
+}) {
   const [tab, setTab] = useState<Tab>(view === "todo" ? "waiting" : "inbox")
   const [toast, setToast] = useState<Toast | null>(null)
   const [inbox, setInbox] = useState<InboxItem[] | null>(null)
@@ -126,6 +132,8 @@ export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records
   const [holds, setHolds] = useState<Map<string, HeldArrival>>(new Map())
   // Polí's open tasks (founder only; V1 item 4, Polí slice 1): To do rows that open on the Tasks page.
   const [poliRows, setPoliRows] = useState<PoliRow[]>([])
+  // Mine on To do: every open task assigned to the viewer, whoever opened it (founder, 2026-12-08). null until read.
+  const [assigned, setAssigned] = useState<AssignedTaskRow[] | null>(null)
   const [confirmingDismiss, setConfirmingDismiss] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentsLine | null>(null)
   // A phone arrival's dismissal is held for the undo window: once sent, nothing about it is left to restore.
@@ -197,6 +205,26 @@ export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records
       setToast({ type: "error", message: (e as Error).message })
     }
   }, [])
+  useEffect(() => {
+    if (view !== "todo") return
+    let live = true
+    void (async () => {
+      try {
+        const r = await api<{ tasks: AssignedTaskRow[] }>("/api/admin/todo/mine")
+        if (live) setAssigned(r.tasks ?? [])
+      } catch (e) {
+        if (!live) return
+        setAssigned([])
+        setToast({ type: "error", message: (e as Error).message })
+      }
+    })()
+    return () => {
+      live = false
+    }
+  }, [view, mineVersion])
+  // A Polí, security or saved-draft row is already on To do: its task is not listed a second time.
+  const mineTasks = useMemo(() => mineTaskRows(assigned ?? [], poliRows), [assigned, poliRows])
+
   useEffect(() => {
     void loadDrafts()
     void (async () => {
@@ -383,7 +411,7 @@ export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records
   )
 
   // The combined count: one per arrival, an arrival with a draft counted once (lib/core-model/waiting.ts).
-  const waitingCount = drafts && inbox ? waitingRows(drafts, inbox).length : undefined
+  const waitingCount = drafts && inbox && assigned ? waitingRows(drafts, inbox).length + poliRows.length + mineTasks.length : undefined
   const tabs: Array<{ id: Tab; label: string; icon: typeof Inbox; count?: number }> = [
     { id: "inbox", label: "Inbox", icon: Inbox, count: inbox?.length },
     { id: "people", label: "People", icon: Users, count: people?.length },
@@ -423,10 +451,13 @@ export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records
 
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         <div className="mb-5">
-          <h1 className="text-lg font-semibold text-neutral-900">{view === "todo" ? "To do" : "People"}</h1>
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <h1 className="text-lg font-semibold text-neutral-900">{view === "todo" ? "To do" : "People"}</h1>
+            {view === "todo" && switcher}
+          </div>
           <p className="mt-1 text-sm text-neutral-500">
             {view === "todo"
-              ? `Everything waiting on you: drafts to approve and arrivals to decide${typeof waitingCount === "number" ? ` (${waitingCount})` : ""}.`
+              ? `Everything waiting on you: drafts to approve, arrivals to decide and your tasks${typeof waitingCount === "number" ? ` (${waitingCount})` : ""}.`
               : "One record per person and per company. Every way in lands in the Inbox until someone decides what it is."}
           </p>
           {agents && (
@@ -491,13 +522,14 @@ export function PeopleWorkspace({ view = "records" }: { view?: "todo" | "records
           <WaitingOnYou
             drafts={drafts ?? []}
             inbox={shownInbox}
-            loading={drafts === null || inbox === null}
+            loading={drafts === null || inbox === null || (view === "todo" && assigned === null)}
             onOpen={setOpenDraft}
             onOpenArrival={setOpenActivity}
             actions={(item) => <TriageButtons item={item} busy={busy === item.activity.id} founder={founder} onTriage={triage} />}
             sourceLabel={(item) => `${SOURCE_LABEL[item.activity.source] ?? item.activity.source}${item.activity.channel ? ` · ${item.activity.channel}` : ""}`}
             holds={holds}
             poli={poliRows}
+            tasks={mineTasks}
             {...(founder ? { onDismissSolicitation: (item: InboxItem) => void dismissSolicitation(item) } : {})}
             dismissing={busy}
             confirmingDismiss={confirmingDismiss}

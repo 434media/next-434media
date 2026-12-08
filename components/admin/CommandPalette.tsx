@@ -70,7 +70,7 @@ const STATIC_ITEMS: CommandItem[] = [
     icon: CheckCircle2,
     section: "Quick actions",
     search: "create new task todo",
-    run: (router) => router.push("/admin/tasks?new=task"),
+    run: (router) => router.push("/admin/todo?view=all&new=task"),
   },
   {
     id: "create-content-post",
@@ -139,12 +139,12 @@ const STATIC_ITEMS: CommandItem[] = [
   },
   {
     id: "nav-tasks",
-    label: "Tasks",
+    label: "All tasks",
     hint: "Every task, with its owner, brand and due date",
     icon: CheckCircle2,
     section: "Navigate",
     search: "tasks task list assignments due",
-    run: (router) => router.push("/admin/tasks"),
+    run: (router) => router.push("/admin/todo?view=all"),
   },
   {
     id: "nav-people",
@@ -464,7 +464,7 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
         icon: CheckCircle2,
         section: "Tasks",
         search: `${label} ${assignee} ${status} ${refSearchText(t.ref)}`.toLowerCase(),
-        run: (router) => router.push(`/admin/tasks?openTask=${encodeURIComponent(t.id)}`),
+        run: (router) => router.push(`/admin/todo?openTask=${encodeURIComponent(t.id)}`),
       })
     }
 

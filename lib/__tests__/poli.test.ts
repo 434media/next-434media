@@ -234,7 +234,7 @@ test("Today's Polí line: open decisions, what is held back, and the last true-u
   const line = poliTodayLine(planPass(tasks, NOW), "draft", NOW)!
   assert.equal(line.key, "poli")
   assert.equal(line.tone, "late")
-  assert.equal(line.href, "/admin/tasks")
+  assert.equal(line.href, "/admin/todo?view=all")
   assert.equal(line.detail, "3 decisions for you (2 follow-ups, 1 who owns or when) · Last true-up: yesterday 8:02 AM")
   assert.equal(poliTodayLine(planPass([], NOW), "off", NOW), null)
   assert.equal(poliTodayLine(planPass([], NOW), "draft", NOW)!.detail, "No decisions waiting · Last true-up: none yet")
