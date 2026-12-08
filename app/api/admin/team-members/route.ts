@@ -4,6 +4,7 @@ import {
   getSession,
   isAuthorizedAdmin,
   isCrmSuperAdmin,
+  forgetRosterDecision,
   ownerEmails,
   type AdminRole,
 } from "@/lib/auth"
@@ -26,6 +27,8 @@ export interface TeamMember {
   role: AdminRole
   created_at: string
   updated_at: string
+  /** Set by "Sign out everywhere" (security log ADM-3): sessions signed in at or before it are refused. */
+  sessions_valid_after?: string
 }
 
 async function requireAdmin() {
@@ -232,6 +235,9 @@ export async function DELETE(request: Request) {
 }
 
 // PATCH — Update a team member. Super-admin only. Cannot demote self from super-admin.
+// `{ id, signOutEverywhere: true }` ends every session the member has open now, on every device (security log ADM-3):
+// it stamps `sessions_valid_after`, which getSession checks on its roster re-check. The member stays on the roster
+// and can sign in again. Applies on this server instance at once and on the others within a minute.
 export async function PATCH(request: Request) {
   try {
     const authResult = await requireSuperAdmin()
@@ -240,8 +246,9 @@ export async function PATCH(request: Request) {
     }
 
     const body = await request.json()
-    const { id, name, email, isActive, role, firstName, lastName, phone, squad } = body as {
+    const { id, name, email, isActive, role, firstName, lastName, phone, squad, signOutEverywhere } = body as {
       id?: string
+      signOutEverywhere?: boolean
       name?: string
       email?: unknown
       isActive?: boolean
@@ -287,6 +294,14 @@ export async function PATCH(request: Request) {
           { status: 400 },
         )
       }
+    }
+
+    if (signOutEverywhere === true) {
+      const at = new Date().toISOString()
+      await db.collection(TEAM_MEMBERS_COLLECTION).doc(id).update({ sessions_valid_after: at, updated_at: at })
+      if (targetEmail) forgetRosterDecision(targetEmail)
+      console.warn(`[PATCH /api/admin/team-members] ${authResult.session.email} signed ${targetEmail || id} out everywhere at ${at}`)
+      return NextResponse.json({ success: true, sessions_valid_after: at })
     }
 
     const updates: Partial<TeamMember> = { updated_at: new Date().toISOString() }
