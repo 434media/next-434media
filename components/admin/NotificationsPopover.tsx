@@ -114,8 +114,8 @@ export function NotificationsPopover() {
         // straight to the post via ?openContent= (the page reads it on load).
         router.push(`/admin/content?openContent=${encodeURIComponent(n.task_id)}`)
       } else {
-        // Tasks open on their own page, /admin/tasks, which reads ?openTask= on load.
-        router.push(`/admin/tasks?openTask=${encodeURIComponent(n.task_id)}`)
+        // A task opens in its drawer over To do, which reads ?openTask= (founder, 2026-12-08: To do = one work area).
+        router.push(`/admin/todo?openTask=${encodeURIComponent(n.task_id)}`)
       }
     }
     markAsRead([n.id])

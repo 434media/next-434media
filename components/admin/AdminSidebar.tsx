@@ -27,7 +27,6 @@ import {
   Globe,
   LayoutDashboard,
   ListTodo,
-  ListChecks,
   Palette,
   Landmark,
   Bot,
@@ -132,26 +131,15 @@ interface SidebarSection {
   items: SidebarEntry[]
 }
 
-// Pinned above the sections: To do first (the first screen after sign-in; founder, 2026-11-17), then Overview.
+// Pinned above the sections: To do first (the first screen after sign-in; founder, 2026-11-17), then Overview. To do is
+// the one work area (founder, 2026-12-08: "Approve"): Mine, and All tasks, which was the Tasks entry here.
 const TODO_ITEM: SidebarLink = {
   id: "todo",
   label: "To do",
   icon: ListTodo,
   href: "/admin/todo",
   matchPrefix: "/admin/todo",
-  description: "Everything waiting on you: drafts to approve and arrivals to decide",
-  roles: ["full_admin", "crm_only", "intern"],
-}
-
-// Tasks: every task as one list (founder, 2026-11-19: "approve list for Tasks"), pinned after To do and Overview
-// because tasks are not only deals. Same reach as Opportunities, where the list used to be a tab.
-const TASKS_ITEM: SidebarLink = {
-  id: "tasks",
-  label: "Tasks",
-  icon: ListChecks,
-  href: "/admin/tasks",
-  matchPrefix: "/admin/tasks",
-  description: "Every task, with its owner, brand and due date",
+  description: "Everything waiting on you, and every task",
   roles: ["full_admin", "crm_only", "intern"],
 }
 
@@ -433,7 +421,6 @@ export function AdminSidebar({
 
   const overviewVisible = canSee(OVERVIEW_ITEM)
   const todoVisible = canSee(TODO_ITEM)
-  const tasksVisible = canSee(TASKS_ITEM)
   // Filter each section's items by role, then drop any section left empty.
   const sections = SIDEBAR_SECTIONS.map((s) => ({
     ...s,
@@ -572,11 +559,10 @@ export function AdminSidebar({
 
       {/* Items */}
       <nav className="flex-1 overflow-y-auto py-2 px-2">
-        {(todoVisible || overviewVisible || tasksVisible) && (
+        {(todoVisible || overviewVisible) && (
           <div className="space-y-0.5">
             {todoVisible && renderEntry(TODO_ITEM)}
             {overviewVisible && renderEntry(OVERVIEW_ITEM)}
-            {tasksVisible && renderEntry(TASKS_ITEM)}
           </div>
         )}
 
