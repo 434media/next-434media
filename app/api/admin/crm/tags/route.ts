@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { getDb } from "@/lib/firebase-admin"
 import { createMailchimpTag } from "@/lib/mailchimp-analytics"
 
@@ -61,7 +61,7 @@ export async function GET() {
 // POST - Create a new CRM tag
 export async function POST(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
@@ -148,7 +148,7 @@ export async function POST(request: NextRequest) {
 // DELETE - Delete a CRM tag
 export async function DELETE(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },

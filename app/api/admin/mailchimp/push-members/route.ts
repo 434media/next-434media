@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   pushMembersToMailchimp,
   type MailchimpPushMember,
@@ -37,7 +37,7 @@ interface PushBody {
 // Existing members get tag-only updates. Returns counts + per-email errors so
 // the UI can show a partial-success summary.
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

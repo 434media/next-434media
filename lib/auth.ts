@@ -459,6 +459,15 @@ export async function requireFullAdmin(): Promise<
 }
 
 /**
+ * Whether a signed-in session holds full-admin powers (the role matrix, lib/admin-roles.ts): a full_admin or super admin
+ * role, or a super admin by the roster even on a stale role, as requireFullAdmin decides. For handlers that let
+ * crm_only and interns act on their own records and full admins on anyone's.
+ */
+export async function hasFullAdmin(session: User): Promise<boolean> {
+  return canSend(session.role) || (await isCrmSuperAdmin(session.email))
+}
+
+/**
  * Guard for any authenticated admin — INCLUDING interns / crm_only. Use for read
  * endpoints and intern-authorable surfaces (cohort board tasks, painpoints,
  * leads). Pair with requireFullAdmin for operator-only mutations.

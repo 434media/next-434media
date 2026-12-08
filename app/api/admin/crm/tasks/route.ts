@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
+import { TASK_OWNER_FIELDS, changesAny, ownsRecord } from "@/lib/admin-roles"
 import {
   getUnifiedTasks,
   getUnifiedTaskById,
@@ -120,6 +121,19 @@ export async function PUT(request: NextRequest) {
     const { id, owner: _owner, ...updates } = body
     void _owner // legacy field, ignored
 
+    // Role matrix (security log ADM-5): crm_only and interns may edit any task, but reassign only their own, so a delete
+    // (own tasks only) cannot be reached by taking a task over. Full admins may reassign anyone's.
+    const session = authResult.session
+    if (changesAny(null, updates, TASK_OWNER_FIELDS) && !(await hasFullAdmin(session))) {
+      const current = await getUnifiedTaskById(id)
+      // The stored task carries secondary_assigned_to and created_by, which the Task type leaves out.
+      const owners = current as unknown as Record<string, unknown> | null
+      if (owners && changesAny(owners, updates, TASK_OWNER_FIELDS) &&
+          !ownsRecord(session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by)) {
+        return NextResponse.json({ error: "Forbidden: you can reassign only your own tasks" }, { status: 403 })
+      }
+    }
+
     // Only persist back to the legacy master_list PRE-migration. Post-migration
     // the unified `crm_tasks` collection is authoritative; the master_list docs
     // are stale same-id duplicates, so routing edits there left the live
@@ -174,6 +188,9 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Task ID is required" }, { status: 400 })
     }
 
+    // Role matrix (security log ADM-5): full admins delete any task; crm_only and interns only their own.
+    const fullAdmin = await hasFullAdmin(authResult.session)
+
     // Only consult the legacy master_list PRE-migration. Post-migration the
     // unified `crm_tasks` collection is the source of truth, and the master_list
     // docs are stale duplicates that share the same ids — so the old
@@ -183,6 +200,9 @@ export async function DELETE(request: NextRequest) {
     if (!migrated) {
       const masterListItem = await getMasterListItemById(id)
       if (masterListItem) {
+        if (!fullAdmin) {
+          return NextResponse.json({ error: "Forbidden: full admin access required" }, { status: 403 })
+        }
         await deleteMasterListItem(id)
         return NextResponse.json({ success: true, message: "Task deleted", source: "master_list" })
       }
@@ -193,6 +213,10 @@ export async function DELETE(request: NextRequest) {
     const existing = await getUnifiedTaskById(id)
     if (!existing) {
       return NextResponse.json({ error: "Task not found" }, { status: 404 })
+    }
+    const owners = existing as unknown as Record<string, unknown>
+    if (!fullAdmin && !ownsRecord(authResult.session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by)) {
+      return NextResponse.json({ error: "Forbidden: you can delete only your own tasks" }, { status: 403 })
     }
     await deleteUnifiedTask(id)
     return NextResponse.json({ success: true, message: "Task deleted" })

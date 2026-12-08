@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { createGoal, getGoals, type GoalSource, type GoalPeriod } from "@/lib/firestore-goals"
 
 export const runtime = "nodejs"
@@ -45,7 +45,7 @@ export async function GET() {
 
 // POST /api/admin/analytics/goals — create a goal.
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

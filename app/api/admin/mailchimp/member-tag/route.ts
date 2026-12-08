@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { toggleMailchimpMemberTag } from "@/lib/mailchimp-analytics"
 
 export const runtime = "nodejs"
@@ -26,7 +26,7 @@ interface TagBody {
 // Toggle a single tag on a member. Body: { audienceId, email, tagName, state }.
 // state="active" adds the tag, "inactive" removes it.
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

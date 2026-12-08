@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { captureLeadFromProspecting } from "@/lib/firestore-leads"
 import type { ScoredPerson } from "@/lib/prospecting/scorer"
 import { coldOutreachJurisdiction } from "@/lib/prospecting/scorer"
@@ -58,7 +58,7 @@ async function requireAdmin() {
 }
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }

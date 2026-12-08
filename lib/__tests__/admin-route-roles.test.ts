@@ -1,0 +1,311 @@
+/**
+ * Offline. The admin role matrix (security log ADM-5 and ADM-6; founder decision 2026-12-08 on Entry 63, item F7).
+ *
+ * 1. Every handler under app/api/admin makes an explicit role choice. A handler on plain requireAdmin (or a bare
+ *    getSession) admits every role, crm_only and interns included, so it must be listed in PLAIN below with a reason.
+ *    A new plain handler fails this test until someone adds it here, in a pull request the founder reviews (lane 2).
+ *    An entry whose handler is gone or no longer plain fails too, so the list stays exact.
+ * 2. The destructive, external and paid handlers the matrix moved call requireFullAdmin; the own-record ones check
+ *    ownership. MOVED and OWNERSHIP below are the list in the pull request.
+ * 3. Pages: every ADMIN_PAGE_ROLES entry narrower than all roles has a server gate (a layout.tsx calling gateAdminPage
+ *    with its path), founder pages call the founder guard, and every page's AdminRoleGuard roles match the table.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
+import { join, relative, sep } from "node:path"
+import { ADMIN_PAGE_ROLES, adminPageRoles, canOpenAdminPage, changesAny, ownsRecord } from "../admin-roles"
+
+const ROOT = join(__dirname, "..", "..")
+const API = join(ROOT, "app", "api", "admin")
+const PAGES = join(ROOT, "app", "admin")
+const METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
+
+/** A guard that narrows who may act: a role, the founder, the content permission, or ownership (hasFullAdmin). */
+const STRONG = /\b(requireFullAdmin|requireSuperAdmin|requireFounder|requireSendCapable|requireContentRunner|requireContactsOwner|requireStaff|hasFullAdmin|isCrmSuperAdmin|canRunContent|canSend|isOwnerEmail|founderPageAccess)\s*\(/
+/** A guard that admits every signed-in role. */
+const PLAIN_GUARD = /\b(requireAdmin|getSession|getSessionWithExpiry)\s*\(/
+
+// Reasons a handler may stay open to every role.
+const READ = "a read: every role reads (F7)"
+const CREATE = "creates a record: crm_only and interns keep create (F7); not destructive, external or paid"
+const EDIT = "edits a record: crm_only and interns keep edit (F7); not destructive, external or paid"
+const SELF = "acts only on the caller's own profile or notifications"
+const NOTIFY = "an internal notice to a team member about a task assignment or comment, sent as part of task work"
+const ASK = "the Ask panel: the person's own admin-ask permission and the Agents page switch decide (lib/ask/policy.ts)"
+const OWN_GUARD = "its own guard, requireAuth: a full admin session or CRON_SECRET (role matrix)"
+const CANVA = "guarded inside lib/canva-connect.ts: super admin only, production only"
+
+/** Handlers on plain requireAdmin / getSession, each with the reason it is open to every role. */
+const PLAIN: Record<string, string> = {
+  "analytics/annotations GET": READ,
+  "analytics/goals GET": READ,
+  "analytics/goals/evaluate GET": READ,
+  "ask GET": READ,
+  "ask POST": ASK,
+  "ask/confirm POST": ASK,
+  "ask/undo POST": ASK,
+  "audiences/partner-list-members GET": READ,
+  "audiences/partner-list-members POST": CREATE,
+  "audiences/partner-list-members/[id] GET": READ,
+  "audiences/partner-list-members/[id] PATCH": EDIT,
+  "core/activities POST": CREATE,
+  "core/affiliations POST": CREATE,
+  "core/inbox GET": READ,
+  "core/inbox/[activityId]/triage POST": CREATE,
+  "core/inbox/[activityId]/triage/undo POST": CREATE,
+  "core/organizations GET": READ,
+  "core/organizations POST": CREATE,
+  "core/organizations/[id] GET": READ,
+  "core/organizations/[id] PATCH": EDIT,
+  "core/people GET": READ,
+  "core/people POST": CREATE,
+  "core/people/[id] GET": READ,
+  "core/people/[id] PATCH": EDIT,
+  "crm GET": READ,
+  "crm/assets GET": READ,
+  "crm/brand-goals GET": READ,
+  "crm/builders GET": READ,
+  "crm/clients GET": READ,
+  "crm/clients POST": CREATE,
+  "crm/clients/[id]/360 GET": READ,
+  "crm/cohort-tasks GET": READ,
+  "crm/cohort-tasks POST": CREATE,
+  "crm/cohort-tasks/[id]/comment POST": CREATE,
+  "crm/cohorts GET": READ,
+  "crm/content-posts GET": READ,
+  "crm/content-posts POST": CREATE,
+  "crm/content-posts/ingest-asset POST": EDIT,
+  "crm/content-posts/models GET": READ,
+  "crm/decks GET": READ,
+  "crm/decks POST": CREATE,
+  "crm/decks/[id] GET": READ,
+  "crm/decks/[id] PATCH": EDIT,
+  "crm/generate-asset GET": READ,
+  "crm/notifications GET": READ,
+  "crm/notifications PATCH": SELF,
+  "crm/notifications POST": NOTIFY,
+  "crm/opportunities GET": READ,
+  "crm/painpoints GET": READ,
+  "crm/painpoints POST": CREATE,
+  "crm/pm-records GET": READ,
+  "crm/pm-records POST": CREATE,
+  "crm/pm-records PUT": EDIT,
+  "crm/sales-reps GET": READ,
+  "crm/sales-reps POST": CREATE,
+  "crm/sales-reps PUT": EDIT,
+  "crm/tags GET": READ,
+  "crm/tasks GET": READ,
+  "crm/tasks POST": CREATE,
+  "email-lists-firestore GET": READ,
+  "event-registrations GET": READ,
+  "event-registrations PATCH": EDIT,
+  "event-registrations POST": CREATE,
+  "events GET": READ,
+  "events POST": CREATE,
+  "events-aims GET": READ,
+  "events-aims POST": CREATE,
+  "events-aims/[id] GET": READ,
+  "events-aims/[id] PUT": EDIT,
+  "events/[id] GET": READ,
+  "events/[id] PATCH": EDIT,
+  "events/summary GET": READ,
+  "followups GET": READ,
+  "instagram/attributed-leads GET": READ,
+  "kpis/email-benchmarks GET": READ,
+  "kpis/funnel GET": READ,
+  "kpis/lead-quality GET": READ,
+  "leads GET": READ,
+  "leads POST": CREATE,
+  "leads/[id] GET": READ,
+  "leads/[id]/convert POST": CREATE,
+  "leads/import-partner-list POST": CREATE,
+  "leads/promote-from-audience POST": CREATE,
+  "mailchimp/member GET": READ,
+  "mailchimp/subscriber-map GET": READ,
+  "mailchimp/sync-audit GET": READ,
+  "migrate-partner-leads-to-audience POST": OWN_GUARD,
+  "owned-meta/canva/callback GET": CANVA,
+  "owned-meta/canva/connect GET": CANVA,
+  "profile GET": SELF,
+  "profile PATCH": SELF,
+  "project-management GET": READ,
+  "project-management POST": CREATE,
+  "project-management PUT": EDIT,
+  "prospecting/budget GET": READ,
+  "sops GET": READ,
+  "sops POST": CREATE,
+  "sops PUT": EDIT,
+  "submissions/bulk-convert-leads POST": CREATE,
+  "submissions/cross-source-dupes GET": READ,
+  "submissions/inbox GET": READ,
+  "submissions/states GET": READ,
+  "submissions/states POST": CREATE,
+  "submissions/states/bulk POST": CREATE,
+  "team-members GET": READ,
+  "todo/mine GET": READ,
+}
+
+/** Moved to requireFullAdmin by the F7 matrix: destructive, external (Mailchimp, migrations) and paid (Apollo, models). */
+const MOVED = [
+  "analytics/annotations POST", "analytics/annotations DELETE", "analytics/goals POST", "analytics/goals/[id] PATCH",
+  "analytics/goals/[id] DELETE", "audiences/partner-list-members/[id] DELETE", "crm/assets DELETE", "crm/clients DELETE",
+  "crm/content-posts DELETE", "crm/decks/[id] DELETE", "crm/pm-records DELETE", "crm/sales-reps DELETE", "crm/tags DELETE",
+  "crm/tags POST", "crm/tasks/delete-team DELETE", "email-lists-firestore DELETE", "event-registrations DELETE",
+  "events-aims/[id] DELETE", "events/[id] DELETE", "project-management DELETE", "sops DELETE",
+  "email-signups/migrate-aimsatx POST", "email-signups/rollback-aimsatx-migration POST", "mailchimp/member-tag POST",
+  "mailchimp/push-members POST", "prospecting/approve POST", "prospecting/reveal POST", "prospecting/search POST",
+  "prospecting/translate POST", "leads/[id]/research POST", "leads/[id]/generate-draft POST", "crm/generate-asset POST",
+]
+
+/** Open to every role for the caller's own records; full admins act on anyone's (hasFullAdmin + ownsRecord). */
+const OWNERSHIP = [
+  "crm/tasks PUT", "crm/tasks DELETE", "leads/[id] PATCH", "leads/[id] DELETE", "crm/cohort-tasks PATCH",
+  "crm/cohort-tasks DELETE",
+]
+
+function files(dir: string, name: RegExp): string[] {
+  return readdirSync(dir).flatMap((n) => {
+    const p = join(dir, n)
+    if (statSync(p).isDirectory()) return files(p, name)
+    return name.test(n) ? [p] : []
+  })
+}
+
+/** The body of the function whose parameter list opens at `from`: brace-matched, skipping strings and comments. */
+function bodyFrom(src: string, from: number): string {
+  let i = src.indexOf("(", from)
+  for (let depth = 0; i < src.length; i++) {
+    if (src[i] === "(") depth++
+    else if (src[i] === ")" && --depth === 0) break
+  }
+  const open = src.indexOf("{", i)
+  let depth = 0
+  for (let k = open; k < src.length; k++) {
+    const c = src[k]
+    if (c === '"' || c === "'" || c === "`") {
+      for (k++; k < src.length && src[k] !== c; k++) if (src[k] === "\\") k++
+      continue
+    }
+    if (c === "/" && src[k + 1] === "/") { k = src.indexOf("\n", k); if (k < 0) break; continue }
+    if (c === "/" && src[k + 1] === "*") { k = src.indexOf("*/", k + 2) + 1; continue }
+    if (c === "{") depth++
+    else if (c === "}" && --depth === 0) return src.slice(open, k + 1)
+  }
+  return src.slice(open)
+}
+
+type Handler = { key: string; body: string | null }
+function handlers(): Handler[] {
+  const out: Handler[] = []
+  for (const file of files(API, /^route\.(ts|tsx)$/)) {
+    const route = relative(API, file).split(sep).slice(0, -1).join("/") || "."
+    const src = readFileSync(file, "utf8")
+    const fn = new RegExp(`export\\s+async\\s+function\\s+(${METHODS})\\s*\\(`, "g")
+    for (let m; (m = fn.exec(src)); ) out.push({ key: `${route} ${m[1]}`, body: bodyFrom(src, m.index) })
+    const other = new RegExp(`export\\s+(?:const|let|var)\\s+(${METHODS})\\b|export\\s*\\{[^}]*\\b(${METHODS})\\b`, "g")
+    for (let m; (m = other.exec(src)); ) out.push({ key: `${route} ${m[1] || m[2]}`, body: null })
+  }
+  return out
+}
+
+const ALL = handlers()
+const isStrong = (h: Handler) => h.body !== null && STRONG.test(h.body)
+
+test("the scan finds the admin API", () => {
+  assert.ok(ALL.length > 200, `only ${ALL.length} handlers found`)
+})
+
+test("every admin handler makes an explicit role choice: a narrowing guard, or a reasoned PLAIN entry", () => {
+  const unexplained = ALL.filter((h) => !isStrong(h) && !(h.key in PLAIN)).map((h) =>
+    `${h.key}${h.body === null ? " (not a plain async function)" : PLAIN_GUARD.test(h.body) ? " (plain requireAdmin)" : " (no guard found)"}`,
+  )
+  assert.deepEqual(unexplained, [], "add a role guard (lib/admin-roles.ts), or list the handler in PLAIN with a reason")
+})
+
+test("every PLAIN entry is a live handler that is still plain, with a reason", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const [key, reason] of Object.entries(PLAIN)) {
+    const h = byKey.get(key)
+    assert.ok(h, `${key}: no such handler; remove the entry`)
+    assert.ok(!isStrong(h), `${key}: now guarded; remove the entry`)
+    assert.ok(reason && reason.length > 10, `${key}: give a reason`)
+  }
+})
+
+test("the destructive, external and paid handlers call requireFullAdmin", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const key of MOVED) {
+    const h = byKey.get(key)
+    assert.ok(h?.body, `${key}: not found`)
+    assert.match(h.body, /\bawait\s+requireFullAdmin\(\)/, key)
+    assert.doesNotMatch(h.body, /\bawait\s+requireAdmin\(\)/, `${key}: still calls requireAdmin`)
+  }
+})
+
+test("own-record handlers check ownership for anyone below full admin", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const key of OWNERSHIP) {
+    const h = byKey.get(key)
+    assert.ok(h?.body, `${key}: not found`)
+    assert.match(h.body, /hasFullAdmin\(/, key)
+    assert.match(h.body, /ownsRecord\(/, key)
+  }
+})
+
+test("ownsRecord matches the caller by email or name, in any owner field, ignoring case", () => {
+  const me = { email: "staffer@workspace.test", name: "Sam Staffer" }
+  assert.equal(ownsRecord(me, "STAFFER@workspace.test"), true)
+  assert.equal(ownsRecord(me, "Someone", ["Other", " sam staffer "]), true)
+  assert.equal(ownsRecord(me, "Someone", undefined, null, ["Other"]), false)
+  assert.equal(ownsRecord({ email: "", name: "" }, ""), false)
+})
+
+test("changesAny ignores an owner field sent back unchanged", () => {
+  const task = { assigned_to: "Sam", secondary_assigned_to: ["A"], created_by: "Sam" }
+  assert.equal(changesAny(task, { assigned_to: "Sam", secondary_assigned_to: ["A"], title: "x" }, ["assigned_to", "secondary_assigned_to"]), false)
+  assert.equal(changesAny(task, { assigned_to: "Pat" }, ["assigned_to"]), true)
+  assert.equal(changesAny(task, { title: "x" }, ["assigned_to"]), false)
+})
+
+test("page roles: longest path wins, super admin opens everything but founder pages", () => {
+  assert.deepEqual(adminPageRoles("/admin/feed-form"), ["full_admin", "intern"])
+  assert.deepEqual(adminPageRoles("/admin/feed-form/preview/abc"), ["full_admin"])
+  assert.deepEqual(adminPageRoles("/admin/analytics-web"), ["full_admin", "intern"])
+  assert.equal(canOpenAdminPage("crm_only", "/admin/blog"), false)
+  assert.equal(canOpenAdminPage("crm_only", "/admin/leads"), true)
+  assert.equal(canOpenAdminPage("crm_only", "/admin/leads/import-partner-list"), true)
+  assert.equal(canOpenAdminPage("intern", "/admin/leads/import-partner-list"), false)
+  assert.equal(canOpenAdminPage("crm_super_admin", "/admin/opportunities/settings"), true)
+  assert.equal(canOpenAdminPage("full_admin", "/admin/opportunities/settings"), false)
+  assert.equal(canOpenAdminPage("crm_super_admin", "/admin/finance"), false)
+  assert.equal(canOpenAdminPage("crm_super_admin", "/elsewhere"), false)
+})
+
+test("every page narrower than all roles has a server gate in its folder's layout", () => {
+  for (const [path, roles] of Object.entries(ADMIN_PAGE_ROLES)) {
+    if (path === "/admin") continue
+    const dir = join(ROOT, "app", ...path.split("/").filter(Boolean))
+    if (roles === "founder") {
+      const page = readFileSync(join(dir, "page.tsx"), "utf8")
+      const proxy = readFileSync(join(ROOT, "proxy.ts"), "utf8")
+      assert.ok(/founderPageAccess\(/.test(page) || proxy.includes(path), `${path}: founder page without the founder guard`)
+      continue
+    }
+    const layout = join(dir, "layout.tsx")
+    assert.ok(existsSync(layout), `${path}: no layout.tsx with gateAdminPage`)
+    assert.ok(readFileSync(layout, "utf8").includes(`gateAdminPage("${path}")`), `${path}: layout does not call gateAdminPage("${path}")`)
+  }
+})
+
+test("every page's AdminRoleGuard roles match the shared table", () => {
+  for (const file of files(PAGES, /^page\.tsx$/)) {
+    const route = "/" + relative(join(ROOT, "app"), file).split(sep).slice(0, -1).join("/")
+    const src = readFileSync(file, "utf8")
+    for (const m of src.matchAll(/allowedRoles=\{\[([^\]]*)\]\}|useAdminAccess\(\[([^\]]*)\]\)/g)) {
+      const listed = (m[1] ?? m[2]).split(",").map((s) => s.trim().replace(/["']/g, "")).filter(Boolean).sort()
+      const expected = [...(adminPageRoles(route) ?? [])].sort()
+      assert.deepEqual(listed, expected, `${route}: AdminRoleGuard lists ${listed.join(", ")}, the table says ${expected.join(", ")}`)
+    }
+  }
+})

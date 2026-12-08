@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, hasFullAdmin, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   getClients,
   getClientById,
@@ -165,6 +165,13 @@ export async function PUT(request: NextRequest) {
     // transition (not on subsequent re-saves of an already-won opportunity).
     const before = await getClientById(id)
 
+    // Role matrix (security log ADM-5): only full admins change an opportunity's pitch value. The drawer sends the whole
+    // record on save, so an unchanged value passes.
+    const pitchChanged = "pitch_value" in updates && Number(updates.pitch_value || 0) !== Number(before?.pitch_value || 0)
+    if (pitchChanged && !(await hasFullAdmin(authResult.session))) {
+      return NextResponse.json({ error: "Forbidden: only a full admin can change the pitch value" }, { status: 403 })
+    }
+
     const client = await updateClient(id, updates)
 
     // Fire-and-forget GA4 server-side event when an opportunity transitions to closed_won: the highest-value event in
@@ -184,7 +191,7 @@ export async function PUT(request: NextRequest) {
 // DELETE - Delete a client
 export async function DELETE(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
