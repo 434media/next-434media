@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState, type ReactNode } from "react"
 import Link from "next/link"
 import {
   Search,
@@ -19,6 +19,7 @@ import {
 } from "lucide-react"
 import { LinkedinIcon } from "@/components/icons/LinkedinIcon"
 import { AdminRoleGuard } from "@/components/AdminRoleGuard"
+import { plainServerError } from "@/lib/server-error"
 import { LeadsTabs } from "@/components/crm/LeadsTabs"
 import { HowItWorks } from "@/components/admin/HowItWorks"
 import type { ScoredPerson } from "@/lib/prospecting/scorer"
@@ -182,6 +183,10 @@ export default function ProspectPage() {
   const [candidates, setCandidates] = useState<ScoredPerson[]>([])
   const [revealingIds, setRevealingIds] = useState<Set<string>>(new Set())
   const [error, setError] = useState<RequestError | null>(null)
+  const errorRef = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    if (error) errorRef.current?.scrollIntoView({ behavior: "smooth", block: "nearest" })
+  }, [error])
   // Selection + approval state
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [isApproving, setIsApproving] = useState(false)
@@ -316,7 +321,7 @@ export default function ProspectPage() {
       })
       const data = await res.json()
       if (!res.ok || !data?.success) {
-        setApprovalToast({ message: data?.error || "Reveal failed — see console", type: "error" })
+        setApprovalToast({ message: plainServerError(data?.error, "Reveal failed — see console"), type: "error" })
         return
       }
       if (!data.revealed) {
@@ -377,7 +382,7 @@ export default function ProspectPage() {
       const data = (await res.json()) as ApprovalResponse | { error: string }
       if (!res.ok || !("success" in data)) {
         setApprovalToast({
-          message: ("error" in data && data.error) || "Approval failed — see console",
+          message: plainServerError("error" in data ? data.error : undefined, "Approval failed — see console"),
           type: "error",
         })
         return
@@ -492,6 +497,40 @@ export default function ProspectPage() {
             </div>
           </section>
 
+          {/* The error sits right under the prompt and scrolls into view, so a refusal (e.g. a 403 for a role without
+              prospecting) is seen where the action was taken, not below the examples. */}
+          {error && (
+            <section ref={errorRef} role="alert" className="bg-red-50 border border-red-200 rounded-xl p-5">
+              <div className="flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
+                <div className="flex-1 min-w-0">
+                  <p className="text-[13px] font-medium text-red-800">{plainServerError(error.error, "Something went wrong.")}</p>
+                  {error.source && (
+                    <p className="text-[11px] text-red-600 mt-1">
+                      Source: {error.source}
+                      {error.code && <> · {error.code}</>}
+                    </p>
+                  )}
+                  {error.code === "plan-blocked" && (
+                    <p className="text-[12px] text-red-700 mt-2 leading-relaxed">
+                      The Apollo Free plan blocks this endpoint. Upgrade to Basic at{" "}
+                      <a href="https://app.apollo.io/#/settings/plans" target="_blank" rel="noopener noreferrer" className="underline">
+                        Apollo plan settings
+                      </a>.
+                    </p>
+                  )}
+                  {error.code === "budget-exceeded" && (
+                    <p className="text-[12px] text-red-700 mt-2 leading-relaxed">
+                      Hit the local budget cap (<code className="bg-red-100 px-1 rounded">APOLLO_DAILY_CAP</code>
+                      {" / "}<code className="bg-red-100 px-1 rounded">APOLLO_MONTHLY_CAP</code>).
+                      Wait for reset, raise the cap in env, or upgrade your Apollo plan.
+                    </p>
+                  )}
+                </div>
+              </div>
+            </section>
+          )}
+
           {/* Example prompts (only before a draft/result exists) */}
           {!draft && !result && !ambiguityNote && !isTranslating && (
             <section>
@@ -521,38 +560,6 @@ export default function ProspectPage() {
             <section className="bg-white rounded-xl border border-neutral-200 p-8 text-center">
               <Loader2 className="w-6 h-6 animate-spin text-neutral-300 mx-auto mb-3" />
               <p className="text-[13px] text-neutral-500">Translating your prompt into filters…</p>
-            </section>
-          )}
-
-          {error && (
-            <section className="bg-red-50 border border-red-200 rounded-xl p-5">
-              <div className="flex items-start gap-2">
-                <AlertCircle className="w-4 h-4 text-red-500 mt-0.5 shrink-0" />
-                <div className="flex-1 min-w-0">
-                  <p className="text-[13px] font-medium text-red-800">{error.error}</p>
-                  {error.source && (
-                    <p className="text-[11px] text-red-600 mt-1">
-                      Source: {error.source}
-                      {error.code && <> · {error.code}</>}
-                    </p>
-                  )}
-                  {error.code === "plan-blocked" && (
-                    <p className="text-[12px] text-red-700 mt-2 leading-relaxed">
-                      The Apollo Free plan blocks this endpoint. Upgrade to Basic at{" "}
-                      <a href="https://app.apollo.io/#/settings/plans" target="_blank" rel="noopener noreferrer" className="underline">
-                        Apollo plan settings
-                      </a>.
-                    </p>
-                  )}
-                  {error.code === "budget-exceeded" && (
-                    <p className="text-[12px] text-red-700 mt-2 leading-relaxed">
-                      Hit the local budget cap (<code className="bg-red-100 px-1 rounded">APOLLO_DAILY_CAP</code>
-                      {" / "}<code className="bg-red-100 px-1 rounded">APOLLO_MONTHLY_CAP</code>).
-                      Wait for reset, raise the cap in env, or upgrade your Apollo plan.
-                    </p>
-                  )}
-                </div>
-              </div>
             </section>
           )}
 

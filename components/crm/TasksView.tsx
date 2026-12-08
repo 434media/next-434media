@@ -354,6 +354,11 @@ export function TasksView({
             className="h-9 px-3 rounded-md bg-white ring-1 ring-neutral-200 text-sm text-neutral-700 focus:outline-none focus:ring-neutral-400 min-w-40"
           >
             <option value="all">All assignees</option>
+            {/* The filter in force stays in the menu even when nobody holds a task under that name any more, so the
+                menu always shows what the list is filtered by. */}
+            {assigneeFilter !== "all" && !uniqueAssignees.includes(assigneeFilter) && (
+              <option value={assigneeFilter}>{assigneeFilter}</option>
+            )}
             {uniqueAssignees.map((assignee) => (
               <option key={assignee} value={assignee}>{assignee}</option>
             ))}
