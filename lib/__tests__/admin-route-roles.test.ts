@@ -143,6 +143,7 @@ const PLAIN: Record<string, string> = {
   "submissions/states POST": CREATE,
   "submissions/states/bulk POST": CREATE,
   "team-members GET": READ,
+  "todo/mine GET": READ,
 }
 
 /** Moved to requireFullAdmin by the F7 matrix: destructive, external (Mailchimp, migrations) and paid (Apollo, models). */
