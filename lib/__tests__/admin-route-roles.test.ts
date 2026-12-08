@@ -309,3 +309,26 @@ test("every page's AdminRoleGuard roles match the shared table", () => {
     }
   }
 })
+
+/**
+ * Admin access outside app/api/admin. The blog API serves the public site (published posts, no session) and the
+ * /admin/blog editor (drafts and writes). Its admin paths follow the role matrix with requireFullAdmin, the same roles
+ * as the /admin/blog page gate, not a workspace-domain check that ignores the roster role.
+ */
+const ADMIN_OUTSIDE_API: Record<string, string[]> = {
+  "app/api/blog/route.ts": ["GET", "POST"],
+  "app/api/blog/[slug]/route.ts": ["GET", "PATCH", "DELETE"],
+}
+
+test("the blog API's admin paths call requireFullAdmin and nothing weaker", () => {
+  for (const [file, methods] of Object.entries(ADMIN_OUTSIDE_API)) {
+    const src = readFileSync(join(ROOT, file), "utf8")
+    for (const method of methods) {
+      const at = src.search(new RegExp(`export\\s+async\\s+function\\s+${method}\\s*\\(`))
+      assert.ok(at >= 0, `${file} ${method}: not found`)
+      assert.ok(/\brequireFullAdmin\s*\(/.test(bodyFrom(src, at)), `${file} ${method}: admin path without requireFullAdmin`)
+    }
+    assert.ok(!/\b(isWorkspaceEmail|getSession|requireAdmin)\s*\(/.test(src), `${file}: a guard weaker than requireFullAdmin`)
+  }
+  assert.deepEqual(adminPageRoles("/admin/blog"), ["full_admin"], "/admin/blog: the page's roles changed; recheck the API")
+})

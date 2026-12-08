@@ -1,25 +1,13 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isWorkspaceEmail } from "@/lib/auth"
+import { requireFullAdmin } from "@/lib/auth"
 import { 
   getBlogPostsFromFirestore, 
   createBlogPostInFirestore
 } from "@/lib/firestore-blog"
 import type { CreateBlogPostData, BlogFilters } from "@/types/blog-types"
 
-// Check if user is authenticated and has workspace email
-async function requireAdmin() {
-  const session = await getSession()
-  
-  if (!session) {
-    return { error: "Unauthorized", status: 401 }
-  }
-  
-  if (!isWorkspaceEmail(session.email)) {
-    return { error: "Forbidden: Workspace email required", status: 403 }
-  }
-  
-  return { session }
-}
+// Admin access (drafts, writes) follows the role matrix (security log ADM-5): a full admin or a CRM super admin, the
+// same as the /admin/blog page gate. Public reads of published posts need no session.
 
 // GET - Fetch all blog posts (supports both admin and public access)
 export async function GET(request: NextRequest) {
@@ -29,7 +17,7 @@ export async function GET(request: NextRequest) {
     
     // For admin access (includeAll), check authentication
     if (includeAll) {
-      const authResult = await requireAdmin()
+      const authResult = await requireFullAdmin()
       if ("error" in authResult) {
         return NextResponse.json(
           { error: authResult.error },
@@ -75,7 +63,7 @@ export async function GET(request: NextRequest) {
 // POST - Create a new blog post (admin only)
 export async function POST(request: NextRequest) {
   try {
-    const authResult = await requireAdmin()
+    const authResult = await requireFullAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
