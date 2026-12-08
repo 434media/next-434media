@@ -278,6 +278,9 @@ jobs:
       # the Mailchimp analytics route behind requireAdmin, the roster re-checked on every session read, and every
       # BotID-guarded route in the client protect list with the guard failing closed.
       - run: tsx --test lib/__tests__/security-sweep-2026-10-29.test.ts
+      # Sign out everywhere (security log ADM-3): a roster cut-off, sessions_valid_after, refuses every cookie signed in
+      # before it on the roster re-check, owners included; the person stays on the roster and can sign in again.
+      - run: tsx --test lib/__tests__/session-revocation.test.ts
       # /api/parse-event behind the admin gate (security log PSM-1): requireAdmin first, no wildcard CORS, one caller.
       - run: tsx --test lib/__tests__/parse-event-gated.test.ts
       # Backlog close-out 2026-11-21: the admin session ignores cross-site and sibling-subdomain requests (ADM-14); the

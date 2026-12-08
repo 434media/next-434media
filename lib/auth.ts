@@ -2,7 +2,8 @@ import { cookies, headers } from 'next/headers'
 import { crossSiteRefused } from './fetch-metadata'
 import { ADMIN_ROLES, SESSION_COOKIE, parseSessionCookieWithExpiry, sessionLifetime, signPayload } from './session-cookie'
 import type { AdminRole, AuthProvider, User } from './session-cookie'
-import { applyRosterDecision, createRosterChecker } from './session-roster'
+import { applyRosterDecision, createRosterChecker, sessionsValidAfterOf, signedInAt } from './session-roster'
+import type { RosterDecision } from './session-roster'
 import { ownerEmailsVariable } from './preview-auth'
 
 export type { AdminRole, AuthProvider, User } from './session-cookie'
@@ -100,10 +101,12 @@ export interface RosterRecord {
   role?: unknown
   name?: unknown
   permissions?: unknown
+  /** "Sign out everywhere" (security log ADM-3): sessions signed in at or before this moment are refused. ISO string. */
+  sessions_valid_after?: unknown
 }
 
 export type SignInDecision =
-  | { authorized: true; role: AdminRole; name?: string }
+  | { authorized: true; role: AdminRole; name?: string; sessionsValidAfter?: number }
   | {
       authorized: false
       reason: 'not_on_roster' | 'duplicate_roster_records' | 'deactivated' | 'no_role' | 'lookup_failed'
@@ -127,7 +130,8 @@ export function decideRosterSignIn(records: RosterRecord[]): SignInDecision {
   const role = data.role as AdminRole
   if (!ADMIN_ROLES.includes(role)) return { authorized: false, reason: 'no_role' }
   const name = typeof data.name === 'string' && data.name ? data.name : undefined
-  return { authorized: true, role, name }
+  const sessionsValidAfter = sessionsValidAfterOf(data.sessions_valid_after)
+  return sessionsValidAfter === undefined ? { authorized: true, role, name } : { authorized: true, role, name, sessionsValidAfter }
 }
 
 /**
@@ -175,7 +179,34 @@ export async function authorizeAdminSignIn(email: string, _provider: AuthProvide
  * up to a minute per address, so a deactivation, removal or role change takes effect on the next request after that
  * minute instead of when the 24-hour cookie expires.
  */
-const rosterChecker = createRosterChecker((email) => authorizeAdminSignIn(email, 'firebase'))
+const rosterChecker = createRosterChecker(sessionRosterDecision)
+
+/**
+ * The roster decision a session read applies: the sign-in decision, and for an owner, who is admitted without the
+ * roster, any "sign out everywhere" cut-off on the owner's roster record (security log ADM-3), so the founder can end a
+ * stolen session too. The owner's cut-off is best effort: a failed read admits the owner as before.
+ */
+async function sessionRosterDecision(email: string): Promise<RosterDecision> {
+  const lower = email.trim().toLowerCase()
+  if (!isOwnerEmail(lower)) return authorizeAdminSignIn(lower, 'firebase')
+  try {
+    const { getDb } = await import('./firebase-admin')
+    const snap = await getDb().collection('crm_team_members').where('email', '==', lower).limit(2).get()
+    const after = snap.size === 1 ? sessionsValidAfterOf((snap.docs[0].data() as RosterRecord).sessions_valid_after) : undefined
+    return after === undefined ? { authorized: true, role: 'crm_super_admin' } : { authorized: true, role: 'crm_super_admin', sessionsValidAfter: after }
+  } catch (error) {
+    console.error('[auth] owner sessions_valid_after lookup failed; admitting the owner:', error)
+    return { authorized: true, role: 'crm_super_admin' }
+  }
+}
+
+/**
+ * Forget the cached roster answer for one address on this server instance, after a change to that person's record
+ * (sign out everywhere). Other instances pick the change up within ROSTER_RECHECK_MS.
+ */
+export function forgetRosterDecision(email: string): void {
+  rosterChecker.forget(email)
+}
 
 /** The signed cookie's session, re-checked against the roster: null if no longer admitted, else the current role. */
 async function currentSession(): Promise<{ user: User; expiresAt: Date | null } | null> {
@@ -188,9 +219,9 @@ async function currentSession(): Promise<{ user: User; expiresAt: Date | null } 
     return null
   }
   const decision = await rosterChecker.decide(parsed.user.email)
-  const user = applyRosterDecision(parsed.user, decision)
+  const user = applyRosterDecision(parsed.user, decision, signedInAt(parsed.expiresAt))
   if (!user) {
-    console.warn(`[auth] session for ${parsed.user.email} refused on roster re-check (${'reason' in decision ? decision.reason : 'denied'})`)
+    console.warn(`[auth] session for ${parsed.user.email} refused on roster re-check (${'reason' in decision ? decision.reason : 'signed out everywhere'})`)
     return null
   }
   return { user, expiresAt: parsed.expiresAt }
