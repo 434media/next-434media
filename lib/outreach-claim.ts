@@ -149,3 +149,49 @@ export async function sendStepOnce<S extends ClaimableSequence>(args: {
   })
   return { action: "sent", emailId }
 }
+
+/**
+ * Whether a lead may be enrolled now (review 2026-12-09, M5). A new enrolment writes a new `enrolled_at`, which is part
+ * of every step's idempotency key, so enrolling over a live sequence would send step 1 again. Refused while a sequence
+ * is active or paused; a completed or stopped one may be replaced by a deliberate new enrolment. Decided inside the
+ * transaction that writes the new sequence.
+ */
+export type EnrolDecision = { ok: true } | { ok: false; reason: string }
+export type ControlDecision<S> = { ok: true; next: S } | { ok: false; reason: string }
+
+export function decideEnrol(seq: ClaimableSequence | undefined | null): EnrolDecision {
+  if (seq && (seq.status === "active" || seq.status === "paused")) {
+    return { ok: false, reason: `This lead is already in a sequence (${seq.status}). Stop it before enrolling again.` }
+  }
+  return { ok: true }
+}
+
+export type SequenceControl = "pause" | "resume" | "stop"
+
+/**
+ * A rep's pause, resume or stop, decided from the sequence as read inside the transaction that writes it (review
+ * 2026-12-09, M5). Pause only an active sequence, resume only a paused one, stop an active or paused one. A stop is
+ * refused while a run holds a fresh claim (it is sending a step now), so it can never erase a claim another run is about
+ * to settle (2b fix 11); a claim older than CLAIM_STALE_MS belongs to a dead run and may be stopped. The returned
+ * sequence keeps every field the rep did not change, claim included.
+ */
+export function decideControl<S extends ClaimableSequence>(
+  seq: S | undefined | null,
+  action: SequenceControl,
+  now: Date,
+): ControlDecision<S> {
+  if (!seq) return { ok: false, reason: "Lead has no sequence" }
+  if (action === "pause") {
+    if (seq.status !== "active") return { ok: false, reason: `Only an active sequence can be paused (it is ${seq.status}).` }
+    return { ok: true, next: { ...seq, status: "paused" } }
+  }
+  if (action === "resume") {
+    if (seq.status !== "paused") return { ok: false, reason: `Only a paused sequence can be resumed (it is ${seq.status}).` }
+    return { ok: true, next: { ...seq, status: "active" } }
+  }
+  if (seq.status !== "active" && seq.status !== "paused") return { ok: false, reason: `The sequence is already ${seq.status}.` }
+  if (seq.claim && now.getTime() - new Date(seq.claim.claimed_at).getTime() <= CLAIM_STALE_MS) {
+    return { ok: false, reason: "A step is being sent right now. Try again in a minute." }
+  }
+  return { ok: true, next: { ...seq, status: "stopped", stopped_reason: "manual", next_step: null, next_send_at: undefined } }
+}

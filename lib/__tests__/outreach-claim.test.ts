@@ -11,9 +11,15 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import {
   CLAIM_STALE_MS,
   decideClaim,
+  decideControl,
+  decideEnrol,
+  type ControlDecision,
+  type EnrolDecision,
   idempotencyKey,
   sendStepOnce,
   type ClaimableSequence,
@@ -159,4 +165,80 @@ test("production ignores SEQUENCE_STEP_GAP_MINUTES; preview and local honour it"
   assert.equal(stepGapMinutes({ SEQUENCE_STEP_GAP_MINUTES: "2" }), 2)
   assert.equal(stepGapMinutes({ VERCEL_ENV: "preview" }), 0)
   assert.equal(stepGapMinutes({ SEQUENCE_STEP_GAP_MINUTES: "nope", VERCEL_ENV: "preview" }), 0)
+})
+
+// ── Review 2026-12-09, M5: enrolment and the rep's controls, decided inside the transaction ──
+
+/** The route's enrolment, as it runs through the store: decideEnrol on the sequence read inside the transaction. */
+const enrol = (store: FakeStore, id: string, enrolledAt: string) =>
+  store.update<EnrolDecision>(id, (cur) => {
+    const d = decideEnrol(cur)
+    return d.ok ? { next: { status: "active", next_step: 1, enrolled_at: enrolledAt, sent: [] } as Seq, result: d } : { result: d }
+  })
+const control = (store: FakeStore, id: string, action: "pause" | "resume" | "stop", now = new Date()) =>
+  store.update<ControlDecision<Seq>>(id, (cur) => {
+    const d = decideControl(cur, action, now)
+    return d.ok ? { next: d.next, result: d } : { result: d }
+  })
+
+test("M5: enrolling twice is refused, so step 1 is never sent under a second key", async () => {
+  const store = new FakeStore(); const sender = new FakeSender()
+  store.put("E", { status: "completed", next_step: null, enrolled_at: "2026-01-01T00:00:00.000Z", sent: [1, 2, 3] })
+  const [a, b] = await Promise.all([enrol(store, "E", "2026-12-09T10:00:00.000Z"), enrol(store, "E", "2026-12-09T10:00:01.000Z")])
+  assert.equal([a, b].filter((r) => r.ok).length, 1, "exactly one of two simultaneous enrolments wins")
+  const enrolledAt = store.get("E").enrolled_at
+  await run(store, sender, "E", 1, "r1")
+  const again = await enrol(store, "E", "2026-12-09T11:00:00.000Z")
+  assert.equal(again.ok, false)
+  assert.equal(store.get("E").enrolled_at, enrolledAt, "the enrolment (and every key) is unchanged")
+  await run(store, sender, "E", 1, "r2")
+  assert.deepEqual(sender.calls, [idempotencyKey("E", enrolledAt, 1)])
+
+  assert.equal(decideEnrol(undefined).ok, true)
+  assert.equal(decideEnrol({ ...active(2), status: "paused" }).ok, false)
+  assert.equal(decideEnrol({ ...active(2), status: "stopped" }).ok, true)
+})
+
+test("M5: a stop during a fresh claim is refused and the claim survives to settle", async () => {
+  const store = new FakeStore()
+  const now = new Date("2026-12-09T12:00:00.000Z")
+  store.put("C", { ...active(1), claim: { step: 1, claimed_at: new Date(now.getTime() - 60_000).toISOString(), run_id: "cron" } })
+  const r = await control(store, "C", "stop", now)
+  assert.equal(r.ok, false)
+  assert.equal(store.get("C").status, "active")
+  assert.equal(store.get("C").claim?.run_id, "cron", "the claim is not erased")
+  // A pause while claimed keeps the claim too, so the run can still settle what it sent.
+  const p = await control(store, "C", "pause", now)
+  assert.equal(p.ok, true)
+  assert.equal(store.get("C").claim?.run_id, "cron")
+})
+
+test("M5: a stale claim (a dead run) may be stopped", async () => {
+  const store = new FakeStore()
+  const now = new Date("2026-12-09T12:00:00.000Z")
+  store.put("D", { ...active(2), status: "paused", claim: { step: 2, claimed_at: new Date(now.getTime() - CLAIM_STALE_MS - 1).toISOString(), run_id: "dead" } })
+  const r = await control(store, "D", "stop", now)
+  assert.equal(r.ok, true)
+  assert.equal(store.get("D").status, "stopped")
+  assert.equal(store.get("D").next_step, null)
+})
+
+test("M5: pause only active, resume only paused, nothing restarts a finished sequence", () => {
+  const now = new Date()
+  assert.equal(decideControl(active(1), "pause", now).ok, true)
+  assert.equal(decideControl(active(1), "resume", now).ok, false)
+  assert.equal(decideControl({ ...active(1), status: "paused" }, "resume", now).ok, true)
+  assert.equal(decideControl({ ...active(1), status: "paused" }, "pause", now).ok, false)
+  for (const status of ["stopped", "completed"]) {
+    for (const action of ["pause", "resume", "stop"] as const) assert.equal(decideControl({ ...active(1), status }, action, now).ok, false, `${status} ${action}`)
+  }
+  assert.equal(decideControl(undefined, "stop", now).ok, false)
+})
+
+test("M5: the sequence route writes enrolment and the controls through the transaction, never a stale updateLead", () => {
+  const route = readFileSync(join(__dirname, "..", "..", "app/api/admin/leads/[id]/sequence/route.ts"), "utf8")
+  assert.match(route, /updateLeadSequenceTx<EnrolDecision>\(id, \(cur\) => \{\s*const d = decideEnrol\(cur\)/)
+  assert.match(route, /updateLeadSequenceTx<ControlDecision<OutreachSequence>>\(id, \(cur\) => \{\s*const d = decideControl\(cur, action, now\)/)
+  assert.doesNotMatch(route, /updateLead\(/)
+  assert.doesNotMatch(route, /\{ \.\.\.seq, status:/)
 })
