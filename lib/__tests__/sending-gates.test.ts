@@ -109,13 +109,13 @@ test("H5: every outbound path reads Stop all immediately before it sends", () =>
 
 test("H8: a consent read that fails holds the step; it never sends", async () => {
   const ok = { isSuppressed: async () => false, mailchimp: async () => ({ statuses: ["subscribed"] }) }
-  assert.deepEqual(await consentDecision("a@x.com", ok), { kind: "send" })
-  assert.equal((await consentDecision("a@x.com", { ...ok, isSuppressed: async () => { throw new Error("firestore down") } })).kind, "hold")
-  assert.equal((await consentDecision("a@x.com", { ...ok, mailchimp: async () => { throw new Error("mailchimp down") } })).kind, "hold")
-  assert.equal((await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: [], lookupFailed: true }) })).kind, "hold")
-  assert.deepEqual(await consentDecision("a@x.com", { ...ok, isSuppressed: async () => true }), { kind: "stop", reason: "opted_out" })
-  assert.deepEqual(await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: ["unsubscribed"], lookupFailed: true }) }), { kind: "stop", reason: "opted_out" })
-  assert.deepEqual(await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: ["cleaned"] }) }), { kind: "stop", reason: "opted_out" })
+  assert.deepEqual(await consentDecision("a@example.com", ok), { kind: "send" })
+  assert.equal((await consentDecision("a@example.com", { ...ok, isSuppressed: async () => { throw new Error("firestore down") } })).kind, "hold")
+  assert.equal((await consentDecision("a@example.com", { ...ok, mailchimp: async () => { throw new Error("mailchimp down") } })).kind, "hold")
+  assert.equal((await consentDecision("a@example.com", { ...ok, mailchimp: async () => ({ statuses: [], lookupFailed: true }) })).kind, "hold")
+  assert.deepEqual(await consentDecision("a@example.com", { ...ok, isSuppressed: async () => true }), { kind: "stop", reason: "opted_out" })
+  assert.deepEqual(await consentDecision("a@example.com", { ...ok, mailchimp: async () => ({ statuses: ["unsubscribed"], lookupFailed: true }) }), { kind: "stop", reason: "opted_out" })
+  assert.deepEqual(await consentDecision("a@example.com", { ...ok, mailchimp: async () => ({ statuses: ["cleaned"] }) }), { kind: "stop", reason: "opted_out" })
 })
 
 test("H8: the sequence step decides consent with consentDecision, not a lookup that swallows failures", () => {
@@ -130,10 +130,10 @@ test("H8: the sequence step decides consent with consentDecision, not a lookup t
 
 test("H9: complaints and permanent bounces suppress; a transient bounce does not", () => {
   assert.deepEqual(resendEventSuppressions({ type: "email.complained", data: { to: ["Ana <ANA@Example.com>"] } }), { emails: ["ana@example.com"], reason: "resend-complaint" })
-  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: ["b@x.com"], bounce: { type: "Permanent" } } }), { emails: ["b@x.com"], reason: "resend-bounce" })
-  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: "c@x.com" } }), { emails: ["c@x.com"], reason: "resend-bounce" })
-  assert.equal(resendEventSuppressions({ type: "email.bounced", data: { to: ["d@x.com"], bounce: { type: "Transient" } } }), null)
-  assert.equal(resendEventSuppressions({ type: "email.opened", data: { to: ["e@x.com"] } }), null)
+  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: ["b@example.com"], bounce: { type: "Permanent" } } }), { emails: ["b@example.com"], reason: "resend-bounce" })
+  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: "c@example.com" } }), { emails: ["c@example.com"], reason: "resend-bounce" })
+  assert.equal(resendEventSuppressions({ type: "email.bounced", data: { to: ["d@example.com"], bounce: { type: "Transient" } } }), null)
+  assert.equal(resendEventSuppressions({ type: "email.opened", data: { to: ["e@example.com"] } }), null)
   assert.equal(resendEventSuppressions({ type: "email.complained", data: { to: ["not an address"] } }), null)
 })
 
