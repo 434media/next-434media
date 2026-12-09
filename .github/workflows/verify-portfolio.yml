@@ -169,6 +169,9 @@ jobs:
       # The Agents page's Skills list on an invented catalog: the description split, every shown field, the SOP link.
       - run: tsx --test lib/__tests__/skills-catalog-view.test.ts
       - run: tsx --test lib/__tests__/engine-foundation.test.ts
+      # Cost recording (review 2026-12-09, M9): an unknown cost is counted high, never $0; failed, errored and cancelled
+      # calls are recorded; a failed ledger write is kept, counted and written again.
+      - run: tsx --test lib/__tests__/engine-cost-recording.test.ts
       # The exam (V1 item 3, IMP-27) on invented data: the suite format, a case added as a file, the mock tools' scope
       # checks, the four build plan v3 cases on good and bad recorded outputs, the engine on the mock model, the judge,
       # the report, and that lib/exam imports nothing that can send or write. No secret; no model is called.

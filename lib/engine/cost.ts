@@ -133,6 +133,31 @@ function clean<T extends object>(o: T): T {
 /** Dollars to a millionth of a cent: enough for Haiku's per-token prices, short enough to read. */
 const round = (usd: number) => Math.round(usd * 1e8) / 1e8
 
+/**
+ * Rates for a call whose cost is unknown (review 2026-12-09, M9; spend guards "Each fails closed"): no billed figure from
+ * the Gateway and no list price for the model. Per token, well above every model on the allow-list, so an unknown call
+ * is counted high, never as $0.
+ */
+export const UNKNOWN_PRICE_PER_TOKEN = { input: 30 / 1e6, output: 150 / 1e6 } as const
+
+/** What a call is counted at when it reports no usage at all (it failed, or the stream broke before its finish). */
+export const UNKNOWN_CALL_USD = 0.05
+
+/**
+ * The figure the budget counts for one call, and whether it is an estimate:
+ * billed (the Gateway's charge) → list (tokens × the listed price) → tokens × UNKNOWN_PRICE_PER_TOKEN → UNKNOWN_CALL_USD.
+ * Never 0 unless the Gateway billed 0, or the list price of the tokens used is 0.
+ */
+export function countedUsd(t: CallTokens, billedUsd?: number, listUsd?: number): { usd: number; estimate?: "no_price" | "no_usage" } {
+  if (billedUsd !== undefined) return { usd: billedUsd }
+  if (listUsd !== undefined) return { usd: listUsd }
+  if (t.input !== undefined || t.output !== undefined) {
+    const usd = round((t.input ?? 0) * UNKNOWN_PRICE_PER_TOKEN.input + (t.output ?? 0) * UNKNOWN_PRICE_PER_TOKEN.output)
+    return { usd: Math.max(usd, UNKNOWN_CALL_USD), estimate: "no_price" }
+  }
+  return { usd: UNKNOWN_CALL_USD, estimate: "no_usage" }
+}
+
 /** UTC calendar day of an instant, the budget's day. */
 export const dayOf = (at: Date) => at.toISOString().slice(0, 10)
 
