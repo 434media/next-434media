@@ -1,7 +1,7 @@
 // The Firestore implementation of the core model's store and of the lead path. Every write here clears the
 // read view's cache (lib/core-model/read.ts) as well as the module's own list cache.
 
-import { captureLeadFromContactForm, createLead, deleteLead, findLeadByEmail } from "@/lib/firestore-leads"
+import { captureLeadFromContactForm, createLead, deleteLead, findLeadByEmail, makeLeadCold } from "@/lib/firestore-leads"
 import * as people from "@/lib/firestore-people"
 import * as orgs from "@/lib/firestore-organizations"
 import * as affs from "@/lib/firestore-affiliations"
@@ -54,7 +54,8 @@ function leadSourceOf(person: Person): LeadSource {
  * The existing lead path (lib/firestore-leads.ts). A website form goes through captureLeadFromContactForm, the
  * same call the public form makes; anything else is matched by email and otherwise created with createLead.
  * Both score the lead with the shared rubric. The lead keeps the Person's first-touch source, so a prospected
- * Person stays a cold lead and the cold-outreach gate still applies to it.
+ * Person stays a cold lead and the cold-outreach gate still applies to it; a warm lead it matches by email becomes
+ * cold (cold wins, founder 2026-12-09).
  */
 export const firestoreLeadPath: LeadPath = {
   async createLeadFor(person: Person, activity: Activity) {
@@ -77,7 +78,12 @@ export const firestoreLeadPath: LeadPath = {
       return { leadId: r.leadId, created: r.created }
     }
     const existing = await findLeadByEmail(email)
-    if (existing) return { leadId: existing.id, created: false }
+    if (existing) {
+      // Cold wins (founder, 2026-12-09): a cold Person makes a warm lead cold, with the Person's own locked gate inputs.
+      await makeLeadCold(existing.id, { source: leadSourceOf(person), country: person.country, location: person.location })
+      invalidateCoreView()
+      return { leadId: existing.id, created: false }
+    }
     const lead = await createLead({
       name: person.name || email,
       company: activity.contact.company || "",

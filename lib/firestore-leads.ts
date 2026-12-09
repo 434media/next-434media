@@ -4,6 +4,7 @@ import { scoreLead } from "./score-lead"
 import { listIcpCohorts } from "./firestore-icp-cohorts"
 import { trackLeadCapture, trackLeadQualified } from "./ga4-events"
 import { makeTag, normalizeLegacyTags } from "./tag-taxonomy"
+import { COLD_LEAD_SOURCES, coldWinsPatch, type ColdArrival } from "./prospecting/scorer"
 import {
   CRM_COLLECTIONS,
   type Lead,
@@ -376,6 +377,44 @@ export async function updateLead(id: string, patch: LeadUpdateInput): Promise<Le
   return updatedLead
 }
 
+/**
+ * Cold wins (founder ruling, 2026-12-09). A cold path (prospecting approve, a cold promote from an audience list, a
+ * cold Person's promote) that meets an existing lead by email calls this: a warm lead becomes cold, with the arrival's
+ * cold source, country and location (`coldWinsPatch`, lib/prospecting/scorer.ts), so it is gated by the US allow-list
+ * and its gate inputs are locked like on any cold lead. A lead already cold keeps its own. The decision is made on
+ * this transaction's own read; the previous values are kept in the lead's activity, and the lead is then re-scored.
+ * Returns true when the lead was made cold.
+ */
+export async function makeLeadCold(leadId: string, arrival: ColdArrival, actor?: string): Promise<boolean> {
+  if (!COLD_LEAD_SOURCES.has(arrival.source)) return false
+  const db = getDb()
+  const ref = db.collection(COLLECTION).doc(leadId)
+  const changed = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    if (!snap.exists) return false
+    const current = normalize(leadId, snap.data() ?? {})
+    const patch = coldWinsPatch(current, arrival)
+    if (!patch) return false
+    const at = new Date().toISOString()
+    const was = (v: string | null | undefined) => v || "none"
+    const entry: LeadActivityEvent = {
+      id: crypto.randomUUID(),
+      type: "note",
+      at,
+      ...(actor ? { actor } : {}),
+      detail:
+        `Made cold (cold wins): source ${current.source} → ${patch.source}, ` +
+        `country ${was(current.country)} → ${was(patch.country)}, location ${was(current.location)} → ${was(patch.location)}`,
+    }
+    tx.update(ref, { ...patch, activity: FieldValue.arrayUnion(entry), updated_at: at })
+    return true
+  })
+  invalidate()
+  // The source feeds the score: re-score through the one update path.
+  if (changed) await updateLead(leadId, {})
+  return changed
+}
+
 // Append an activity event to a lead's log (atomic arrayUnion). Best-effort by
 // design — callers wrap in catch so a logging failure never blocks the real
 // action (sending an email, converting, etc.). Does NOT re-score or bump
@@ -658,6 +697,8 @@ export async function captureLeadFromPartnerList(
     }`
 
     if (existing) {
+      // Cold wins: a warm lead on a partner list becomes cold. The list has no country, so the US gate blocks it.
+      await makeLeadCold(existing.id, { source: "partner" })
       const tags = Array.from(
         new Set([...normalizeLegacyTags(existing.tags), ...captureTags]),
       )
@@ -733,6 +774,8 @@ interface ProspectingCapture {
  * Idempotent: if the email already exists in `leads`, we backfill missing
  * fields (title/company/linkedin/location/industry) and append the prompt
  * trace to the notes — same history-preserving rule as PartnerList capture.
+ * Cold wins (founder, 2026-12-09): an existing warm lead becomes cold first
+ * (`makeLeadCold`), so it is gated by the US allow-list like any prospect.
  *
  * Same fail-safe shape as the other captureLeadFrom* helpers: returns
  * `{ leadId: null, created: false }` on internal errors so a bulk approval
@@ -760,6 +803,9 @@ export async function captureLeadFromProspecting(
     const existing = await findLeadByEmail(email)
 
     if (existing) {
+      // Cold wins: a warm lead this approval matches becomes cold, with the
+      // country and location read from Apollo at approval, never its own.
+      const madeCold = await makeLeadCold(existing.id, { source: "prospected", country: input.country, location }, input.approvedBy)
       const tags = Array.from(
         new Set([...normalizeLegacyTags(existing.tags), ...captureTags]),
       )
@@ -772,8 +818,10 @@ export async function captureLeadFromProspecting(
       if (!existing.title && input.title) patch.title = input.title
       if (!existing.company && input.company) patch.company = input.company
       if (!existing.linkedin && input.linkedin) patch.linkedin = input.linkedin
-      if (!existing.location && location) patch.location = location
-      if (!existing.country && input.country) patch.country = input.country
+      // A lead made cold just now already has the server-read country and
+      // location; one already cold has only its blanks filled from them.
+      if (!madeCold && !existing.location && location) patch.location = location
+      if (!madeCold && !existing.country && input.country) patch.country = input.country
       if (!existing.industry && input.industry) patch.industry = input.industry
       if (!existing.employee_count && input.employeeCount) patch.employee_count = input.employeeCount
       if (!existing.annual_revenue && input.annualRevenue) patch.annual_revenue = input.annualRevenue

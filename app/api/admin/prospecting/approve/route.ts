@@ -27,7 +27,8 @@ import { decideApproval, type ApprovalDecision } from "@/lib/prospecting/approve
 //     unknown country). The server-read country is stamped on the lead.
 //   - Otherwise, capture via captureLeadFromProspecting() — handles dedup,
 //     backfills missing fields on existing leads, tags with the prompt for
-//     traceability
+//     traceability. An existing warm lead becomes cold, with the server-read
+//     country and location (cold wins, founder 2026-12-09).
 //
 // Returns per-candidate outcomes so the UI can surface partial successes
 // (e.g. "5 created, 2 updated, 1 skipped: no email match"). `revealed` counts
