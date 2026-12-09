@@ -6,6 +6,8 @@
  *   weekday cron) and broadcasts (lib/outbound-gates.ts assertSendsRunning).
  * - H8: an unattended sequence step holds when its consent read fails (lib/outbound-gates.ts consentDecision).
  * - H9: Resend complaints and permanent bounces add a suppression (lib/resend-suppression.ts).
+ * - M1: the 1:1 outreach fails closed on an unreadable consent read, and its opt-out override never passes a hard
+ *   bounce or a complaint (lib/outbound-gates.ts outreachConsentDecision).
  *
  * Each source check reads the code as committed, so a path that drops its gate fails here.
  */
@@ -14,7 +16,7 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { STOPPED, parseControls, readAgentControls } from "../agent/controls"
-import { SendsStoppedError, assertSendsRunning, consentDecision, isSendsStopped } from "../outbound-gates"
+import { HARD_SUPPRESSIONS, SendsStoppedError, assertSendsRunning, consentDecision, isSendsStopped, outreachConsentDecision } from "../outbound-gates"
 import { resendEventSuppressions } from "../resend-suppression"
 import { LEAD_SOURCES, promoteSourceOptions, resolvePromoteSource } from "../promote-source"
 import { coldOutreachGateForLead } from "../prospecting/scorer"
@@ -97,8 +99,9 @@ test("H5: every outbound path reads Stop all immediately before it sends", () =>
   const enrolAt = after(enrol, /action === "enroll"/)
   assert.ok(after(enrol, /assertSendsRunning\(/, enrolAt) > 0 && after(enrol, /assertSendsRunning\(/, enrolAt) < after(enrol, /runSequenceStep\(/, enrolAt), "enrolment: no Stop all read before step 1")
 
+  // The broadcast hands mail to an injectable sender (review 2026-12-09, M6); the gate is read before each hand-off.
   const broadcast = src("lib/broadcast-send.ts")
-  for (const call of [/resend\.batch\.send\(/, /resend\.emails\.send\(/]) {
+  for (const call of [/await sender\.batch\(/, /await sender\.single\(/]) {
     const at = after(broadcast, call)
     const prev = broadcast.lastIndexOf("await running()", at)
     assert.ok(at > 0 && prev > 0 && at - prev < 400, `broadcast: no Stop all read before ${call}`)
@@ -144,4 +147,51 @@ test("H9: the Resend webhook writes the suppression for bounces and complaints",
   const body = hook.slice(at, after(hook, /return NextResponse/, at))
   assert.match(body, /resendEventSuppressions\(event\)/)
   assert.match(body, /addSuppressions\(/)
+})
+
+// ── M1 ──
+
+const reasons = (reason: string | null, statuses: string[] = ["subscribed"], lookupFailed = false) => ({
+  suppressionReason: async () => reason,
+  mailchimp: async () => ({ statuses, lookupFailed }),
+})
+
+test("M1: an override never passes a cleaned, bounce or complaint suppression", async () => {
+  assert.deepEqual([...HARD_SUPPRESSIONS].sort(), ["mailchimp-cleaned", "resend-bounce", "resend-complaint"])
+  for (const reason of ["mailchimp-cleaned", "resend-bounce", "resend-complaint"]) {
+    for (const override of [false, true]) {
+      const d = await outreachConsentDecision("a@example.com", reasons(reason), override)
+      assert.equal(d.kind, "refuse", `${reason} override=${override}`)
+      assert.ok(d.kind === "refuse" && d.code === "hard_bounce" && !d.canOverride, reason)
+    }
+  }
+  const cleaned = await outreachConsentDecision("a@example.com", reasons(null, ["cleaned"]), true)
+  assert.ok(cleaned.kind === "refuse" && cleaned.code === "hard_bounce" && !cleaned.canOverride)
+})
+
+test("M1: a consent read that throws, or an unread audience, refuses with no override", async () => {
+  const throwsSuppression = { ...reasons(null), suppressionReason: async () => { throw new Error("firestore down") } }
+  const throwsMailchimp = { ...reasons(null), mailchimp: async () => { throw new Error("mailchimp down") } }
+  for (const r of [throwsSuppression, throwsMailchimp, reasons(null, [], true), reasons("unsubscribe-link", ["subscribed"], true)]) {
+    const d = await outreachConsentDecision("a@example.com", r, true)
+    assert.ok(d.kind === "refuse" && d.code === "consent_unreadable" && !d.canOverride, JSON.stringify(d))
+  }
+})
+
+test("M1: a marketing opt-out is refused unless overridden; a clean address sends", async () => {
+  for (const r of [reasons("unsubscribe-link"), reasons("mailchimp-unsubscribe"), reasons("unknown"), reasons(null, ["unsubscribed"])]) {
+    const refused = await outreachConsentDecision("a@example.com", r, false)
+    assert.ok(refused.kind === "refuse" && refused.code === "opted_out" && refused.canOverride)
+    assert.deepEqual(await outreachConsentDecision("a@example.com", r, true), { kind: "send", overridden: true })
+  }
+  assert.deepEqual(await outreachConsentDecision("a@example.com", reasons(null), false), { kind: "send", overridden: false })
+})
+
+test("M1: send-outreach decides consent with outreachConsentDecision and keeps no fail-open catch", () => {
+  const route = src("app/api/admin/leads/[id]/send-outreach/route.ts")
+  assert.match(route, /outreachConsentDecision\(lead\.email,/)
+  assert.doesNotMatch(route, /getMailchimpMemberProfile\([^)]*\)\.catch\(/)
+  assert.doesNotMatch(route, /consent lookup failed for/)
+  assert.match(route, /lookupFailed: mc\.lookupFailed/)
+  assert.match(src("lib/firestore-suppression.ts"), /export async function suppressionReason\(/)
 })

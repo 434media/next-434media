@@ -2,6 +2,7 @@ import { DAILY_SHARE_CAP, DEFAULT_SHARE_DAYS, MAX_SHARE_DAYS, REPEAT_WINDOW_MS, 
 import type { BrandShare, BrandShareStore, ShareVia } from "./firestore-brand-shares"
 import type { MessageInput } from "./core-model/messages"
 import { brandShareMessage, shareLinkPlaceholder } from "./core-model/message-paths"
+import { isSendsStopped } from "./outbound-gates"
 
 /**
  * The one send path for a brand-book share (plan v11.2.1 Step 4 items 4 and 5): the brand page's "Share with vendor"
@@ -13,7 +14,8 @@ import { brandShareMessage, shareLinkPlaceholder } from "./core-model/message-pa
  *   4. not a repeat of the same share sent minutes ago (a double click, a retried command).
  * Checks 3 and 4 are taken atomically with the share's record (BrandShareStore.reserve).
  * Then the share is recorded (token hash only), mailed through Resend, and the record gets the message id. A refused
- * send says why; a failed mail marks the share failed, and a failed share never opens.
+ * send says why; a failed mail marks the share failed, and a failed share never opens. Stop all, read immediately before
+ * the mail goes (lib/brand-share-deps.ts), refuses with 409 and gives back the share's place, like a failed mail.
  */
 export interface ShareRequest {
   brandId: string
@@ -42,7 +44,7 @@ export interface ShareDeps {
 }
 export type ShareOutcome =
   | { ok: true; share: BrandShare }
-  | { ok: false; status: 400 | 404 | 409 | 429 | 500 | 502; code: "invalid" | "no_book" | "refused" | "cap" | "repeat" | "failed"; error: string }
+  | { ok: false; status: 400 | 404 | 409 | 429 | 500 | 502; code: "invalid" | "no_book" | "refused" | "cap" | "repeat" | "failed" | "sends_stopped"; error: string }
 
 export async function sendBrandShare(req: ShareRequest, deps: ShareDeps): Promise<ShareOutcome> {
   const now = (deps.now ?? (() => new Date()))()
@@ -92,6 +94,7 @@ export async function sendBrandShare(req: ShareRequest, deps: ShareDeps): Promis
     console.error("[brand-share] the mail was not sent", share.id, why)
     // A send that didn't happen gives back its place under the cap and its repeat key, so the requester can retry.
     await deps.shares.markFailed(share.id, why, guard).catch(() => {})
+    if (isSendsStopped(e)) return { ok: false, status: 409, code: "sends_stopped", error: why }
     return { ok: false, status: 502, code: "failed", error: "The email service did not accept the message. Nothing was sent; try again." }
   }
 }
