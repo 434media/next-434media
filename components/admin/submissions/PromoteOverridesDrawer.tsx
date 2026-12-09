@@ -5,6 +5,7 @@ import { ArrowRightCircle, Loader2 } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import type { LeadSource } from "@/types/crm-types"
 import type { AudienceCollection, PromoteOverrides } from "./usePromoteToLeads"
+import { promoteSourceOptions } from "@/lib/promote-source"
 
 const SOURCE_OPTIONS: Array<{ value: LeadSource; label: string }> = [
   { value: "partner", label: "Partner" },
@@ -132,7 +133,7 @@ export function PromoteOverridesDrawer({
             disabled={isPromoting}
             className="w-full px-3 py-2 text-[13px] bg-white border border-neutral-200 rounded-md focus:outline-none focus:border-neutral-400 disabled:opacity-50"
           >
-            {SOURCE_OPTIONS.map((opt) => (
+            {SOURCE_OPTIONS.filter((opt) => promoteSourceOptions(collection).includes(opt.value)).map((opt) => (
               <option key={opt.value} value={opt.value}>
                 {opt.label}
                 {opt.value === defaultSource ? " (default)" : ""}
@@ -140,7 +141,8 @@ export function PromoteOverridesDrawer({
             ))}
           </select>
           <p className="mt-1 text-[11px] text-neutral-400">
-            Drives lead scoring + the source label on the lead card.
+            Drives lead scoring + the source label on the lead card. A partner list is cold outreach and stays cold.
+            Only a full admin can change the source.
           </p>
         </div>
 

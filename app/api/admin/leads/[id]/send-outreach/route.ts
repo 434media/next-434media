@@ -10,6 +10,7 @@ import {
 import { isSuppressed } from "@/lib/firestore-suppression"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
+import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { leadOutreachMessage } from "@/lib/core-model/message-paths"
 
@@ -136,6 +137,14 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   assertVerifiedSender(from)
 
   const replyTo = auth.session.email // replies route to the sending rep
+
+  // Stop all (V1 item 4), read immediately before the send.
+  try {
+    await assertSendsRunning()
+  } catch (err) {
+    if (!isSendsStopped(err)) throw err
+    return NextResponse.json({ error: err.message, code: err.code }, { status: 409 })
+  }
 
   let emailId: string
   try {

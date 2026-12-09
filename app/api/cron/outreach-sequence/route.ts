@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server"
 import { runCronJob } from "@/lib/cron-auth"
 import { getActiveSequenceLeads, getLeadById } from "@/lib/firestore-leads"
 import { runSequenceStep } from "@/lib/outreach-sequence"
+import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
 import { getResend, DEFAULT_FROM, assertVerifiedSender } from "@/lib/resend"
 
 export const runtime = "nodejs"
@@ -23,6 +24,14 @@ const scrubEmails = (s: string) => s.replace(/[^\s@<>"']+@[^\s@<>"']+\.[^\s@<>"'
 // for both business-day dates and QA test mode's minute timestamps).
 export async function GET(req: NextRequest) {
   return runCronJob("outreach-sequence", req, async () => {
+    // Stop all (V1 item 4): while it is on, the run sends nothing and leaves every due step due. Each send also reads
+    // the switch again immediately before it goes out (lib/outreach-sequence.ts), in case it is pressed mid-run.
+    try {
+      await assertSendsRunning()
+    } catch (err) {
+      if (!isSendsStopped(err)) throw err
+      return { message: "Outreach sequence: nothing sent, Stop all is on", detail: { stopped_all: true } }
+    }
     const nowIso = new Date().toISOString()
     const { leads, read } = await getActiveSequenceLeads()
     const due = leads.filter((l) => {
@@ -45,6 +54,10 @@ export async function GET(req: NextRequest) {
         else if (r.action === "stopped") stopped.push(lead.id)
         else if (r.action === "stale") stale.push({ lead: lead.id, step: r.step, claimed_at: r.staleClaim?.claimed_at })
         else if (r.action === "skipped" && r.skipReason === "claimed") claimedElsewhere.push(lead.id)
+        else if (r.action === "skipped" && r.skipReason === "sends_stopped") {
+          skipped.push({ lead: lead.id, reason: "sends_stopped" })
+          break // Stop all was pressed mid-run: send nothing more
+        }
         else if (r.action === "skipped") skipped.push({ lead: lead.id, reason: r.skipReason ?? "unknown" })
       } catch (err) {
         const error = scrubEmails(err instanceof Error ? err.message : String(err))

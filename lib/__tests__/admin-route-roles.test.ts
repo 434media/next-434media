@@ -120,7 +120,6 @@ const PLAIN: Record<string, string> = {
   "leads/[id] GET": READ,
   "leads/[id]/convert POST": CREATE,
   "leads/import-partner-list POST": CREATE,
-  "leads/promote-from-audience POST": CREATE,
   "mailchimp/member GET": READ,
   "mailchimp/subscriber-map GET": READ,
   "mailchimp/sync-audit GET": READ,

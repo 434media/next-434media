@@ -1,6 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { Webhook } from "svix"
 import { incrementEngagement } from "@/lib/firestore-leads"
+import { addSuppressions } from "@/lib/firestore-suppression"
+import { resendEventSuppressions } from "@/lib/resend-suppression"
 
 export const runtime = "nodejs"
 
@@ -67,14 +69,18 @@ export async function POST(req: NextRequest) {
         const result = await incrementEngagement(emailId, "email_clicks")
         return NextResponse.json({ received: true, type: event.type, result })
       }
+      case "email.bounced":
+      case "email.complained": {
+        // A spam complaint or a permanent bounce suppresses the address (outbound-compliance §2), so no later
+        // sequence step, outreach or broadcast is sent to it. A write that fails returns 500 and Resend retries.
+        const s = resendEventSuppressions(event)
+        const added = s ? await addSuppressions(s.emails, s.reason) : 0
+        console.log(`[webhooks/resend] ${event.type} for ${emailId}: ${added} suppressed`)
+        return NextResponse.json({ received: true, type: event.type, suppressed: added })
+      }
       case "email.delivered":
       case "email.sent":
-      case "email.bounced":
-      case "email.complained":
       case "email.delivery_delayed":
-        // Logged but not actioned in this PR. A future PR can:
-        //  - email.bounced → mark lead as bad_email and surface in UI
-        //  - email.complained → auto-archive (spam complaint = lost lead)
         console.log(`[webhooks/resend] ${event.type} for ${emailId}`)
         return NextResponse.json({ received: true, type: event.type })
       default:
