@@ -51,6 +51,11 @@ export async function POST(req: NextRequest) {
   const p = await createProfile(r.brand)
   if ("error" in p) return NextResponse.json({ error: p.error }, { status: p.status })
   const [{ withProfile }, { runCreateRow, createRunDeps, CreateRowError }] = await Promise.all([import("@/lib/content-pipeline/brand"), import("@/lib/content-pipeline/create-run")])
+  // The person's Create limit (SW-26, lib/content-pipeline/create-limit.ts), before any Canva or model call. Counted once
+  // per row: the table asking again for the same row (a resume while Canva imports a video, or a retry) is no new start.
+  const { beginCreateRun } = await import("@/lib/firestore-create-limit")
+  const limit = await beginCreateRun("create-run", auth.session.email.toLowerCase(), r.id)
+  if ("refused" in limit) return NextResponse.json({ error: limit.refused, code: "create-limit" }, { status: limit.status })
   try {
     const result = await withProfile(p.active, async () => runCreateRow(await createRunDeps(), r, { email: auth.session.email.toLowerCase(), name: auth.session.name || "" }))
     console.info("[content/create-run]", JSON.stringify({ by: auth.session.email, row: r.id, brand: r.brand, kind: r.kind, version: result.profileVersionId, posts: result.posts.map(x => ({ format: x.format, post: x.postId, design: x.designId, reused: x.reused })) }))
@@ -69,5 +74,7 @@ export async function POST(req: NextRequest) {
     // Canva and the export staging are upstream; their messages are safe to show (they never carry Canva's own text).
     if (name === "CanvaError" || name === "MetaBlocked") return NextResponse.json({ error: (err as Error).message }, { status: 502 })
     return NextResponse.json({ error: "The run could not finish this row; run it again (it resumes)" }, { status: 500 })
+  } finally {
+    await limit.end()
   }
 }

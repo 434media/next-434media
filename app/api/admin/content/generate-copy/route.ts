@@ -41,6 +41,10 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: `Tick ${template.roundup.min}–${template.roundup.max} published stories, each once` }, { status: 400 })
   }
   const requestedBy = { actorEmail: auth.session.email.toLowerCase(), actorName: auth.session.name || "" }
+  // The person's Create limit (SW-26, lib/content-pipeline/create-limit.ts), before any model call. Each press counts.
+  const { beginCreateRun } = await import("@/lib/firestore-create-limit")
+  const limit = await beginCreateRun("generate-copy", requestedBy.actorEmail, crypto.randomUUID())
+  if ("refused" in limit) return NextResponse.json({ error: limit.refused, code: "create-limit" }, { status: limit.status })
   try {
     const copy = await withProfile(p.active, async () => {
       if (a.roundup) {
@@ -59,5 +63,7 @@ export async function POST(req: NextRequest) {
     if (err instanceof HumanPlusError) return NextResponse.json({ error: err.message }, { status: err.status })
     console.error("[POST /api/admin/content/generate-copy] failed:", err)
     return NextResponse.json({ error: "Human+ could not draft this row just now; try again" }, { status: 502 })
+  } finally {
+    await limit.end()
   }
 }

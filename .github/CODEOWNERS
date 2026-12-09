@@ -292,6 +292,8 @@
 /app/api/admin/content-pipeline/             @434media/founder
 /lib/content-pipeline/                       @434media/founder
 /lib/firestore-content-pipeline.ts           @434media/founder
+/lib/firestore-create-limit.ts               @434media/founder
+/lib/__tests__/create-limit.test.ts          @434media/founder
 /app/api/admin/content/                      @434media/founder
 /app/api/admin/crm/content-posts/            @434media/founder
 /lib/content-post-guards.ts                  @434media/founder
