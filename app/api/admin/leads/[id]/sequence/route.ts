@@ -3,7 +3,8 @@ import { requireSendCapable } from "@/lib/auth"
 import { generateGatewayText, GATEWAY_TEXT_MODELS } from "@/lib/ai-gateway-text"
 import { buildLeadOutreachPrompt, buildTemplateFillPrompt } from "@/lib/lead-prompt"
 import { getSequenceTemplates } from "@/lib/outreach-templates"
-import { getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
+import { getLeadById, appendLeadActivity, updateLeadSequenceTx } from "@/lib/firestore-leads"
+import { decideControl, decideEnrol, type ControlDecision, type EnrolDecision } from "@/lib/outreach-claim"
 import { runSequenceStep } from "@/lib/outreach-sequence"
 import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
@@ -170,7 +171,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     }
 
     try {
-      const enrolled = await updateLead(id, { outreach_sequence: sequence })
+      // In one transaction with the read (review 2026-12-09, M5): enrolling over an active or paused sequence would
+      // write a new enrolled_at, a new idempotency key, and send step 1 again. Refused instead.
+      const enrol = await updateLeadSequenceTx<EnrolDecision>(id, (cur) => {
+        const d = decideEnrol(cur)
+        return d.ok ? { next: sequence, result: d } : { result: d }
+      })
+      if (!enrol.ok) return NextResponse.json({ error: enrol.reason, code: "already_enrolled" }, { status: 409 })
+      const enrolled = await getLeadById(id)
+      if (!enrolled) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
       await appendLeadActivity(id, {
         type: "note",
         actor: auth.session.email,
@@ -190,6 +199,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
 
   // ── pause / resume / stop ──
+  // Written through the sequence transaction (review 2026-12-09, M5), decided on the sequence as read inside it, so a
+  // stale read never overwrites a claim or a step a run has just settled, and a stop never erases a fresh claim.
   if (action === "pause" || action === "resume" || action === "stop") {
     const seq = lead.outreach_sequence
     if (!seq) return NextResponse.json({ error: "Lead has no sequence" }, { status: 400 })
@@ -205,13 +216,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
         )
       }
     }
-    const next: OutreachSequence =
-      action === "pause"
-        ? { ...seq, status: "paused" }
-        : action === "resume"
-          ? { ...seq, status: "active" }
-          : { ...seq, status: "stopped", stopped_reason: "manual", next_step: null, next_send_at: undefined }
-    const updated = await updateLead(id, { outreach_sequence: next })
+    const now = new Date()
+    const control = await updateLeadSequenceTx<ControlDecision<OutreachSequence>>(id, (cur) => {
+      const d = decideControl(cur, action, now)
+      return d.ok ? { next: d.next, result: d } : { result: d }
+    })
+    if (!control.ok) return NextResponse.json({ error: control.reason, code: "sequence_state" }, { status: 409 })
+    const updated = await getLeadById(id)
     await appendLeadActivity(id, {
       type: "note",
       actor: auth.session.email,

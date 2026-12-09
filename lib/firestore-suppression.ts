@@ -52,6 +52,18 @@ export async function addSuppressions(emails: string[], reason: string, at = new
   return fresh.length
 }
 
+/**
+ * Why an address is suppressed, or null when it is not. A suppression with no stored reason reads as "unknown", never
+ * as null, so it still counts as suppressed. Throws when the read fails: callers fail closed
+ * (lib/outbound-gates.ts outreachConsentDecision).
+ */
+export async function suppressionReason(email: string): Promise<string | null> {
+  const doc = await getDb().collection(COLLECTION).doc(email.toLowerCase().trim()).get()
+  if (!doc.exists) return null
+  const reason = doc.data()?.reason
+  return typeof reason === "string" && reason.trim() ? reason.trim() : "unknown"
+}
+
 export async function isSuppressed(email: string): Promise<boolean> {
   const doc = await getDb().collection(COLLECTION).doc(email.toLowerCase().trim()).get()
   return doc.exists

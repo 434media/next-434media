@@ -7,7 +7,9 @@
  *
  * Campaign-deduped: every send records recipients to the `broadcast_sends`
  * ledger and excludes anyone already sent this campaign — so overlapping
- * audiences across multiple sends never double-email a person.
+ * audiences across multiple sends never double-email a person. The ledger is
+ * written by sendBroadcast after each accepted batch and each single send
+ * (`record` below), so a run that dies midway still has its sends recorded.
  *
  * Requires UNSUBSCRIBE_SECRET (signs unsubscribe links; must match Vercel).
  */
@@ -50,14 +52,13 @@ async function main() {
     registrationUrl: REGISTRATION_URL,
     dryRun: !APPLY,
     label: CAMPAIGN,
+    record: (emails, broadcastId) => recordSent(CAMPAIGN, emails, broadcastId),
   })
 
   console.log(JSON.stringify(result, null, 1))
 
   if (APPLY && result.sentEmails.length > 0) {
-    // Record ONLY the emails that actually sent (not failures), so failures
-    // can be retried on a re-run.
-    await recordSent(CAMPAIGN, result.sentEmails, result.broadcastId!)
+    // Only the emails that actually sent were recorded (not failures), so failures can be retried on a re-run.
     console.log(`\n✅ Sent ${result.sent}/${result.attempted} (invalid ${result.invalid}, failed ${result.failed}) — recorded ${result.sentEmails.length} to ledger. Broadcast ${result.broadcastId}\n`)
   } else if (!APPLY) {
     console.log(`\n🟢 Dry-run — ${fresh.length} would send, nothing sent. Re-run with --apply.\n`)

@@ -7,15 +7,24 @@ import {
   appendLeadActivity,
   recordResendEmailId,
 } from "@/lib/firestore-leads"
-import { isSuppressed } from "@/lib/firestore-suppression"
+import { suppressionReason } from "@/lib/firestore-suppression"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
-import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
+import { assertSendsRunning, isSendsStopped, outreachConsentDecision, type OutreachConsentReaders } from "@/lib/outbound-gates"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { leadOutreachMessage } from "@/lib/core-model/message-paths"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
+
+// The live consent readers: the suppression list and every Mailchimp audience. Either may throw; the decision refuses.
+const outreachConsentReaders: OutreachConsentReaders = {
+  suppressionReason,
+  mailchimp: async (email) => {
+    const mc = await getMailchimpMemberProfile(email)
+    return { statuses: mc.audiences.map((a) => a.status), lookupFailed: mc.lookupFailed }
+  },
+}
 
 // Default follow-up window: if there's no reply in 5 business days, surface
 // the lead in the Follow-ups Due chip on the leads tab.
@@ -25,7 +34,7 @@ interface SendBody {
   subject: string
   body?: string // optional override; defaults to lead.outreach_draft
   /** Deliberate, logged override to send a 1:1 message to a marketing opt-out.
-   *  Never overrides a hard bounce (cleaned). */
+   *  Never overrides a hard bounce (cleaned, or a bounce or complaint suppression), nor an unreadable consent. */
   overrideOptOut?: boolean
 }
 
@@ -91,46 +100,27 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     )
   }
 
-  // Consent + deliverability gate (Mailchimp is the single source of consent):
-  //   - cleaned (hard bounce)  → blocked, no override (can't deliver; hurts
-  //     sender reputation).
-  //   - unsubscribed / on the suppression list (marketing opt-out) → blocked
-  //     unless the rep explicitly overrides, since a 1:1 sales message is a
-  //     deliberate exception, not a campaign. Overrides are logged below.
-  // A consent-lookup hiccup doesn't hard-fail a legitimate send — we log and
-  // proceed (the cases above are the exception, not the rule).
+  // Consent + deliverability gate (outbound-compliance §2; review 2026-12-09, M1), through outreachConsentDecision:
+  //   - a suppression or Mailchimp read that fails → refused (409), no override: never send on an unread answer.
+  //   - cleaned in Mailchimp, or a hard-bounce or complaint suppression → refused (409), no override.
+  //   - unsubscribed, or any other suppression (a marketing opt-out) → refused unless the rep explicitly overrides,
+  //     since a 1:1 sales message is a deliberate exception, not a campaign. Overrides are logged below.
   const overrideOptOut = body.overrideOptOut === true
-  let optedOutOverridden = false
-  try {
-    const [suppressed, mc] = await Promise.all([
-      isSuppressed(lead.email),
-      getMailchimpMemberProfile(lead.email).catch(() => null),
-    ])
-    const statuses = (mc?.audiences ?? []).map((a) => a.status)
-    if (statuses.includes("cleaned")) {
-      return NextResponse.json(
-        {
-          error: `${lead.email} hard-bounced in Mailchimp (cleaned) — outreach is blocked to protect deliverability.`,
-          code: "hard_bounce",
-        },
-        { status: 409 },
-      )
-    }
-    const optedOut = suppressed || statuses.includes("unsubscribed")
-    if (optedOut && !overrideOptOut) {
-      return NextResponse.json(
-        {
-          error: `${lead.email} opted out of marketing email. This is a 1:1 sales message — resend with overrideOptOut to send anyway.`,
-          code: "opted_out",
-          canOverride: true,
-        },
-        { status: 409 },
-      )
-    }
-    optedOutOverridden = optedOut && overrideOptOut
-  } catch (err) {
-    console.error(`[send-outreach] consent lookup failed for ${lead.email}:`, err)
+  const consent = await outreachConsentDecision(lead.email, outreachConsentReaders, overrideOptOut)
+  if (consent.kind === "refuse") {
+    const error =
+      consent.code === "hard_bounce"
+        ? `${lead.email} hard-bounced or reported spam (${consent.why}). Outreach is blocked to protect deliverability.`
+        : consent.code === "opted_out"
+          ? `${lead.email} opted out of marketing email. This is a 1:1 sales message — resend with overrideOptOut to send anyway.`
+          : `Not sent: ${lead.email}'s consent could not be read (${consent.why}). Try again shortly.`
+    if (consent.code === "consent_unreadable") console.error(`[send-outreach] lead ${id}: ${consent.why}`)
+    return NextResponse.json(
+      { error, code: consent.code, ...(consent.canOverride ? { canOverride: true } : {}) },
+      { status: 409 },
+    )
   }
+  const optedOutOverridden = consent.overridden
 
   // Pick sender: outreach default, validated against verified domain
   const from = process.env.LEAD_OUTREACH_FROM || OUTREACH_FROM

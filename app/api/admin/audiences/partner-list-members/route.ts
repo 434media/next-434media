@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   listPartnerListMembers,
   capturePartnerListMember,
@@ -39,8 +39,14 @@ export async function GET(request: NextRequest) {
 // POST /api/admin/audiences/partner-list-members
 // Single-row upsert. Bulk imports go through /api/admin/leads/import-partner-list,
 // which fans into capturePartnerListMember internally.
+//
+// Full admin only (review 2026-12-09, M3): this is the one path that records a
+// member's consent source (`consentSource`, the capture path that implied
+// consent, outbound-compliance §5), and a member without one never reaches a
+// broadcast. The bulk import and PATCH stay open to every role (F7) and cannot
+// set it.
 export async function POST(request: NextRequest) {
-  const auth = await requireAdmin()
+  const auth = await requireFullAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
@@ -69,6 +75,7 @@ export async function POST(request: NextRequest) {
   if (!partnerName) {
     return NextResponse.json({ error: "partnerName is required" }, { status: 400 })
   }
+  const consentSource = typeof body.consentSource === "string" ? body.consentSource.trim() : ""
 
   try {
     const result = await capturePartnerListMember({
@@ -84,6 +91,7 @@ export async function POST(request: NextRequest) {
       joinedAt: typeof body.joinedAt === "string" ? body.joinedAt : undefined,
       extraTags: Array.isArray(body.extraTags) ? (body.extraTags as string[]) : undefined,
       noteSuffix: typeof body.noteSuffix === "string" ? body.noteSuffix : undefined,
+      ...(consentSource ? { consent: { source: consentSource, by: auth.session.email } } : {}),
     })
     return NextResponse.json({ success: true, ...result })
   } catch (err) {

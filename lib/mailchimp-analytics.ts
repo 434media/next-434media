@@ -851,6 +851,11 @@ export interface MailchimpSubscriberMapResponse {
   /** Audiences scanned, in order. */
   audiences: Array<{ id: string; name: string; count: number }>
   generatedAt: string
+  /**
+   * Audiences that could not be read in full: a failed read other than 404, or more members than one page returned
+   * (`total_items` above the members read). A consent check must not rely on a map that lists any.
+   */
+  failedAudiences: string[]
 }
 
 // ============================================
@@ -980,6 +985,7 @@ export async function pushMembersToMailchimp(
 export async function getMailchimpSubscriberMap(): Promise<MailchimpSubscriberMapResponse> {
   const byEmail: Record<string, MailchimpSubscriberMapEntry> = {}
   const audiences: MailchimpSubscriberMapResponse["audiences"] = []
+  const failedAudiences: string[] = []
 
   for (const config of MAILCHIMP_PROPERTIES_CONFIG) {
     const audienceId = process.env[config.key]
@@ -1027,12 +1033,18 @@ export async function getMailchimpSubscriberMap(): Promise<MailchimpSubscriberMa
       }
 
       audiences.push({ id: audienceId, name: audienceName, count: counted })
+      // One page only: an audience with more members than the page held was not read in full.
+      if (typeof data.total_items === "number" && data.total_items > (data.members ?? []).length) {
+        failedAudiences.push(audienceId)
+        console.warn(`[Mailchimp] subscriber-map: audience ${config.id} has ${data.total_items} members; one page read`)
+      }
     } catch (err) {
       const status = (err as { status?: number }).status
       // 404 means the env var points to a deleted audience — tolerate silently
       // so a stale config doesn't spam the log on every page load. Real errors
       // (auth, rate limit, network) still surface as warnings.
       if (status !== 404) {
+        failedAudiences.push(audienceId)
         console.warn(
           `[Mailchimp] subscriber-map: failed to load audience ${config.id}:`,
           err instanceof Error ? err.message : err,
@@ -1048,6 +1060,7 @@ export async function getMailchimpSubscriberMap(): Promise<MailchimpSubscriberMa
     totalSubscribers: Object.keys(byEmail).length,
     audiences,
     generatedAt: new Date().toISOString(),
+    failedAudiences,
   }
 }
 

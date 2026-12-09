@@ -35,6 +35,15 @@ export interface PartnerListMember {
   // Free-form tags. Conventionally namespaced (e.g. "demographic:woman-investor").
   tags: string[]
 
+  // Consent (review 2026-12-09, M3; outbound-compliance §5): how this person agreed to receive 434's email, e.g. "Alamo
+  // Angels opt-in form, 2026-12". Set only by a full admin (POST /api/admin/audiences/partner-list-members); the PATCH
+  // route and the bulk import cannot set it. Without it the member is never a broadcast recipient
+  // (lib/broadcast-recipients-plan.ts partnerMemberIntents).
+  consentSource?: string
+  /** The full admin who recorded consentSource, and when. */
+  consentBy?: string
+  consentAt?: string
+
   // Promotion backlink — set when a Lead is created from this member.
   promotedLeadId?: string
   promotedAt?: string
@@ -76,6 +85,9 @@ function mapDoc(doc: FirebaseFirestore.DocumentSnapshot): PartnerListMember {
     joinedAt: data.joinedAt ? toISOString(data.joinedAt) : undefined,
     notes: data.notes || undefined,
     tags: Array.isArray(data.tags) ? data.tags : [],
+    consentSource: typeof data.consentSource === "string" && data.consentSource ? data.consentSource : undefined,
+    consentBy: typeof data.consentBy === "string" && data.consentBy ? data.consentBy : undefined,
+    consentAt: data.consentAt ? toISOString(data.consentAt) : undefined,
     promotedLeadId: data.promotedLeadId || undefined,
     promotedAt: data.promotedAt ? toISOString(data.promotedAt) : undefined,
   }
@@ -136,6 +148,8 @@ export interface PartnerListMemberCapture {
   joinedAt?: string
   extraTags?: string[]
   noteSuffix?: string
+  /** Set only by a caller that has checked hasFullAdmin (see PartnerListMember.consentSource). */
+  consent?: { source: string; by: string }
 }
 
 /**
@@ -192,6 +206,7 @@ export async function capturePartnerListMember(
     if (!existing.company && input.company) patch.company = input.company
     if (!existing.phone && input.phone) patch.phone = input.phone
     if (!existing.linkedin && input.linkedin) patch.linkedin = input.linkedin
+    if (input.consent) Object.assign(patch, consentFields(input.consent, now))
 
     await db.collection(COLLECTION).doc(existing.id).update(patch)
     return { id: existing.id, created: false }
@@ -213,6 +228,7 @@ export async function capturePartnerListMember(
     joinedAt: input.joinedAt,
     notes: noteLine,
     tags: captureTags,
+    ...(input.consent ? consentFields(input.consent, now) : {}),
   }
 
   // Strip undefined fields so Firestore doesn't store explicit nulls/undefineds.
@@ -223,6 +239,10 @@ export async function capturePartnerListMember(
 
   const ref = await db.collection(COLLECTION).add(cleaned)
   return { id: ref.id, created: true }
+}
+
+function consentFields(c: { source: string; by: string }, at: string): Pick<PartnerListMember, "consentSource" | "consentBy" | "consentAt"> {
+  return { consentSource: c.source.trim().slice(0, 300), consentBy: c.by, consentAt: at }
 }
 
 export async function updatePartnerListMember(

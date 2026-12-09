@@ -205,6 +205,11 @@
 /lib/resend-suppression.ts                   @434media/founder
 /lib/promote-source.ts                       @434media/founder
 /lib/__tests__/sending-gates.test.ts         @434media/founder
+# Review 2026-12-09, Batch A: the send-path contract (CHK-15), the partner members' consent source, and the tests that
+# pin them.
+/lib/firestore-partner-list-members.ts       @434media/founder
+/lib/__tests__/send-path-contract.test.ts    @434media/founder
+/lib/__tests__/broadcast-*.test.ts           @434media/founder
 /lib/firestore-mailchimp-push-state.ts       @434media/founder
 /lib/firestore-mailchimp-removed.ts          @434media/founder
 /lib/core-model/consent.ts                   @434media/founder

@@ -249,13 +249,16 @@ export async function POST(req: NextRequest) {
         const from = process.env.LEAD_OUTREACH_FROM || OUTREACH_FROM
         assertVerifiedSender(from)
         const who = lead.name || lead.email
-        await getResend().emails.send({
+        const { error } = await getResend().emails.send({
           from,
           to: repEmail,
           replyTo: lead.email,
           subject: `↩ ${who} replied — ${event.data?.subject || "(no subject)"}`,
           text: `${who} (${lead.email}) replied to the outreach sequence — it's been stopped and the lead marked engaged.\n\nReply directly to this email to respond to them.\n\n———\n${replyText || "(reply body unavailable)"}`,
         })
+        // The result is inspected (review 2026-12-09): a refused forward is logged with the lead, so the rep can be
+        // told; the stop and the engage above stand either way.
+        if (error) console.error(`[webhooks/resend-inbound] forward NOT SENT for lead ${leadId}: ${error.message ?? error.name ?? "refused"}`)
       } catch (err) {
         console.error("[webhooks/resend-inbound] forward failed:", err)
       }

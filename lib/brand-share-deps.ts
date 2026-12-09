@@ -8,6 +8,7 @@ import { PIPELINE_PROPERTIES } from "./content-pipeline/properties"
 import type { BrandBook } from "./content-pipeline/brand-book"
 import type { ShareDeps } from "./brand-share-send"
 import { recordMessage } from "./core-model/messages-server"
+import { assertSendsRunning } from "./outbound-gates"
 
 /** Brand-book shares are sent from the 434 sending domain (lib/resend.ts); replies go to the person who sent it. */
 export const SHARE_FROM = `434 MEDIA <brandbook@${RESEND_DOMAIN}>`
@@ -29,6 +30,9 @@ export function liveShareDeps(origin: string): ShareDeps {
     isSuppressed,
     async sendMail(m) {
       assertVerifiedSender(SHARE_FROM)
+      // Stop all (V1 item 4): a share goes to someone outside 434, so it follows the kill switch, read immediately
+      // before the send. A stop throws SendsStoppedError; sendBrandShare answers 409 and nothing is sent.
+      await assertSendsRunning()
       const { data, error } = await getResend().emails.send({ from: SHARE_FROM, to: m.to, replyTo: m.replyTo, subject: m.subject, text: m.text, html: m.html })
       if (error || !data?.id) throw new Error(error?.message || "Resend returned no message id")
       return { id: data.id }

@@ -196,7 +196,9 @@ test("sequence enrolment and resume refuse a blocked cold lead before persisting
   const enroll = src.indexOf('if (action === "enroll")')
   const gate = src.indexOf("coldOutreachGateForLead(lead)", enroll)
   assert.ok(gate > enroll)
-  assert.ok(gate < src.indexOf("outreach_sequence: sequence", enroll))
+  // The enrolment is persisted inside the sequence transaction (review 2026-12-09, M5).
+  const persist = src.indexOf("updateLeadSequenceTx<EnrolDecision>(", enroll)
+  assert.ok(persist > enroll && gate < persist)
   const resume = src.indexOf('if (action === "resume")')
   assert.ok(resume > 0 && src.indexOf("coldOutreachGateForLead(lead)", resume) > resume)
 })

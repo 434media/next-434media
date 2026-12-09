@@ -9,6 +9,8 @@
  *   contact-form reply is outside this gate on purpose: it is approved for use while Stop all is on.
  * - Consent for an unattended step (outbound-compliance §2): a suppression or Mailchimp read that fails holds the step
  *   until the next run. It never sends on an unread answer.
+ * - Consent for a 1:1 outreach a rep sends now (review 2026-12-09, M1; outreachConsentDecision): a read that fails
+ *   refuses, a hard bounce or a complaint refuses with no override, and only a marketing opt-out may be overridden.
  *
  * Pure apart from the default readers, which are injectable.
  */
@@ -72,4 +74,47 @@ export async function consentDecision(email: string, read: ConsentReaders): Prom
   if (mc.statuses.includes("cleaned") || mc.statuses.includes("unsubscribed") || suppressed) return { kind: "stop", reason: "opted_out" }
   if (mc.lookupFailed) return { kind: "hold", why: "a Mailchimp audience could not be read" }
   return { kind: "send" }
+}
+
+/**
+ * Suppression reasons that are never overridden: the address hard-bounced (Mailchimp cleaned it, or Resend reported a
+ * permanent bounce) or its owner reported spam. The values are the reasons lib/mailchimp-webhook.ts and
+ * lib/resend-suppression.ts write.
+ */
+export const HARD_SUPPRESSIONS: readonly string[] = ["mailchimp-cleaned", "resend-bounce", "resend-complaint"]
+
+export type OutreachConsent =
+  | { kind: "send"; overridden: boolean }
+  | { kind: "refuse"; code: "consent_unreadable" | "hard_bounce" | "opted_out"; canOverride: boolean; why: string }
+
+export interface OutreachConsentReaders {
+  /** The suppression's reason, or null when the address is not suppressed (lib/firestore-suppression.ts). */
+  suppressionReason: (email: string) => Promise<string | null>
+  /** The address's Mailchimp statuses. `lookupFailed` is true when any audience could not be read. */
+  mailchimp: (email: string) => Promise<{ statuses: string[]; lookupFailed?: boolean }>
+}
+
+/**
+ * Consent for a 1:1 outreach send (review 2026-12-09, M1; outbound-compliance §2). Fails closed:
+ * - a read that throws, or a Mailchimp audience that could not be read: refused, `consent_unreadable`, no override;
+ * - cleaned in Mailchimp, or a hard suppression (HARD_SUPPRESSIONS): refused, `hard_bounce`, no override;
+ * - unsubscribed in Mailchimp, or any other suppression: refused, `opted_out`, unless the rep overrides it deliberately;
+ * - otherwise sent.
+ */
+export async function outreachConsentDecision(email: string, read: OutreachConsentReaders, override: boolean): Promise<OutreachConsent> {
+  let reason: string | null
+  let mc: { statuses: string[]; lookupFailed?: boolean }
+  try {
+    ;[reason, mc] = await Promise.all([read.suppressionReason(email), read.mailchimp(email)])
+  } catch (err) {
+    return { kind: "refuse", code: "consent_unreadable", canOverride: false, why: `consent lookup failed: ${err instanceof Error ? err.message : String(err)}` }
+  }
+  const statuses = Array.isArray(mc?.statuses) ? mc.statuses : []
+  if (statuses.includes("cleaned") || (reason !== null && HARD_SUPPRESSIONS.includes(reason))) {
+    return { kind: "refuse", code: "hard_bounce", canOverride: false, why: reason && HARD_SUPPRESSIONS.includes(reason) ? `suppressed: ${reason}` : "cleaned in Mailchimp" }
+  }
+  if (!mc || mc.lookupFailed) return { kind: "refuse", code: "consent_unreadable", canOverride: false, why: "a Mailchimp audience could not be read" }
+  const optedOut = reason !== null || statuses.includes("unsubscribed")
+  if (optedOut && !override) return { kind: "refuse", code: "opted_out", canOverride: true, why: reason ? `suppressed: ${reason}` : "unsubscribed in Mailchimp" }
+  return { kind: "send", overridden: optedOut }
 }
