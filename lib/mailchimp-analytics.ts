@@ -1089,6 +1089,8 @@ export interface MailchimpMemberLookupResponse {
   audiences: MailchimpMemberAudienceProfile[]
   activity: MailchimpMemberActivityEvent[]
   generatedAt: string
+  /** True when any configured audience's member read failed with something other than "not a member" (404). */
+  lookupFailed?: boolean
 }
 
 function subscriberHash(email: string): string {
@@ -1135,6 +1137,7 @@ export async function getMailchimpMemberProfile(email: string): Promise<Mailchim
 
   const audiences: MailchimpMemberAudienceProfile[] = []
   const activity: MailchimpMemberActivityEvent[] = []
+  let lookupFailed = false
 
   for (const config of MAILCHIMP_PROPERTIES_CONFIG) {
     const audienceId = process.env[config.key]
@@ -1157,6 +1160,7 @@ export async function getMailchimpMemberProfile(email: string): Promise<Mailchim
     } catch (err) {
       const status = (err as { status?: number }).status
       if (status !== 404) {
+        lookupFailed = true
         console.warn(`[Mailchimp] member fetch failed for ${audienceId}:`, err)
       }
     }
@@ -1212,6 +1216,7 @@ export async function getMailchimpMemberProfile(email: string): Promise<Mailchim
     audiences,
     activity: activity.slice(0, 50),
     generatedAt: new Date().toISOString(),
+    ...(lookupFailed ? { lookupFailed } : {}),
   }
 }
 

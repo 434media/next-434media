@@ -7,6 +7,8 @@ import { recordMessage } from "./core-model/messages-server"
 import { broadcastMessage } from "./core-model/message-paths"
 import { BROADCAST_PLACEHOLDERS } from "./core-model/messages"
 import { isEmailShape } from "./email-shape"
+import { assertSendsRunning, isSendsStopped, readStoredAgentControls } from "./outbound-gates"
+import type { AgentControls } from "./agent/controls"
 
 // Phase 3 send engine. Renders the branded invite per-recipient (FNAME + signed
 // unsubscribe URL), sends via Resend batch API in throttled chunks, and logs the
@@ -52,6 +54,8 @@ export interface BroadcastSendResult {
   /** Emails that actually sent — record these to the ledger. */
   sentEmails: string[]
   broadcastId?: string
+  /** True when Stop all was on, or was pressed mid-run: the rest were not sent and can go on a re-run. */
+  stoppedAll?: boolean
 }
 
 export interface SendBroadcastOpts {
@@ -62,6 +66,11 @@ export interface SendBroadcastOpts {
   registrationUrl: string
   dryRun?: boolean
   label?: string
+  /**
+   * The kill switch, read before every batch and every single send (V1 item 4). The default reads the stored production
+   * switch, since the operator runs this from scripts/send-broadcast.ts on a laptop. An unreadable switch is stopped.
+   */
+  controls?: () => Promise<AgentControls>
 }
 
 function buildPayload(r: BroadcastRecipient, opts: SendBroadcastOpts, base: string) {
@@ -105,6 +114,8 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
   }
 
   const resend = getResend()
+  const running = () => assertSendsRunning(opts.controls ?? readStoredAgentControls)
+  let stoppedAll = false
   let sent = 0
   let failed = 0
   let batches = 0
@@ -115,6 +126,13 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
     const chunk = payloads.slice(i, i + BATCH_SIZE)
     batches++
     let batchOk = false
+    try {
+      await running()
+    } catch (err) {
+      if (!isSendsStopped(err)) throw err
+      stoppedAll = true
+      break
+    }
     try {
       const { error } = await resend.batch.send(chunk)
       if (!error) {
@@ -130,6 +148,13 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       // A single bad address fails the whole batch — retry individually to
       // isolate the bad one(s) and still deliver the rest.
       for (const c of chunk) {
+        try {
+          await running()
+        } catch (err) {
+          if (!isSendsStopped(err)) throw err
+          stoppedAll = true
+          break
+        }
         try {
           const { error } = await resend.emails.send(c)
           if (error) {
@@ -147,6 +172,7 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       }
     }
 
+    if (stoppedAll) break
     if (i + BATCH_SIZE < payloads.length) await sleep(DELAY_MS)
   }
 
@@ -165,6 +191,7 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       invalid,
       batches,
       errorsCount: errors.length,
+      stoppedAll,
       sentAt: new Date().toISOString(),
     })
 
@@ -191,5 +218,6 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
     if (!record.recorded) console.error(`[broadcast] ${broadcastId} sent but NOT RECORDED in the CRM: ${record.error}`)
   }
 
-  return { attempted: payloads.length, sent, failed, invalid, batches, errors, sentEmails, broadcastId }
+  if (stoppedAll) console.warn(`[broadcast] ${broadcastId} stopped: Stop all is on; ${payloads.length - sent - failed} not sent`)
+  return { attempted: payloads.length, sent, failed, invalid, batches, errors, sentEmails, broadcastId, ...(stoppedAll ? { stoppedAll } : {}) }
 }

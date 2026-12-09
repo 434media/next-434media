@@ -5,6 +5,7 @@ import { buildLeadOutreachPrompt, buildTemplateFillPrompt } from "@/lib/lead-pro
 import { getSequenceTemplates } from "@/lib/outreach-templates"
 import { getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
 import { runSequenceStep } from "@/lib/outreach-sequence"
+import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import type { Lead, OutreachSequence, OutreachSequenceStep } from "@/types/crm-types"
 
@@ -120,6 +121,14 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   // ── enroll: persist confirmed steps, activate, send step 1 ──
   if (action === "enroll") {
+    // Stop all (V1 item 4): enrolment sends step 1 now, so it is refused while the stop is on rather than queueing a
+    // send for later. The step itself reads the switch again immediately before it goes out.
+    try {
+      await assertSendsRunning()
+    } catch (err) {
+      if (!isSendsStopped(err)) throw err
+      return NextResponse.json({ error: err.message, code: err.code }, { status: 409 })
+    }
     if (lead.status === "converted" || lead.status === "archived") {
       return NextResponse.json({ error: `Cannot enroll a ${lead.status} lead` }, { status: 400 })
     }

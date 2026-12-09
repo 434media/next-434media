@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
+import { AUDIENCE_COLLECTIONS, resolvePromoteSource, type AudienceCollection } from "@/lib/promote-source"
 import { createLead, findLeadByEmail, updateLead } from "@/lib/firestore-leads"
 import {
   getPartnerListMember,
@@ -37,7 +38,7 @@ export const maxDuration = 300
  *   {
  *     collection: "partner_list_members",
  *     ids: ["abc123", "def456"],
- *     overrideSource?: LeadSource,  // defaults to the collection's natural source
+ *     overrideSource?: LeadSource,  // full admins only; a cold list (partner) stays cold. Defaults to the collection's natural source
  *     extraTags?: string[],         // appended to each new Lead's tags (already-namespaced)
  *     noteAddendum?: string         // appended to each new Lead's notes
  *   }
@@ -47,25 +48,7 @@ export const maxDuration = 300
  *   status: "created" | "linked" | "already-promoted" | "not-found" | "failed"
  */
 
-type AudienceCollection =
-  | "partner_list_members"
-  | "event_registrations"
-  | "email_signups"
-  | "contact_forms"
-
-const SUPPORTED_COLLECTIONS = new Set<AudienceCollection>([
-  "partner_list_members",
-  "event_registrations",
-  "email_signups",
-  "contact_forms",
-])
-
-const COLLECTION_DEFAULT_SOURCE: Record<AudienceCollection, LeadSource> = {
-  partner_list_members: "partner",
-  event_registrations: "event",
-  email_signups: "newsletter",
-  contact_forms: "web",
-}
+const SUPPORTED_COLLECTIONS = new Set<AudienceCollection>(AUDIENCE_COLLECTIONS)
 
 interface PromoteOutcome {
   id: string
@@ -98,7 +81,6 @@ export async function POST(request: NextRequest) {
 
   const collection = body.collection as AudienceCollection
   const ids = Array.isArray(body.ids) ? (body.ids as string[]).filter((s) => typeof s === "string") : []
-  const overrideSource = typeof body.overrideSource === "string" ? (body.overrideSource as LeadSource) : undefined
   const extraTags = Array.isArray(body.extraTags)
     ? (body.extraTags as unknown[]).filter((t): t is string => typeof t === "string" && t.trim().length > 0)
     : []
@@ -122,7 +104,11 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "ids array is capped at 500 per request" }, { status: 400 })
   }
 
-  const source = overrideSource ?? COLLECTION_DEFAULT_SOURCE[collection]
+  // The source is the collection's own unless a full admin overrides it, and a cold list stays cold (master 5.3;
+  // lib/promote-source.ts).
+  const decided = resolvePromoteSource(collection, body.overrideSource, await hasFullAdmin(auth.session))
+  if ("error" in decided) return NextResponse.json({ error: decided.error }, { status: decided.status })
+  const source = decided.source
   const outcomes: PromoteOutcome[] = []
 
   for (const id of ids) {

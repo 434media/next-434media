@@ -201,6 +201,10 @@
 /lib/welcome-email.ts                        @434media/founder
 /lib/__tests__/welcome-email.test.ts         @434media/founder
 /lib/firestore-suppression.ts                @434media/founder
+/lib/outbound-gates.ts                       @434media/founder
+/lib/resend-suppression.ts                   @434media/founder
+/lib/promote-source.ts                       @434media/founder
+/lib/__tests__/sending-gates.test.ts         @434media/founder
 /lib/firestore-mailchimp-push-state.ts       @434media/founder
 /lib/firestore-mailchimp-removed.ts          @434media/founder
 /lib/core-model/consent.ts                   @434media/founder
