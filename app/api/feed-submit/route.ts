@@ -5,21 +5,18 @@ import {
   updateFeedItem, 
   deleteFeedItem 
 } from "@/lib/firestore-feed"
-import { getSession } from "@/lib/auth"
+import { getSession, requireFullAdmin } from "@/lib/auth"
 
 // Force dynamic rendering - this route uses auth and Firestore
 export const dynamic = 'force-dynamic'
 
 export async function POST(request: NextRequest) {
   try {
-    // Check admin authentication using session
-    const session = await getSession()
-    
-    if (!session) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 }
-      )
+    // Writes publish to the public feed (status, scheduled_at) or delete items: full admins and super admins only (role
+    // matrix F7; review 2026-12-09, H2). Interns already see a read-only Feed, and crm_only cannot open the page.
+    const auth = await requireFullAdmin()
+    if ("error" in auth) {
+      return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
     }
 
     // Get table name from query parameters
@@ -104,14 +101,11 @@ export async function GET(request: NextRequest) {
 // PATCH endpoint to update an existing feed item
 export async function PATCH(request: NextRequest) {
   try {
-    // Check admin authentication using session
-    const session = await getSession()
-    
-    if (!session) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 }
-      )
+    // Writes publish to the public feed (status, scheduled_at) or delete items: full admins and super admins only (role
+    // matrix F7; review 2026-12-09, H2). Interns already see a read-only Feed, and crm_only cannot open the page.
+    const auth = await requireFullAdmin()
+    if ("error" in auth) {
+      return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
     }
 
     // Get table name from query parameters
@@ -153,14 +147,11 @@ export async function PATCH(request: NextRequest) {
 // DELETE endpoint to delete a feed item
 export async function DELETE(request: NextRequest) {
   try {
-    // Check admin authentication using session
-    const session = await getSession()
-    
-    if (!session) {
-      return NextResponse.json(
-        { success: false, error: "Unauthorized" },
-        { status: 401 }
-      )
+    // Writes publish to the public feed (status, scheduled_at) or delete items: full admins and super admins only (role
+    // matrix F7; review 2026-12-09, H2). Interns already see a read-only Feed, and crm_only cannot open the page.
+    const auth = await requireFullAdmin()
+    if ("error" in auth) {
+      return NextResponse.json({ success: false, error: auth.error }, { status: auth.status })
     }
 
     // Get ID and table name from query parameters

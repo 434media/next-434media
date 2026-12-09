@@ -37,12 +37,14 @@ export default async function TravelPage({
   if (!viewer) {
     redirect(`/travel/sign-in?next=${encodeURIComponent(`/travel/${projectSlug}/${travelerSlug}`)}`)
   }
-  const itinerary = await loadTravelItinerary(projectSlug, travelerSlug)
+  // Editor notes are stripped on the server for a viewer, not only hidden in the component (lib/travel/editor-notes.ts).
+  const readsNotes = canReadEditorNotes(viewer)
+  const itinerary = await loadTravelItinerary(projectSlug, travelerSlug, readsNotes)
   if (!itinerary) notFound()
   return (
     <TravelItinerary
       initialItinerary={itinerary}
-      canReadEditorNotes={canReadEditorNotes(viewer)}
+      canReadEditorNotes={readsNotes}
       project={{
         client: config.project.client,
         purpose: config.project.purpose,

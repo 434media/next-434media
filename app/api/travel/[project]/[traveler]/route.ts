@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server"
-import { getTravelAccess } from "@/lib/travel/auth"
+import { canReadEditorNotes, getTravelAccess } from "@/lib/travel/auth"
 import { loadTravelItinerary } from "@/lib/travel/itinerary"
 import { getTravelProject } from "@/lib/firestore-travel-projects"
 
@@ -16,7 +16,8 @@ export async function GET(
   if (!viewer) return NextResponse.json({ error: "unauthorized" }, { status: 401 })
 
   try {
-    const payload = await loadTravelItinerary(projectSlug, travelerSlug)
+    // A viewer gets the itinerary without editor notes (lib/travel/editor-notes.ts).
+    const payload = await loadTravelItinerary(projectSlug, travelerSlug, canReadEditorNotes(viewer))
     if (!payload) return NextResponse.json({ error: "not_found" }, { status: 404 })
     return NextResponse.json(payload, { headers: { "Cache-Control": "no-store" } })
   } catch (error) {

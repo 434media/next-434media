@@ -9,6 +9,10 @@
  *    ownership. MOVED and OWNERSHIP below are the list in the pull request.
  * 3. Pages: every ADMIN_PAGE_ROLES entry narrower than all roles has a server gate (a layout.tsx calling gateAdminPage
  *    with its path), founder pages call the founder guard, and every page's AdminRoleGuard roles match the table.
+ * 4. Every other route under app/api (review 2026-12-09, H2): a handler outside app/api/admin is on a narrowing guard,
+ *    or listed in OUTSIDE with what admits a caller (a plain admin session, a cron secret, a webhook signature, a
+ *    signed token, the bot check) and the call that must still be there. A new route anywhere in app/api fails until
+ *    someone classifies it here.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -17,7 +21,8 @@ import { join, relative, sep } from "node:path"
 import { ADMIN_PAGE_ROLES, adminPageRoles, canOpenAdminPage, changesAny, ownsRecord } from "../admin-roles"
 
 const ROOT = join(__dirname, "..", "..")
-const API = join(ROOT, "app", "api", "admin")
+const API_ROOT = join(ROOT, "app", "api")
+const API = join(API_ROOT, "admin")
 const PAGES = join(ROOT, "app", "admin")
 const METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
 
@@ -331,4 +336,137 @@ test("the blog API's admin paths call requireFullAdmin and nothing weaker", () =
     assert.ok(!/\b(isWorkspaceEmail|getSession|requireAdmin)\s*\(/.test(src), `${file}: a guard weaker than requireFullAdmin`)
   }
   assert.deepEqual(adminPageRoles("/admin/blog"), ["full_admin"], "/admin/blog: the page's roles changed; recheck the API")
+})
+
+/**
+ * Every handler under app/api outside app/api/admin that is not on a narrowing guard (STRONG), with what admits a caller
+ * and the call in the handler (or, for a handler exported by name, in the file) that must still be there. `guard: null`
+ * is public on purpose and says why. Keys are the route's folder under app/api, then the method.
+ */
+type Outside = { guard: RegExp | null; why: string }
+const PLAIN_ADMIN = (why: string): Outside => ({ guard: PLAIN_GUARD, why })
+const CRON: Outside = { guard: /\b(runCronJob|authorizeCronRequest)\(/, why: "a Vercel cron: CRON_SECRET (lib/cron-auth.ts)" }
+const HUMAN: Outside = { guard: /\brequireHumanRequest\b/, why: "a public form: the bot check (lib/botid-guard.ts)" }
+const OUTSIDE: Record<string, Outside> = {
+  "434/mcp GET": { guard: /\bverifyConnectorToken\(/, why: "the 434 connector: an Auth0 token, the caller map and the roster" },
+  "434/mcp POST": { guard: /\bverifyConnectorToken\(/, why: "the 434 connector: an Auth0 token, the caller map and the roster" },
+  "434/oauth-protected-resource GET": { guard: null, why: "public OAuth metadata (RFC 9728); names the issuer, no data" },
+  "434/oauth-protected-resource OPTIONS": { guard: null, why: "CORS preflight for the OAuth metadata" },
+  "owned-meta/mcp GET": { guard: /\bverifyConnectorToken\(/, why: "the publisher connector: an Auth0 token and the roster" },
+  "owned-meta/mcp POST": { guard: /\bverifyConnectorToken\(/, why: "the publisher connector: an Auth0 token and the roster" },
+  "owned-meta/oauth-protected-resource GET": { guard: null, why: "public OAuth metadata (RFC 9728); names the issuer, no data" },
+  "owned-meta/oauth-protected-resource OPTIONS": { guard: null, why: "CORS preflight for the OAuth metadata" },
+  "sor/mcp GET": { guard: /\bverifyToken\b/, why: "the system-of-record MCP: a bearer token mapped to a scope" },
+  "sor/mcp POST": { guard: /\bverifyToken\b/, why: "the system-of-record MCP: a bearer token mapped to a scope" },
+  "analytics GET": PLAIN_ADMIN(READ),
+  "analytics/snapshot GET": PLAIN_ADMIN(READ),
+  "instagram/ampd GET": PLAIN_ADMIN(READ),
+  "instagram/milcity GET": PLAIN_ADMIN(READ),
+  "instagram/portfolio GET": PLAIN_ADMIN(READ),
+  "instagram/snapshot GET": PLAIN_ADMIN(READ),
+  "instagram/txmx GET": PLAIN_ADMIN(READ),
+  "instagram/vemos GET": PLAIN_ADMIN(READ),
+  "mailchimp GET": PLAIN_ADMIN(READ),
+  "feed-submit GET": PLAIN_ADMIN(READ),
+  "parse-event POST": PLAIN_ADMIN("reads a public event page into the event form; writes nothing, no paid call"),
+  "upload POST": PLAIN_ADMIN("a file upload for a record the caller is creating or editing (F7 create and edit)"),
+  "upload/crm POST": PLAIN_ADMIN("a file upload for a record the caller is creating or editing (F7 create and edit)"),
+  "auth/callback/google GET": { guard: /\bauthorizeAdminSignIn\(/, why: "sign-in: Google's answer, then the roster" },
+  "auth/signin/firebase POST": { guard: /\bauthorizeAdminSignIn\(/, why: "sign-in: a Firebase token, then the roster" },
+  "auth/signin/google GET": { guard: null, why: "starts Google sign-in; the callback decides" },
+  "auth/signout GET": { guard: null, why: "ends the caller's own session" },
+  "auth/signout POST": { guard: null, why: "ends the caller's own session" },
+  "travel/[project]/[traveler] GET": { guard: /\bgetTravelAccess\(/, why: "the travel portal: staff or a provisioned viewer" },
+  "travel/auth/signin POST": { guard: /\bauthorizeTravelViewer\(/, why: "travel sign-in: a Firebase token, then travel_access" },
+  "travel/auth/signout POST": { guard: null, why: "ends the caller's own travel session" },
+  "brand-profiles/backups GET": { guard: /\bserveBackups\(/, why: "its own read token, BRAND_PROFILE_BACKUP_READ_TOKEN" },
+  "public/feed GET": { guard: /\brequireSecret\(/, why: "FEED_API_SECRET for the partner sites" },
+  "public/feed OPTIONS": { guard: null, why: "CORS preflight for the public feed" },
+  "public/contact-form OPTIONS": { guard: null, why: "CORS preflight for the public form" },
+  "public/email-signup OPTIONS": { guard: null, why: "CORS preflight for the public form" },
+  "public/painpoint-intake OPTIONS": { guard: null, why: "CORS preflight for the public form" },
+  "public/welcome POST": { guard: /\brequireSecret\(/, why: "WELCOME_EMAIL_API_KEY for the brand sites" },
+  "unsubscribe GET": { guard: /\bprocess\(email, token\)/, why: "a signed unsubscribe token (lib/unsubscribe-token.ts)" },
+  "unsubscribe POST": { guard: /\bprocess\(email, token\)/, why: "a signed unsubscribe token (lib/unsubscribe-token.ts)" },
+  "webhooks/mailchimp GET": { guard: /\bauthorize\(req\)/, why: "the webhook secret, compared in constant time" },
+  "webhooks/mailchimp POST": { guard: /\bauthorize\(req\)/, why: "the webhook secret, compared in constant time" },
+  "webhooks/resend POST": { guard: /\.verify\(/, why: "the Resend (svix) signature" },
+  "webhooks/resend-inbound POST": { guard: /\.verify\(/, why: "the Resend (svix) signature" },
+  "slack/events POST": { guard: /\bhandleSlackRequest\(/, why: "the Slack signing secret, timestamp and workspace" },
+  "cron-health GET": { guard: null, why: "read-only cron health for the GitHub watchdog; no record data" },
+  "dictionary GET": { guard: null, why: "the public site's dictionary" },
+  "download-impact-report GET": { guard: null, why: "a public report download" },
+  "og GET": { guard: null, why: "a public social card image" },
+  "og/blog-index GET": { guard: null, why: "a public social card image" },
+  "og/blog/[slug] GET": { guard: null, why: "a public social card image" },
+  "public/merchant-feed GET": { guard: null, why: "the Merchant Center feed: what the shop pages already show" },
+  "search GET": { guard: null, why: "the public shop search" },
+  "cron/agent-sweep GET": CRON, "cron/company-lookup GET": CRON, "cron/content-exceptions GET": CRON,
+  "cron/content-pipeline GET": CRON, "cron/cron-watchdog GET": CRON, "cron/feed-publish GET": CRON,
+  "cron/ga4-snapshot GET": CRON, "cron/google-contacts-sync GET": CRON, "cron/instagram-snapshot GET": CRON,
+  "cron/lead-followup-digest GET": CRON, "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
+  "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON, "cron/stale-opportunity-alert GET": CRON,
+  "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
+  "contact-form POST": HUMAN, "lead-with-ops/feedback POST": HUMAN, "newsletter POST": HUMAN,
+  "public/contact-form POST": HUMAN, "public/email-signup POST": HUMAN, "public/painpoint-intake POST": HUMAN,
+  "sdoh-impact-report POST": HUMAN, "sdoh-newsletter POST": HUMAN, "thefeed-newsletter POST": HUMAN,
+  "txmx-newsletter POST": HUMAN,
+}
+
+type OutsideHandler = Handler & { file: string }
+function outsideHandlers(): OutsideHandler[] {
+  const out: OutsideHandler[] = []
+  for (const file of files(API_ROOT, /^route\.(ts|tsx)$/)) {
+    const rel = relative(API_ROOT, file).split(sep)
+    if (rel[0] === "admin") continue
+    const route = rel.slice(0, -1).join("/") || "."
+    const src = readFileSync(file, "utf8")
+    const fn = new RegExp(`export\\s+(?:async\\s+)?function\\s+(${METHODS})\\s*\\(`, "g")
+    for (let m; (m = fn.exec(src)); ) out.push({ key: `${route} ${m[1]}`, body: bodyFrom(src, m.index), file: src })
+    const other = new RegExp(`export\\s+(?:const|let|var)\\s+(${METHODS})\\b`, "g")
+    for (let m; (m = other.exec(src)); ) out.push({ key: `${route} ${m[1]}`, body: null, file: src })
+    for (const m of src.matchAll(/export\s*\{([^}]*)\}/g)) {
+      for (const part of m[1].split(",")) {
+        const name = part.trim().split(/\s+as\s+/).pop()?.trim() ?? ""
+        if (new RegExp(`^(${METHODS})$`).test(name)) out.push({ key: `${route} ${name}`, body: null, file: src })
+      }
+    }
+  }
+  return out
+}
+
+const OUTSIDE_ALL = outsideHandlers()
+
+test("the scan finds the API outside app/api/admin", () => {
+  assert.ok(OUTSIDE_ALL.length > 60, `only ${OUTSIDE_ALL.length} handlers found`)
+  assert.ok(OUTSIDE_ALL.some((h) => h.key === "feed-submit POST"), "feed-submit POST not found")
+})
+
+test("every handler outside app/api/admin makes an explicit choice: a narrowing guard, or a reasoned OUTSIDE entry", () => {
+  const unexplained = OUTSIDE_ALL.filter((h) => !isStrong(h) && !(h.key in OUTSIDE)).map((h) =>
+    `${h.key}${h.body !== null && PLAIN_GUARD.test(h.body) ? " (plain session: every role)" : ""}`,
+  )
+  assert.deepEqual(unexplained, [], "add a role guard (lib/admin-roles.ts), or list the handler in OUTSIDE with a reason")
+})
+
+test("every OUTSIDE entry is a live handler, not on a narrowing guard, that still makes the call it names", () => {
+  const byKey = new Map(OUTSIDE_ALL.map((h) => [h.key, h]))
+  for (const [key, entry] of Object.entries(OUTSIDE)) {
+    const h = byKey.get(key)
+    assert.ok(h, `${key}: no such handler; remove the entry`)
+    assert.ok(!isStrong(h), `${key}: now on a narrowing guard; remove the entry`)
+    assert.ok(entry.why.length > 10, `${key}: give a reason`)
+    if (entry.guard) assert.match(h.body ?? h.file, entry.guard, `${key}: no longer calls ${entry.guard}`)
+    else assert.ok(!(h.body !== null && PLAIN_GUARD.test(h.body)), `${key}: listed as public but reads the admin session`)
+  }
+})
+
+test("the Feed's writes are full admin only: POST, PATCH and DELETE on /api/feed-submit (H2)", () => {
+  const byKey = new Map(OUTSIDE_ALL.map((h) => [h.key, h]))
+  for (const method of ["POST", "PATCH", "DELETE"]) {
+    const h = byKey.get(`feed-submit ${method}`)
+    assert.ok(h?.body, `feed-submit ${method}: not found`)
+    assert.match(h.body, /\bawait\s+requireFullAdmin\(\)/, `feed-submit ${method}`)
+    assert.doesNotMatch(h.body, /\bgetSession\(\)/, `feed-submit ${method}: still on a plain session`)
+  }
 })
