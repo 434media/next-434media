@@ -316,6 +316,8 @@
 /lib/spend-caps.ts                           @434media/founder
 /lib/spend-caps-server.ts                    @434media/founder
 /lib/__tests__/spend-caps.test.ts            @434media/founder
+/lib/spend-holds.ts                          @434media/founder
+/lib/__tests__/spend-holds.test.ts           @434media/founder
 /lib/ai-generate.ts                          @434media/founder
 /lib/ai-gateway-models.ts                    @434media/founder
 /app/api/admin/crm/generate-asset/           @434media/founder

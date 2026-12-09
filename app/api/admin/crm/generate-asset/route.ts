@@ -10,7 +10,8 @@ import {
 } from "@/lib/firestore-generation-jobs"
 import { createAsset } from "@/lib/firestore-assets"
 import { ASSET_COST_KIND } from "@/lib/spend-caps"
-import { checkMonthCap } from "@/lib/spend-caps-server"
+import { reserveMonthCap, settleMonthCap } from "@/lib/spend-caps-server"
+import { failureMayBeBilled } from "@/lib/spend-holds"
 import { withTask } from "@/lib/engine/task-context"
 
 // Decoupled AI generation — does NOT create a content post. Produces an Asset
@@ -24,10 +25,12 @@ import { withTask } from "@/lib/engine/task-context"
 //
 // Spend guards (founder, 2026-11-18; lib/spend-caps.ts). The panel asks Canva first; this route is the paid path.
 // Image and video share a $10 monthly cap, checked before the call: at or over it, or when the spend cannot be read,
-// nothing is generated. A video needs `confirmedVideo: true` (the panel's second confirm). Every model stays available.
+// nothing is generated. The check holds the call's estimate in the same transaction (lib/spend-holds.ts; review
+// 2026-12-09, M10), so concurrent requests see each other's estimates and cannot all pass; the hold is settled once the
+// cost is recorded or the call ends without one. A video needs `confirmedVideo: true` (the panel's second confirm). Every model stays available.
 // The cost is recorded under the kind `asset-generate`: a language-model image (Nano Banana) by the engine guard,
 // with what the Gateway billed; a dedicated image or video model, which the guard does not see, by its estimate here,
-// once it succeeds.
+// once it succeeds, or once it fails in a way that may still have been billed (failureMayBeBilled).
 
 export const runtime = "nodejs"
 // Video generation runs in the after() callback below, which is bounded by this
@@ -164,21 +167,30 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
   if (isVideoModel(modelId) && body.confirmedVideo !== true) {
     return NextResponse.json({ error: "Video needs a second confirm.", code: "confirm-video" }, { status: 409 })
   }
-  // The month's cap, before any call (fails closed).
-  const cap = await checkMonthCap("asset-generate")
+  const live = (await getGatewayModels().catch(() => [])).find((m) => m.id === modelId)
+  const estimateUsd = assetEstimateUsd(live?.cost ?? assetCostFor(undefined, kind), duration)
+  // The month's cap, before any call, with this call's estimate held (fails closed).
+  const holdId = crypto.randomUUID()
+  const cap = await reserveMonthCap("asset-generate", holdId, estimateUsd)
   if (!cap.ok) {
     return NextResponse.json({ error: cap.message, code: cap.code, month: { spentUsd: cap.spentUsd, capUsd: cap.capUsd } }, { status: cap.code === "monthly-cap" ? 429 : 503 })
   }
-  const live = (await getGatewayModels().catch(() => [])).find((m) => m.id === modelId)
-  const estimateUsd = assetEstimateUsd(live?.cost ?? assetCostFor(undefined, kind), duration)
 
   const createdBy = auth.session.name || auth.session.email
 
   // ── Image: synchronous — persist to the library + return the asset. ──
   if (kind === "image") {
-    const task = `asset:${crypto.randomUUID()}`
-    const result = await withTask({ task, kind: ASSET_COST_KIND, property: "434" }, () => generateAsset({ modelId, prompt, sourceImageUrls, aspectRatio }))
-    if (result.ok) await recordAssetCost(task, modelId, estimateUsd)
+    const task = `asset:${holdId}`
+    let result: Awaited<ReturnType<typeof generateAsset>>
+    try {
+      result = await withTask({ task, kind: ASSET_COST_KIND, property: "434" }, () => generateAsset({ modelId, prompt, sourceImageUrls, aspectRatio }))
+      if (result.ok || failureMayBeBilled(result.status)) await recordAssetCost(task, modelId, estimateUsd)
+    } catch (err) {
+      await recordAssetCost(task, modelId, estimateUsd)
+      throw err
+    } finally {
+      await settleMonthCap("asset-generate", holdId)
+    }
     if (!result.ok) {
       const code =
         result.status === 402 ? "out_of_credits" : result.status === 429 ? "rate_limited" : undefined
@@ -202,15 +214,23 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
     })
   } catch (err) {
     console.error("[generate-asset] create job failed:", err)
+    await settleMonthCap("asset-generate", holdId)
     return NextResponse.json({ error: "Failed to start generation" }, { status: 500 })
   }
 
   after(async () => {
+    const task = `asset:${job.id}`
+    // Recorded once: on success, on a failure that may have been billed, or when the run throws before either.
+    let recorded = false
+    const record = async () => {
+      if (recorded) return
+      recorded = true
+      await recordAssetCost(task, modelId, estimateUsd)
+    }
     try {
-      const task = `asset:${job.id}`
       const result = await withTask({ task, kind: ASSET_COST_KIND, property: "434" }, () => generateAsset({ modelId, prompt, sourceImageUrls, aspectRatio, duration }))
+      if (result.ok || failureMayBeBilled(result.status)) await record()
       if (result.ok) {
-        await recordAssetCost(task, modelId, estimateUsd)
         // Persist to the library, then mark the job complete.
         await createAsset({ asset: result.asset, created_by: createdBy }).catch((err) =>
           console.error("[generate-asset] library save failed:", err),
@@ -221,7 +241,10 @@ export async function POST(req: NextRequest): Promise<NextResponse> {
       }
     } catch (err) {
       console.error(`[generate-asset] video after() failed for job ${job.id}:`, err)
+      await record().catch(() => {})
       await finishGenerationJob(job.id, { error: "Generation failed" }).catch(() => {})
+    } finally {
+      await settleMonthCap("asset-generate", holdId)
     }
   })
 

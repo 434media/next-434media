@@ -216,6 +216,9 @@ jobs:
       - run: tsx --test lib/__tests__/record-refs.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
+      # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent
+      # videos cannot all pass; failed paid calls that may have been billed are recorded.
+      - run: tsx --test lib/__tests__/spend-holds.test.ts
       # Owned Meta service entry for the shared Slack app: pilot identity and acting-person checks.
       - run: tsx --test lib/__tests__/owned-meta-service.test.ts
       # Canva brand-template fill for the Slack app, including the photo crop (sharp runs for real here).
