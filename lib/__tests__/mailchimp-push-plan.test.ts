@@ -5,6 +5,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { existsSync, readFileSync } from "node:fs"
+import { join } from "node:path"
+import { memberTagRefusal } from "../mailchimp-tags"
 import {
   FULL_PASS_EVERY_MS,
   MERGE_TEXT_MAX,
@@ -360,4 +363,29 @@ test("isInvalidAddressRefusal: an address Mailchimp cannot read is marked invali
   const r = await drainPending([m("bad@example.com")], push, { deadline: Number.POSITIVE_INFINITY })
   assert.deepEqual(r.removed, [{ email: "bad@example.com", reason: "invalid_address" }])
   assert.deepEqual(r.suppressed, [])
+})
+
+// ── Review 2026-12-09, M4: every single-member Mailchimp tag write passes through lib/mailchimp-tags.ts ──
+
+test("M4: a member tag is added only if canonical, and only in the one live audience", () => {
+  const AUD = "7fa6fbcb82"
+  assert.equal(memberTagRefusal({ audienceId: AUD, tagName: "brand:txmx", state: "active" }, AUD), null)
+  assert.equal(memberTagRefusal({ audienceId: AUD, tagName: "event:sa-tech-day-2026", state: "active" }, AUD), null)
+  for (const bad of ["vip", "web-434media", "brand:not-a-brand", "Brand:TXMX", "partner:alamo-angels"]) {
+    assert.match(memberTagRefusal({ audienceId: AUD, tagName: bad, state: "active" }, AUD) ?? "", /not a canonical tag/, bad)
+  }
+  // Removing drift is allowed: any tag may be taken off.
+  assert.equal(memberTagRefusal({ audienceId: AUD, tagName: "web-434media", state: "inactive" }, AUD), null)
+  // Any other audience, or none configured, is refused whatever the tag.
+  assert.match(memberTagRefusal({ audienceId: "other", tagName: "brand:txmx", state: "active" }, AUD) ?? "", /434 Media audience/)
+  assert.match(memberTagRefusal({ audienceId: AUD, tagName: "brand:txmx", state: "inactive" }, undefined) ?? "", /No Mailchimp audience/)
+})
+
+test("M4: the member-tag route refuses through memberTagRefusal; push-members is retired", () => {
+  const root = join(__dirname, "..", "..")
+  const route = readFileSync(join(root, "app/api/admin/mailchimp/member-tag/route.ts"), "utf8")
+  assert.match(route, /memberTagRefusal\(\{ audienceId, tagName, state \}, getDefaultAudienceId\(\)\)/)
+  const refuse = route.indexOf("memberTagRefusal(")
+  assert.ok(refuse > 0 && refuse < route.indexOf("toggleMailchimpMemberTag({"), "checked before the write")
+  assert.equal(existsSync(join(root, "app/api/admin/mailchimp/push-members/route.ts")), false)
 })

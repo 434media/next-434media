@@ -184,8 +184,9 @@ export interface NormalizedTags {
  * - Tags in TAG_REMAP expand to their canonical equivalents.
  * - Tags in RETIRED_TAGS, or with no mapping, are reported in `dropped`.
  *
- * Used by the one-time backfill (Step 3) and the push-members route (Step 4) to
- * coerce input into canonical form rather than rejecting outright.
+ * Used by the one-time backfill (Step 3) and the sign-up write path to coerce
+ * input into canonical form rather than rejecting outright. (The push-members
+ * route that also used it was retired: review 2026-12-09, M4.)
  */
 export function normalizeTags(input: string[]): NormalizedTags {
   const canonical = new Set<string>()
@@ -273,4 +274,24 @@ export function tagsForSource(
   if (opts.status) tags.add(statusTag(opts.status))
 
   return [...tags]
+}
+
+/**
+ * Whether a single-member tag toggle (POST /api/admin/mailchimp/member-tag) may go to Mailchimp (review 2026-12-09, M4;
+ * CLAUDE.md "Mailchimp tags are code-owned… Never invent a tag string"). Returns why not, or null.
+ *
+ * - The audience must be the one live audience (`defaultAudienceId`, getDefaultAudienceId). None configured refuses.
+ * - Adding a tag (`active`) needs a canonical tag (isCanonicalTag). Removing one (`inactive`) is allowed for any tag,
+ *   so drift can still be cleaned off a member.
+ */
+export function memberTagRefusal(
+  req: { audienceId: string; tagName: string; state: "active" | "inactive" },
+  defaultAudienceId: string | undefined,
+): string | null {
+  if (!defaultAudienceId) return "No Mailchimp audience is configured."
+  if (req.audienceId !== defaultAudienceId) return "Tags are written only to the 434 Media audience."
+  if (req.state === "active" && !isCanonicalTag(req.tagName)) {
+    return `"${req.tagName}" is not a canonical tag (brand:, source:, status: or event:). Tags are code-owned (lib/mailchimp-tags.ts).`
+  }
+  return null
 }

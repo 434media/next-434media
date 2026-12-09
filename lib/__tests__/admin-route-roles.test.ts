@@ -157,7 +157,7 @@ const MOVED = [
   "crm/tags POST", "crm/tasks/delete-team DELETE", "email-lists-firestore DELETE", "event-registrations DELETE",
   "events-aims/[id] DELETE", "events/[id] DELETE", "project-management DELETE", "sops DELETE",
   "email-signups/migrate-aimsatx POST", "email-signups/rollback-aimsatx-migration POST", "mailchimp/member-tag POST",
-  "mailchimp/push-members POST", "prospecting/approve POST", "prospecting/reveal POST", "prospecting/search POST",
+  "prospecting/approve POST", "prospecting/reveal POST", "prospecting/search POST",
   "prospecting/translate POST", "leads/[id]/research POST", "leads/[id]/generate-draft POST", "crm/generate-asset POST",
   // Review 2026-12-09, M3: the single-row partner-member POST records a consent source, which makes a member a
   // broadcast recipient. The bulk import and PATCH stay plain (F7) and cannot set it.

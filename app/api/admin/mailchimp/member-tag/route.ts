@@ -1,18 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
+import { requireFullAdmin } from "@/lib/auth"
 import { toggleMailchimpMemberTag } from "@/lib/mailchimp-analytics"
+import { memberTagRefusal } from "@/lib/mailchimp-tags"
+import { getDefaultAudienceId } from "@/lib/mailchimp-config"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
-
-async function requireAdmin() {
-  const session = await getSession()
-  if (!session) return { error: "Unauthorized", status: 401 as const }
-  if (!isAuthorizedAdmin(session.email)) {
-    return { error: "Forbidden: Admin access required", status: 403 as const }
-  }
-  return { session }
-}
 
 interface TagBody {
   audienceId?: string
@@ -24,7 +17,9 @@ interface TagBody {
 // POST /api/admin/mailchimp/member-tag
 //
 // Toggle a single tag on a member. Body: { audienceId, email, tagName, state }.
-// state="active" adds the tag, "inactive" removes it.
+// state="active" adds the tag, "inactive" removes it. Only in the one 434 Media
+// audience, and only a canonical tag may be added (memberTagRefusal; review
+// 2026-12-09, M4).
 export async function POST(request: NextRequest) {
   const auth = await requireFullAdmin()
   if ("error" in auth) {
@@ -46,6 +41,8 @@ export async function POST(request: NextRequest) {
   if (!audienceId) return NextResponse.json({ error: "audienceId is required" }, { status: 400 })
   if (!email || !email.includes("@")) return NextResponse.json({ error: "Valid email is required" }, { status: 400 })
   if (!tagName) return NextResponse.json({ error: "tagName is required" }, { status: 400 })
+  const refusal = memberTagRefusal({ audienceId, tagName, state }, getDefaultAudienceId())
+  if (refusal) return NextResponse.json({ error: refusal }, { status: 400 })
 
   try {
     await toggleMailchimpMemberTag({ audienceId, email, tagName, state })
