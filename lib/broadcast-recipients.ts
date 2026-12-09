@@ -5,7 +5,7 @@ import { getMailchimpSubscriberMap } from "./mailchimp-analytics"
 import { getSuppressedEmails } from "./firestore-suppression"
 import { listPartnerListMembers } from "./firestore-partner-list-members"
 import { BROADCAST_AUDIENCES } from "./broadcast-audiences"
-import { mailchimpOptOuts, partnerMemberIntents } from "./broadcast-recipients-plan"
+import { doubleOptInConfirmed, mailchimpConfirmed, mailchimpOptOuts, partnerMemberIntents } from "./broadcast-recipients-plan"
 
 // Recipient builder for a branded broadcast (Phase 2).
 //
@@ -44,6 +44,8 @@ export interface BroadcastGatherResult {
     excludedSuppressed: number
     /** Partner-list members left out because no consent source is recorded for them. */
     excludedNoConsent: number
+    /** Sign-ups left out because they have not confirmed their double opt-in in Mailchimp (review 2026-12-09, M2). */
+    excludedUnconfirmed: number
     finalCount: number
     /** Final recipient count per selected audience (overlaps counted in each). */
     perAudience: Record<string, number>
@@ -75,12 +77,16 @@ export async function gatherBroadcastRecipients(
 
   // Mailchimp opt-outs (unsubscribed / cleaned) — honored as the consent ledger. Throws on an incomplete map.
   const optedOut = mailchimpOptOuts(mcMap)
+  // Double opt-in: a sign-up-only contact must read "subscribed" in Mailchimp (review 2026-12-09, M2).
+  const confirmed = mailchimpConfirmed(mcMap)
+  const statuses = new Map<string, Array<"subscribed" | "pending">>()
 
   // Match to selected audiences + dedupe by email (merge audiences, keep name).
   const merged = new Map<string, BroadcastRecipient>()
   for (const i of intents) {
     const matchedAudiences = selectors.filter((s) => s.match(i.tags)).map((s) => s.id)
     if (matchedAudiences.length === 0) continue
+    statuses.set(i.email, [...(statuses.get(i.email) ?? []), i.status])
     const cur = merged.get(i.email)
     if (cur) {
       for (const a of matchedAudiences) if (!cur.audiences.includes(a)) cur.audiences.push(a)
@@ -92,6 +98,7 @@ export async function gatherBroadcastRecipients(
 
   let excludedUnsubscribed = 0
   let excludedSuppressed = 0
+  let excludedUnconfirmed = 0
   const recipients: BroadcastRecipient[] = []
   for (const r of merged.values()) {
     if (optedOut.has(r.email)) {
@@ -100,6 +107,10 @@ export async function gatherBroadcastRecipients(
     }
     if (suppressed.has(r.email)) {
       excludedSuppressed++
+      continue
+    }
+    if (!doubleOptInConfirmed(statuses.get(r.email) ?? [], r.email, confirmed)) {
+      excludedUnconfirmed++
       continue
     }
     recipients.push(r)
@@ -117,6 +128,7 @@ export async function gatherBroadcastRecipients(
       excludedUnsubscribed,
       excludedSuppressed,
       excludedNoConsent: partner.withoutConsent,
+      excludedUnconfirmed,
       finalCount: recipients.length,
       perAudience,
     },

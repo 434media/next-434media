@@ -4,6 +4,9 @@
  *
  * - Mailchimp opt-outs (review 2026-12-09, the broadcast fail-open): an unreadable or incomplete subscriber map throws,
  *   so a broadcast is refused rather than sent without its unsubscribed and cleaned check.
+ * - Double opt-in (review 2026-12-09, M2; SP-7): a contact whose only consent is a newsletter sign-up ("pending"
+ *   intent) is a recipient only once Mailchimp reads them "subscribed", i.e. they confirmed. Not in Mailchimp, pending,
+ *   transactional or archived: not a recipient.
  * - Partner members (review 2026-12-09, M3; outbound-compliance §5, "Only send to contacts whose capture path implied
  *   consent"): a partner-list member reaches a broadcast only with a recorded consent source, which only a full admin
  *   can set (app/api/admin/audiences/partner-list-members POST). A member without one is never a recipient.
@@ -31,6 +34,27 @@ export function mailchimpOptOuts(map: SubscriberMapForOptOuts | null | undefined
     if (memberships.some((m) => m.status === "unsubscribed" || m.status === "cleaned")) optedOut.add(email.toLowerCase())
   }
   return optedOut
+}
+
+/**
+ * The lowercased addresses Mailchimp reads "subscribed" in some audience: the confirmed double opt-ins. Read from the
+ * same map as mailchimpOptOuts, which throws first when it is incomplete.
+ */
+export function mailchimpConfirmed(map: SubscriberMapForOptOuts): Set<string> {
+  const confirmed = new Set<string>()
+  for (const [email, entry] of Object.entries(map.byEmail)) {
+    if ((entry?.memberships ?? []).some((m) => m.status === "subscribed")) confirmed.add(email.toLowerCase())
+  }
+  return confirmed
+}
+
+/**
+ * Whether a merged contact may be sent a broadcast as far as double opt-in goes: yes when any of its records carries
+ * consent given here ("subscribed" intent); otherwise only when Mailchimp reads it "subscribed".
+ */
+export function doubleOptInConfirmed(statuses: ReadonlyArray<"subscribed" | "pending">, email: string, confirmed: ReadonlySet<string>): boolean {
+  if (statuses.includes("subscribed")) return true
+  return confirmed.has(email.toLowerCase())
 }
 
 /**

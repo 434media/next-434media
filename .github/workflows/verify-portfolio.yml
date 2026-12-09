@@ -311,6 +311,9 @@ jobs:
       - run: tsx --test lib/__tests__/mailchimp-push-plan.test.ts
       # The Mailchimp webhook: unsubscribe, cleaned and email-change events add a suppression; nothing clears one.
       - run: tsx --test lib/__tests__/mailchimp-webhook.test.ts
+      # Double opt-in (review 2026-12-09, M2): the hourly push never changes an existing member's status, new sign-ups
+      # start pending, AIM's sign-ups are not pushed, and a broadcast reaches a sign-up only once it is confirmed.
+      - run: tsx --test lib/__tests__/double-opt-in.test.ts
       # Opportunities page (founder report 2026-11-19): saving a deal (Closed Lost included) closes its drawer for
       # good and reloads past the list cache; a failed save stays open with the server's error; a follow-up card opens
       # its exact deal whatever the pipeline's owner filter says.

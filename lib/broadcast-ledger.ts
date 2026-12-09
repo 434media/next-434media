@@ -42,3 +42,27 @@ export async function recordSent(
     await batch.commit()
   }
 }
+
+/**
+ * Claims the ledger row for one address before a single-recipient send (review 2026-12-09, M2): in a transaction, the
+ * row is created only if it does not exist. Returns true when this call made it, false when it was already there
+ * (already sent, or another request holds it). Concurrent calls for one address: exactly one gets true. The row says
+ * `claimed`; recordSent overwrites it with the message id once the send is accepted, and releaseClaim deletes it when
+ * the send was refused, so a later sign-up can try again.
+ */
+export async function claimSent(campaign: string, email: string): Promise<boolean> {
+  const db = getDb()
+  const e = email.toLowerCase().trim()
+  const ref = db.collection(COLLECTION).doc(docId(campaign, e))
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    if (snap.exists) return false
+    tx.create(ref, { campaign, email: e, broadcastId: "claimed", ts: new Date().toISOString() })
+    return true
+  })
+}
+
+/** Gives back a claim whose send did not happen (claimSent). */
+export async function releaseClaim(campaign: string, email: string): Promise<void> {
+  await getDb().collection(COLLECTION).doc(docId(campaign, email)).delete()
+}
