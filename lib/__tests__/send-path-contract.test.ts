@@ -21,7 +21,7 @@
  * - Operator: a command-line test send from a laptop, to the operator's own address.
  * - Exceptions, each with its own gate (named below and required to stay): the contact-form reply (approved for use
  *   while Stop all is on, lib/outbound-gates.ts), the agent's approved sends (lib/agent/send-email.ts `sendAllowed`),
- *   the sign-up welcome (WELCOME_EMAIL_ENABLED, and only after a confirmed double opt-in), and the Lead with Ops call
+ *   the sign-up welcome (WELCOME_EMAIL_ENABLED; double opt-in is review M2, Batch B), and the Lead with Ops call
  *   request (production only).
  *
  * Run: tsx --test lib/__tests__/send-path-contract.test.ts
@@ -84,7 +84,7 @@ const EXCEPTIONS: Record<string, { why: string; required: Array<[file: string, c
     required: [["lib/agent/review-server.ts", "sendApprovedEmail("], ["lib/agent/send-email.ts", "sendAllowed("]],
   },
   "lib/welcome-email.ts": {
-    why: "the sign-up welcome: off unless WELCOME_EMAIL_ENABLED, sent only after a confirmed double opt-in, claimed once per brand",
+    why: "the sign-up welcome: off unless WELCOME_EMAIL_ENABLED, suppression-checked, once per brand per address (pending sign-ups and the transactional claim are review M2, Batch B)",
     required: [["lib/welcome-email.ts", "welcomeEmailEnabled()"], ["lib/welcome-email.ts", "isSuppressed"]],
   },
   "app/api/lead-with-ops/feedback/route.ts": {
