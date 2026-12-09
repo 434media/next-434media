@@ -215,6 +215,8 @@
 /lib/firestore-partner-list-members.ts       @434media/founder
 /lib/__tests__/send-path-contract.test.ts    @434media/founder
 /lib/__tests__/broadcast-*.test.ts           @434media/founder
+# TSK-77: records a consent source on partner members, which decides who a broadcast reaches.
+/scripts/backfill-alamo-angels-consent.ts    @434media/founder
 /lib/firestore-mailchimp-push-state.ts       @434media/founder
 /lib/firestore-mailchimp-removed.ts          @434media/founder
 /lib/core-model/consent.ts                   @434media/founder

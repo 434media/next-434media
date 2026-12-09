@@ -107,6 +107,8 @@ jobs:
       - run: tsx --test lib/__tests__/broadcast-send.test.ts
       # Broadcast recipients: an incomplete Mailchimp map refuses; a partner member needs a consent source (M3).
       - run: tsx --test lib/__tests__/broadcast-recipients.test.ts
+      # TSK-77: the Alamo Angels consent backfill records the reason on members only; opt-outs and suppressions still win.
+      - run: tsx --test lib/__tests__/broadcast-partner-consent.test.ts
 
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.

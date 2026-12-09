@@ -5,7 +5,9 @@ import { getMailchimpSubscriberMap } from "./mailchimp-analytics"
 import { getSuppressedEmails } from "./firestore-suppression"
 import { listPartnerListMembers } from "./firestore-partner-list-members"
 import { BROADCAST_AUDIENCES } from "./broadcast-audiences"
-import { doubleOptInConfirmed, mailchimpConfirmed, mailchimpOptOuts, partnerMemberIntents } from "./broadcast-recipients-plan"
+import { selectBroadcastRecipients, type BroadcastRecipient } from "./broadcast-recipients-plan"
+
+export type { BroadcastRecipient } from "./broadcast-recipients-plan"
 
 // Recipient builder for a branded broadcast (Phase 2).
 //
@@ -25,13 +27,9 @@ import { doubleOptInConfirmed, mailchimpConfirmed, mailchimpOptOuts, partnerMemb
 // Fails closed (review 2026-12-09): an unreadable suppression list, or a
 // Mailchimp subscriber map that could not be read in full, throws, so the
 // broadcast is refused rather than sent without its opt-out check.
-
-export interface BroadcastRecipient {
-  email: string
-  firstName?: string
-  /** Which selected audience ids this recipient matched. */
-  audiences: string[]
-}
+//
+// This file reads; the decision itself is selectBroadcastRecipients
+// (lib/broadcast-recipients-plan.ts), pure, so the tests run the same one.
 
 export interface BroadcastGatherResult {
   recipients: BroadcastRecipient[]
@@ -65,72 +63,25 @@ export async function gatherBroadcastRecipients(
     getSuppressedEmails(),
   ])
 
-  // Partner members → intents tagged `partner:<slug>`, only those with a recorded consent source. Cold by default: an
-  // intent only survives audience matching if a selector exists for its partner (gated above).
-  const partner = partnerMemberIntents(members)
-
-  const intents = [
-    ...signups.map(mailchimpIntentForEmailSignup),
-    ...regs.map(mailchimpIntentForEventRegistration),
-    ...partner.intents,
-  ].filter((i) => i.include && i.email)
-
-  // Mailchimp opt-outs (unsubscribed / cleaned) — honored as the consent ledger. Throws on an incomplete map.
-  const optedOut = mailchimpOptOuts(mcMap)
-  // Double opt-in: a sign-up-only contact must read "subscribed" in Mailchimp (review 2026-12-09, M2).
-  const confirmed = mailchimpConfirmed(mcMap)
-  const statuses = new Map<string, Array<"subscribed" | "pending">>()
-
-  // Match to selected audiences + dedupe by email (merge audiences, keep name).
-  const merged = new Map<string, BroadcastRecipient>()
-  for (const i of intents) {
-    const matchedAudiences = selectors.filter((s) => s.match(i.tags)).map((s) => s.id)
-    if (matchedAudiences.length === 0) continue
-    statuses.set(i.email, [...(statuses.get(i.email) ?? []), i.status])
-    const cur = merged.get(i.email)
-    if (cur) {
-      for (const a of matchedAudiences) if (!cur.audiences.includes(a)) cur.audiences.push(a)
-      cur.firstName ??= i.firstName
-    } else {
-      merged.set(i.email, { email: i.email, firstName: i.firstName, audiences: [...matchedAudiences] })
-    }
-  }
-
-  let excludedUnsubscribed = 0
-  let excludedSuppressed = 0
-  let excludedUnconfirmed = 0
-  const recipients: BroadcastRecipient[] = []
-  for (const r of merged.values()) {
-    if (optedOut.has(r.email)) {
-      excludedUnsubscribed++
-      continue
-    }
-    if (suppressed.has(r.email)) {
-      excludedSuppressed++
-      continue
-    }
-    if (!doubleOptInConfirmed(statuses.get(r.email) ?? [], r.email, confirmed)) {
-      excludedUnconfirmed++
-      continue
-    }
-    recipients.push(r)
-  }
-
-  const perAudience: Record<string, number> = {}
-  for (const r of recipients) for (const a of r.audiences) perAudience[a] = (perAudience[a] ?? 0) + 1
+  const picked = selectBroadcastRecipients(selectors, {
+    intents: [...signups.map(mailchimpIntentForEmailSignup), ...regs.map(mailchimpIntentForEventRegistration)],
+    members,
+    mcMap,
+    suppressed,
+  })
 
   return {
-    recipients,
+    recipients: picked.recipients,
     stats: {
       consideredSignups: signups.length,
       consideredEvents: regs.length,
-      matchedUnique: merged.size,
-      excludedUnsubscribed,
-      excludedSuppressed,
-      excludedNoConsent: partner.withoutConsent,
-      excludedUnconfirmed,
-      finalCount: recipients.length,
-      perAudience,
+      matchedUnique: picked.matchedUnique,
+      excludedUnsubscribed: picked.excludedUnsubscribed,
+      excludedSuppressed: picked.excludedSuppressed,
+      excludedNoConsent: picked.excludedNoConsent,
+      excludedUnconfirmed: picked.excludedUnconfirmed,
+      finalCount: picked.recipients.length,
+      perAudience: picked.perAudience,
     },
   }
 }

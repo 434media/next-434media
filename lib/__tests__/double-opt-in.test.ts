@@ -180,6 +180,7 @@ test("M2: a broadcast reaches a sign-up-only contact only once Mailchimp reads t
   assert.equal(doubleOptInConfirmed(["pending"], "tx@example.com", confirmed), false)
   assert.equal(doubleOptInConfirmed(["pending"], "absent@example.com", confirmed), false)
   assert.equal(doubleOptInConfirmed(["pending", "subscribed"], "absent@example.com", confirmed), true)
-  const gather = src("lib/broadcast-recipients.ts")
+  // The builder's decision lives in the pure half (lib/broadcast-recipients-plan.ts, selectBroadcastRecipients).
+  const gather = src("lib/broadcast-recipients-plan.ts")
   assert.match(gather, /doubleOptInConfirmed\(statuses\.get\(r\.email\) \?\? \[\], r\.email, confirmed\)/)
 })
