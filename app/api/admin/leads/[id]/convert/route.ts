@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
-import { getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
-import { createClient } from "@/lib/firestore-crm"
+import { getLeadById, appendLeadActivity } from "@/lib/firestore-leads"
+import { convertLeadToClient } from "@/lib/firestore-crm"
 import { trackLeadConverted } from "@/lib/ga4-events"
 import type { ClientContact, ClientRecord, ClientStatus } from "@/types/crm-types"
 
@@ -24,7 +24,7 @@ async function requireAdmin() {
 //   - lead.converted_to_client_id  → the new client's id
 //   - client.notes contains a "Converted from lead {id}" preamble for audit
 //
-// Idempotent guard: if the lead already has a converted_to_client_id, returns
+// Idempotent and transactional (M12): if the lead already has a converted_to_client_id, returns
 // 409 with the existing client id rather than creating a duplicate.
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireAdmin()
@@ -100,47 +100,40 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     disposition: isOpp ? "discovery" : undefined,
   }
 
-  let createdClient: ClientRecord
+  // One transaction (lib/lead-convert.ts, M12): the lead is read again, a lead
+  // already converted is refused, and the client, its OPP reference and the
+  // lead's conversion link are written together. A double-click or a second
+  // tab gets the 409 below instead of a second client or OPP number.
+  let converted: Awaited<ReturnType<typeof convertLeadToClient>>
   try {
-    createdClient = await createClient(newClient)
+    converted = await convertLeadToClient(id, newClient)
   } catch (err) {
-    console.error(`[POST /api/admin/leads/${id}/convert] createClient error:`, err)
+    console.error(`[POST /api/admin/leads/${id}/convert] conversion error:`, err)
     return NextResponse.json(
       { error: err instanceof Error ? err.message : "Failed to create client" },
       { status: 500 },
     )
   }
-
-  // Stamp the conversion link on the lead. Status flips to `converted`.
-  // Failure here means we have an orphan client without a back-link — log and
-  // return success-with-warning so the rep doesn't double-convert.
-  let updatedLead
-  try {
-    updatedLead = await updateLead(id, {
-      status: "converted",
-      converted_to_client_id: createdClient.id,
-      converted_at: new Date().toISOString(),
-    })
-    await appendLeadActivity(id, {
-      type: "converted",
-      actor: auth.session.email,
-      detail: `Converted to client ${createdClient.name || createdClient.id}`,
-    }).catch(() => {})
-  } catch (err) {
-    console.error(
-      `[POST /api/admin/leads/${id}/convert] updateLead failed (client ${createdClient.id} created but lead not stamped):`,
-      err,
-    )
-    return NextResponse.json(
-      {
-        success: true,
-        warning:
-          "Client created but lead conversion link failed to save. Refresh and check the lead.",
-        client: createdClient,
-      },
-      { status: 200 },
-    )
+  const { outcome } = converted
+  if (outcome.status === "not_found") {
+    return NextResponse.json({ error: "Lead not found" }, { status: 404 })
   }
+  if (outcome.status === "already_converted") {
+    return NextResponse.json({ error: "Lead already converted", clientId: outcome.clientId }, { status: 409 })
+  }
+  const createdClient: ClientRecord = converted.client ?? ({ ...newClient, id: outcome.clientId } as ClientRecord)
+
+  // The activity log is best-effort: the conversion itself is already saved.
+  await appendLeadActivity(id, {
+    type: "status_changed",
+    detail: `${lead.status} → converted`,
+  }).catch(() => {})
+  await appendLeadActivity(id, {
+    type: "converted",
+    actor: auth.session.email,
+    detail: `Converted to client ${createdClient.name || createdClient.id}`,
+  }).catch(() => {})
+  const updatedLead = await getLeadById(id).catch(() => null)
 
   // Fire-and-forget GA4 server-side event. This is the high-value funnel
   // event that lets us attribute revenue back to acquisition source.

@@ -4,7 +4,7 @@ import type { Activity, Affiliation, MergeRecord, Organization, Person, TriageRe
 import type { ActivityInput } from "../../core-model/activity"
 import { normalizeEmail, organizationNameKey } from "../../core-model/identity"
 import { stageMoveRefusal } from "../../core-model/lifecycle"
-import { CoreRuleError, DuplicateError, type CoreStore, type LeadPath, type NewAffiliation, type NewOrganization, type NewPerson } from "../../core-model/service"
+import { CoreRuleError, DuplicateError, type CoreStore, type LeadPath, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
 
 export const AT = "2026-11-13T15:00:00.000Z"
 
@@ -118,6 +118,21 @@ export class MemoryStore implements CoreStore {
   async recordMerge(r: Omit<MergeRecord, "id">) {
     this.writes++
     this.merges.push(r)
+  }
+  /** As the Firestore store: the plan runs on the current reads and every write lands, or none does. */
+  async mergePeopleAtomically(keepId: string, absorbId: string, plan: (keep: Person | null, absorb: Person | null) => PersonMergePlan) {
+    const decided = plan(this.people.get(keepId) ?? null, this.people.get(absorbId) ?? null)
+    const refusal = stageMoveRefusal(this.people.get(keepId)?.lifecycle_stage, decided.keepPatch.lifecycle_stage)
+    if (refusal) throw new CoreRuleError(refusal, 409)
+    this.writes++
+    const kept = { ...(this.people.get(keepId) as Person), ...decided.keepPatch, updated_at: AT } as Person
+    for (const [k, v] of Object.entries(decided.keepPatch)) if (v === undefined) delete (kept as unknown as Record<string, unknown>)[k]
+    this.people.set(keepId, kept)
+    this.people.set(absorbId, { ...(this.people.get(absorbId) as Person), merged_into: keepId, updated_at: AT })
+    for (const e of decided.moved) this.emailIndex.set(e, keepId)
+    for (const e of kept.emails) this.emailIndex.set(e, keepId)
+    this.merges.push(decided.record)
+    return kept
   }
 }
 

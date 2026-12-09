@@ -10,6 +10,12 @@ import type {
   Toast as ToastType,
 } from "../components/crm/types"
 
+/** The server's reason for a refused delete (a client still referenced, M13), or the fallback. */
+async function deleteErrorMessage(response: Response, fallback: string): Promise<string> {
+  const data = (await response.json().catch(() => null)) as { error?: unknown } | null
+  return typeof data?.error === "string" && data.error ? data.error : fallback
+}
+
 // Contact form shape (shared by client and opportunity forms)
 export interface ContactFormEntry {
   id: string
@@ -457,11 +463,11 @@ export function useClientHandlers({
 
     try {
       const response = await fetch(`/api/admin/crm/clients?id=${id}`, { method: "DELETE", credentials: "include" })
-      if (!response.ok) throw new Error("Failed to delete client")
+      if (!response.ok) throw new Error(await deleteErrorMessage(response, "Failed to delete client"))
       setToast({ message: "Client deleted", type: "success" })
       loadClients()
-    } catch {
-      setToast({ message: "Failed to delete client", type: "error" })
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Failed to delete client", type: "error" })
     }
   }
 
@@ -473,16 +479,18 @@ export function useClientHandlers({
 
     const results = await Promise.allSettled(
       ids.map((id) =>
-        fetch(`/api/admin/crm/clients?id=${id}`, { method: "DELETE", credentials: "include" }).then((r) => {
-          if (!r.ok) throw new Error(id)
+        fetch(`/api/admin/crm/clients?id=${id}`, { method: "DELETE", credentials: "include" }).then(async (r) => {
+          if (!r.ok) throw new Error(await deleteErrorMessage(r, "Failed to delete client"))
         })
       )
     )
-    const failed = results.filter((r) => r.status === "rejected").length
+    const rejected = results.filter((r): r is PromiseRejectedResult => r.status === "rejected")
+    const failed = rejected.length
     if (failed === 0) {
       setToast({ message: `${ids.length} client${ids.length === 1 ? "" : "s"} deleted`, type: "success" })
     } else {
-      setToast({ message: `Deleted ${ids.length - failed} of ${ids.length}; ${failed} failed`, type: "error" })
+      const reason = rejected[0]?.reason instanceof Error ? ` ${rejected[0].reason.message}` : ""
+      setToast({ message: `Deleted ${ids.length - failed} of ${ids.length}; ${failed} not deleted.${reason}`, type: "error" })
     }
     loadClients()
   }
@@ -527,12 +535,12 @@ export function useClientHandlers({
         method: "DELETE",
         credentials: "include",
       })
-      if (!response.ok) throw new Error("Failed to delete opportunity")
+      if (!response.ok) throw new Error(await deleteErrorMessage(response, "Failed to delete opportunity"))
       setToast({ message: "Opportunity deleted", type: "success" })
       loadDashboard()
-    } catch {
+    } catch (err) {
       setClients(previous)
-      setToast({ message: "Failed to delete opportunity — reverted", type: "error" })
+      setToast({ message: `${err instanceof Error ? err.message : "Failed to delete opportunity"} (reverted)`, type: "error" })
     }
   }
 

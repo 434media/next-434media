@@ -212,9 +212,14 @@ test("every sequence step re-checks jurisdiction before sending", () => {
 })
 
 test("prospecting approval runs the strict gate before capture and stamps the country", () => {
+  // The strict gate runs on the server-read record in lib/prospecting/approve-candidate.ts (M11); the route captures
+  // only on its "capture" decision and stamps that decision's country. CHK-16 drives it with forged bodies.
+  const decide = read("lib/prospecting/approve-candidate.ts")
+  assert.ok(decide.indexOf("coldOutreachJurisdiction(person)") > 0)
+  assert.ok(decide.indexOf("coldOutreachJurisdiction(person)") < decide.lastIndexOf('{ kind: "capture"'))
   const src = read("app/api/admin/prospecting/approve/route.ts")
-  const strict = src.indexOf("coldOutreachJurisdiction(person)")
-  assert.ok(strict > 0)
-  assert.ok(strict < src.indexOf("captureLeadFromProspecting({"))
-  assert.match(src, /country: confirmed\.country/)
+  const decision = src.indexOf("decideApproval(")
+  assert.ok(decision > 0)
+  assert.ok(decision < src.indexOf("captureLeadFromProspecting({"))
+  assert.match(src, /country: decision\.country/)
 })

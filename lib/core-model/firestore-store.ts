@@ -42,6 +42,7 @@ export const firestoreCoreStore: CoreStore = {
   recordTriage: writes(acts.recordTriage),
   removeTriage: writes(removeTriage),
   recordMerge: writes(acts.recordMerge),
+  mergePeopleAtomically: writes(people.mergePeopleAtomically),
 }
 
 /** A Person's first-touch source as a lead source. The address book has no lead source of its own: "manual". */

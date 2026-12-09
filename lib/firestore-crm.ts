@@ -25,6 +25,8 @@ import type {
 import { CRM_COLLECTIONS } from "../types/crm-types"
 import { assignRefIfMissing, createWithRef, firestoreRefStore, parseRef, type RefType } from "./record-refs"
 import { numberOnUpdate } from "./record-refs-backfill"
+import { convertLeadOnce, type ConvertOutcome } from "./lead-convert"
+import { clientDeleteRefusal, type ClientDependents } from "./client-delete"
 
 // Re-export collection names
 export { CRM_COLLECTIONS } from "../types/crm-types"
@@ -448,8 +450,63 @@ export async function getOpportunityByRef(input: string): Promise<ClientRecord |
   return doc ? normalizeClientData({ ...doc.data(), id: doc.id }) : null
 }
 
-export async function deleteClient(id: string): Promise<void> {
-  return deleteDocument(CLIENTS_COLLECTION, id)
+/**
+ * Converts a lead to a client once, in one transaction (lib/lead-convert.ts, M12). Returns the outcome and, when a
+ * client was written, the stored client.
+ */
+export async function convertLeadToClient(
+  leadId: string,
+  data: Omit<ClientRecord, "id" | "created_at" | "updated_at">,
+): Promise<{ outcome: ConvertOutcome; client: ClientRecord | null }> {
+  const db = getDb()
+  const now = admin.firestore.FieldValue.serverTimestamp()
+  const outcome = await convertLeadOnce(firestoreRefStore(db), {
+    leadsCollection: CRM_COLLECTIONS.LEADS,
+    clientsCollection: CLIENTS_COLLECTION,
+    leadId,
+    client: { ...(stripRefFields(data) as Record<string, unknown>), created_at: now, updated_at: now },
+    convertedAt: new Date().toISOString(),
+    now,
+  })
+  if (outcome.status !== "converted") return { outcome, client: null }
+  invalidateCache(CLIENTS_COLLECTION)
+  const client = await getById<ClientRecord>(CLIENTS_COLLECTION, outcome.clientId)
+  return { outcome, client }
+}
+
+/**
+ * What still points at a client (M13): tasks that name it as their client or opportunity, opportunities whose parent
+ * it is, leads converted into it, and core-model People or Organizations whose `legacy_refs` carry it. A hard delete
+ * would leave every one of them dangling, so the delete is refused while any exists.
+ */
+export async function getClientDependents(id: string): Promise<ClientDependents> {
+  const db = getDb()
+  const [byClient, byOpportunity, childOpps, leads, people, orgs] = await Promise.all([
+    getUnifiedTasks({ client_id: id }),
+    getUnifiedTasks({ opportunity_id: id }),
+    db.collection(CLIENTS_COLLECTION).where("client_id", "==", id).get(),
+    db.collection(CRM_COLLECTIONS.LEADS).where("converted_to_client_id", "==", id).get(),
+    db.collection(CRM_COLLECTIONS.PEOPLE).where("legacy_refs", "array-contains", { collection: CLIENTS_COLLECTION, id }).get(),
+    db.collection(CRM_COLLECTIONS.ORGANIZATIONS).where("legacy_refs", "array-contains", { collection: CLIENTS_COLLECTION, id }).get(),
+  ])
+  return {
+    tasks: new Set([...byClient, ...byOpportunity].map((t) => t.id)).size,
+    opportunities: childOpps.docs.filter((d) => d.id !== id).length,
+    leads: leads.size,
+    coreRecords: people.size + orgs.size,
+  }
+}
+
+/**
+ * Deletes a client only when nothing points at it (M13). Refusing is the least destructive choice: a cascade would
+ * silently delete or orphan tasks and opportunities, and archiving would need a client status that does not exist.
+ * A refused delete returns the counts so the caller can say what to move or close first.
+ */
+export async function deleteClient(id: string): Promise<{ deleted: true } | { deleted: false; dependents: ClientDependents }> {
+  const dependents = await getClientDependents(id)
+  if (clientDeleteRefusal(dependents)) return { deleted: false, dependents }
+  await deleteDocument(CLIENTS_COLLECTION, id)
+  return { deleted: true }
 }
 
 export async function getClientsByStatus(status: string): Promise<ClientRecord[]> {

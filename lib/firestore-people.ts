@@ -7,7 +7,7 @@ import { normalizeRelationship, normalizeVisibility } from "./core-model/visibil
 import { stageMoveRefusal } from "./core-model/lifecycle"
 import { normalizeAddressBook } from "./core-model/address-book"
 import { normalizeEmail } from "./core-model/identity"
-import { CoreRuleError, DuplicateError, type NewPerson } from "./core-model/service"
+import { CoreRuleError, DuplicateError, type NewPerson, type PersonMergePlan } from "./core-model/service"
 import { asStringArray, emailClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
 
 // People (the core model). One Person per email: each address is claimed in `crm_person_emails` inside the same
@@ -165,4 +165,41 @@ export async function reassignPersonEmails(emails: string[], personId: string): 
   }
   await batch.commit()
   invalidatePeople()
+}
+
+/**
+ * An explicit merge, in one transaction (M15): both People are read, `plan` decides on those reads (and may refuse),
+ * then the kept Person's patch, the absorbed Person's `merged_into`, the moved email claims and the merge record are
+ * written together. Two merges racing on the same People cannot both apply, and a failure leaves nothing half-done.
+ */
+export async function mergePeopleAtomically(
+  keepId: string,
+  absorbId: string,
+  plan: (keep: Person | null, absorb: Person | null) => PersonMergePlan,
+): Promise<Person> {
+  const db = getDb()
+  const keepRef = db.collection(COLLECTION).doc(keepId)
+  const absorbRef = db.collection(COLLECTION).doc(absorbId)
+  const mergeRef = db.collection(CRM_COLLECTIONS.MERGES).doc()
+  const now = new Date().toISOString()
+  await db.runTransaction(async (tx) => {
+    const [keepSnap, absorbSnap] = await tx.getAll(keepRef, absorbRef)
+    const keep = keepSnap.exists ? normalize(keepSnap.id, keepSnap.data() as FirebaseFirestore.DocumentData) : null
+    const absorb = absorbSnap.exists ? normalize(absorbSnap.id, absorbSnap.data() as FirebaseFirestore.DocumentData) : null
+    const decided = plan(keep, absorb)
+    // A client never reverts: checked again here, inside the write.
+    const refusal = stageMoveRefusal(keep?.lifecycle_stage, decided.keepPatch.lifecycle_stage)
+    if (refusal) throw new CoreRuleError(refusal, 409)
+    const update: Record<string, unknown> = { updated_at: now }
+    for (const [k, v] of Object.entries(decided.keepPatch)) update[k] = v === undefined ? null : v
+    if (decided.keepPatch.emails) update.emails = Array.from(new Set(decided.keepPatch.emails.map(normalizeEmail).filter(Boolean)))
+    tx.update(keepRef, stripUndefined(update))
+    tx.update(absorbRef, { merged_into: keepId, updated_at: now })
+    for (const e of decided.moved.map(normalizeEmail).filter(Boolean)) {
+      tx.set(db.collection(EMAILS).doc(emailClaimId(e)), { email: e, person_id: keepId, at: now })
+    }
+    tx.set(mergeRef, stripUndefined(decided.record))
+  })
+  invalidatePeople()
+  return (await getPerson(keepId)) as Person
 }
