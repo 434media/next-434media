@@ -1,14 +1,11 @@
 import { getEmailSignups } from "./firestore-email-signups"
 import { getEventRegistrations } from "./firestore-event-registrations"
-import {
-  mailchimpIntentForEmailSignup,
-  mailchimpIntentForEventRegistration,
-  type MailchimpIntent,
-} from "./mailchimp-intent"
+import { mailchimpIntentForEmailSignup, mailchimpIntentForEventRegistration } from "./mailchimp-intent"
 import { getMailchimpSubscriberMap } from "./mailchimp-analytics"
 import { getSuppressedEmails } from "./firestore-suppression"
 import { listPartnerListMembers } from "./firestore-partner-list-members"
 import { BROADCAST_AUDIENCES } from "./broadcast-audiences"
+import { mailchimpOptOuts, partnerMemberIntents } from "./broadcast-recipients-plan"
 
 // Recipient builder for a branded broadcast (Phase 2).
 //
@@ -20,9 +17,14 @@ import { BROADCAST_AUDIENCES } from "./broadcast-audiences"
 //
 // Partner-list members are COLD by default: they're tagged `partner:<slug>` and
 // only reach the matching stage if a BROADCAST_AUDIENCES selector exists for
-// that partner (added only after the partner confirms opt-in). The Mailchimp
-// opt-out + suppression exclusions still apply to them, so an unsubscribe is
-// always honored.
+// that partner (added only after the partner confirms opt-in), and only when
+// the member carries a consent source a full admin recorded (review 2026-12-09,
+// M3). The Mailchimp opt-out + suppression exclusions still apply to them, so an
+// unsubscribe is always honored.
+//
+// Fails closed (review 2026-12-09): an unreadable suppression list, or a
+// Mailchimp subscriber map that could not be read in full, throws, so the
+// broadcast is refused rather than sent without its opt-out check.
 
 export interface BroadcastRecipient {
   email: string
@@ -40,6 +42,8 @@ export interface BroadcastGatherResult {
     matchedUnique: number
     excludedUnsubscribed: number
     excludedSuppressed: number
+    /** Partner-list members left out because no consent source is recorded for them. */
+    excludedNoConsent: number
     finalCount: number
     /** Final recipient count per selected audience (overlaps counted in each). */
     perAudience: Record<string, number>
@@ -55,40 +59,22 @@ export async function gatherBroadcastRecipients(
     getEmailSignups(),
     getEventRegistrations(),
     listPartnerListMembers({}),
-    getMailchimpSubscriberMap().catch(() => null),
+    getMailchimpSubscriberMap(),
     getSuppressedEmails(),
   ])
 
-  // Partner members → intents tagged `partner:<slug>`. Cold by default: an
-  // intent only survives audience matching if a selector exists for its
-  // partner (gated above), so this can't email a partner that hasn't opted in.
-  const memberIntents: MailchimpIntent[] = members
-    .filter((m) => m.email)
-    .map((m) => ({
-      include: true,
-      email: m.email.toLowerCase().trim(),
-      status: "subscribed",
-      tags: [`partner:${m.partnerSlug}`],
-      firstName: m.firstName || undefined,
-      reason: `partner list member (${m.partnerName || m.partnerSlug})`,
-    }))
+  // Partner members → intents tagged `partner:<slug>`, only those with a recorded consent source. Cold by default: an
+  // intent only survives audience matching if a selector exists for its partner (gated above).
+  const partner = partnerMemberIntents(members)
 
   const intents = [
     ...signups.map(mailchimpIntentForEmailSignup),
     ...regs.map(mailchimpIntentForEventRegistration),
-    ...memberIntents,
+    ...partner.intents,
   ].filter((i) => i.include && i.email)
 
-  // Mailchimp opt-outs (unsubscribed / cleaned) — honored as the consent ledger.
-  const optedOut = new Set<string>()
-  if (mcMap?.byEmail) {
-    for (const [email, entry] of Object.entries(mcMap.byEmail)) {
-      const memberships = (entry as { memberships?: Array<{ status?: string }> }).memberships ?? []
-      if (memberships.some((m) => m.status === "unsubscribed" || m.status === "cleaned")) {
-        optedOut.add(email.toLowerCase())
-      }
-    }
-  }
+  // Mailchimp opt-outs (unsubscribed / cleaned) — honored as the consent ledger. Throws on an incomplete map.
+  const optedOut = mailchimpOptOuts(mcMap)
 
   // Match to selected audiences + dedupe by email (merge audiences, keep name).
   const merged = new Map<string, BroadcastRecipient>()
@@ -130,6 +116,7 @@ export async function gatherBroadcastRecipients(
       matchedUnique: merged.size,
       excludedUnsubscribed,
       excludedSuppressed,
+      excludedNoConsent: partner.withoutConsent,
       finalCount: recipients.length,
       perAudience,
     },
