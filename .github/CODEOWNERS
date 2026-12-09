@@ -70,6 +70,7 @@
 /lib/admin-roles.ts                          @434media/founder
 /lib/admin-page-gate.ts                      @434media/founder
 /lib/__tests__/admin-route-roles.test.ts     @434media/founder
+/lib/__tests__/sign-in-roles.test.ts         @434media/founder
 /app/admin/**/layout.tsx                     @434media/founder
 /app/api/blog/                               @434media/founder
 /app/api/admin/team-members/                 @434media/founder

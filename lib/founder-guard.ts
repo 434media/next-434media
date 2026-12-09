@@ -1,5 +1,4 @@
-import { cookies } from "next/headers"
-import { SESSION_COOKIE, parseSessionCookie, type User } from "./session-cookie"
+import type { User } from "./session-cookie"
 
 /**
  * The founder-only guard (V1 item 1, finance Phase 0). Money data is the founder's alone, so this is narrower than every
@@ -13,7 +12,13 @@ import { SESSION_COOKIE, parseSessionCookie, type User } from "./session-cookie"
  *
  * Deny by default: no session is 401; a missing or malformed setting, an unverified email or any other address is 403.
  * The check runs on the server on every request: in proxy.ts for the page's status, again in the page before it renders,
- * and on each API route. It reads only the signed session cookie and the setting, never Firestore, so the proxy can run it.
+ * and on each API route. The decision itself (founderDecision) reads only the session and the setting, so the proxy can
+ * run it on the signed cookie alone for the page's status.
+ *
+ * The API gate and the page gate take the session from lib/auth.ts getSession, the same read every other guard uses
+ * (review 2026-12-09, H1): a cross-site or sibling-subdomain request is not signed in (ADM-14), and the roster re-check
+ * applies "sign out everywhere" (`sessions_valid_after`, ADM-3), the founder's own cut-off included. Reading the cookie
+ * here instead would let a stolen cookie keep sending, reading finance and flipping the kill switch until it expired.
  */
 export const FOUNDER_EMAIL_ENV = "ADMIN_FOUNDER_EMAIL"
 
@@ -60,8 +65,9 @@ function logRefusal(where: string, session: User | null, decision: FounderDecisi
   else console.warn(`[founder-guard] ${where}: denied ${session?.email ?? "no session"} (${decision.reason})`)
 }
 
+/** The session as every guard reads it: lib/auth.ts getSession. Loaded when called, so proxy.ts never imports lib/auth. */
 async function getSession(): Promise<User | null> {
-  return parseSessionCookie((await cookies()).get(SESSION_COOKIE)?.value)
+  return (await import("./auth")).getSession()
 }
 
 /**
