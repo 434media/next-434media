@@ -1,7 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
 import { AUDIENCE_COLLECTIONS, resolvePromoteSource, type AudienceCollection } from "@/lib/promote-source"
-import { createLead, findLeadByEmail, updateLead } from "@/lib/firestore-leads"
+import { createLead, findLeadByEmail, makeLeadCold, updateLead } from "@/lib/firestore-leads"
 import {
   getPartnerListMember,
   markPartnerListMemberPromoted,
@@ -29,6 +29,9 @@ export const maxDuration = 300
  * Promotes one or more audience-side records into the leads pipeline.
  * Idempotent — already-promoted records are detected by their backlink
  * field and surfaced as `linked` outcomes (no duplicate Lead created).
+ * Cold wins (founder, 2026-12-09): a record promoted as a cold source that
+ * links to an existing warm lead makes that lead cold (`makeLeadCold`). An
+ * audience record has no server-read country, so the US gate then blocks it.
  *
  * v1 supports `partner_list_members` only. Adding event_registrations,
  * email_signups, contact_forms is mechanical: define the source mapping +
@@ -213,6 +216,8 @@ async function promoteFromPartnerListMember(
 
   const existing = await findLeadByEmail(email)
   if (existing) {
+    // Cold wins (founder, 2026-12-09): promoting as a cold source makes a warm lead cold. No-op for a warm source.
+    await makeLeadCold(existing.id, { source }, actorEmail)
     // Lead already exists from another source — link the audience record
     // to it without creating a duplicate. Backfill origin_ref if absent so
     // the CRM gains the partner provenance even when the lead pre-existed.
@@ -279,6 +284,8 @@ async function promoteFromEventRegistration(
 
   const existing = await findLeadByEmail(email)
   if (existing) {
+    // Cold wins (founder, 2026-12-09): promoting as a cold source makes a warm lead cold. No-op for a warm source.
+    await makeLeadCold(existing.id, { source }, actorEmail)
     if (!existing.origin_ref) {
       await updateLead(existing.id, { origin_ref: originRef })
     }
@@ -334,6 +341,8 @@ async function promoteFromEmailSignup(
 
   const existing = await findLeadByEmail(email)
   if (existing) {
+    // Cold wins (founder, 2026-12-09): promoting as a cold source makes a warm lead cold. No-op for a warm source.
+    await makeLeadCold(existing.id, { source }, actorEmail)
     if (!existing.origin_ref) {
       await updateLead(existing.id, { origin_ref: originRef })
     }
@@ -390,6 +399,8 @@ async function promoteFromContactForm(
 
   const existing = await findLeadByEmail(email)
   if (existing) {
+    // Cold wins (founder, 2026-12-09): promoting as a cold source makes a warm lead cold. No-op for a warm source.
+    await makeLeadCold(existing.id, { source }, actorEmail)
     if (!existing.origin_ref) {
       await updateLead(existing.id, { origin_ref: originRef })
     }

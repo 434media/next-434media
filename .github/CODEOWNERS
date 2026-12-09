@@ -277,6 +277,9 @@
 /lib/prospecting/approve-candidate.ts        @434media/founder
 /lib/firestore-people.ts                     @434media/founder
 /lib/__tests__/cold-status-invariant.test.ts @434media/founder
+# Cold wins (founder, 2026-12-09): the lead store's makeLeadCold writes the cold-gate fields (source, country,
+# location) in a transaction, and its cold captures stamp them.
+/lib/firestore-leads.ts                      @434media/founder
 /lib/__tests__/outreach-claim.test.ts        @434media/founder
 /lib/__tests__/mailchimp-*.test.ts           @434media/founder
 /lib/__tests__/contact-form-dedupe.test.ts   @434media/founder

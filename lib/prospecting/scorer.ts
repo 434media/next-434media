@@ -295,6 +295,33 @@ export function coldGateEditRefusal(
   return null
 }
 
+/** What a cold path (prospecting approve, a cold promote) brings to a lead: its cold source and its own gate inputs. */
+export interface ColdArrival {
+  source: string
+  /** ISO alpha-2, read on the server (the Apollo record at approval); blank when the path has none. */
+  country?: string | null
+  location?: string | null
+}
+
+/**
+ * Cold wins (founder ruling, 2026-12-09). When a cold path meets an existing lead by email and that lead is warm, the
+ * lead becomes cold: its `source` becomes the arrival's cold source, and its `country` and `location` become the
+ * arrival's own. The warm side's are never kept, since a warm lead's country can be typed by anyone and a cold lead's
+ * US country must be one read on the server (CHK-16; the same rule as a People merge, M15). An arrival with no country
+ * leaves the lead blocked by `coldOutreachGateForLead`, which fails closed; from then on the three fields are locked
+ * (`coldGateEditRefusal`). Null when nothing changes: the arrival is warm, or the lead is already cold and keeps its
+ * own locked inputs. Pure.
+ */
+export function coldWinsPatch(
+  existing: ColdGateLead,
+  arrival: ColdArrival,
+): { source: string; country: string | null; location: string | null } | null {
+  if (!COLD_LEAD_SOURCES.has(arrival.source)) return null
+  if (COLD_LEAD_SOURCES.has(existing.source ?? "")) return null
+  const clean = (v: string | null | undefined) => (typeof v === "string" && v.trim() ? v.trim() : null)
+  return { source: arrival.source, country: clean(arrival.country), location: clean(arrival.location) }
+}
+
 /**
  * The cold-outreach gate for a CRM lead, for every send path. A lead whose
  * `source` is not cold (`COLD_LEAD_SOURCES`) is warm or inbound and passes

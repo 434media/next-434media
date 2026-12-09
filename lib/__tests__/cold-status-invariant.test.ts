@@ -14,6 +14,10 @@
  *   lead with its own cold source (lib/core-model/firestore-store.ts).
  * - Merge (M15): merging a cold Person into a warm one leaves the kept Person cold, with the cold side's country and
  *   location, and the merge is one transaction (lib/core-model/service.ts mergePeople).
+ * - Cold wins (founder ruling, 2026-12-09): a cold approve or promote that matches an existing warm lead by email makes
+ *   that lead cold, with the arrival's own cold source, country and location (`coldWinsPatch` in
+ *   lib/prospecting/scorer.ts, written in one transaction by `makeLeadCold` in lib/firestore-leads.ts). The warm side's
+ *   country is never borrowed, so the US gate still fails closed, and the three fields are then locked.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -21,7 +25,7 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { decideApproval } from "../prospecting/approve-candidate"
 import type { ApolloPerson } from "../prospecting/apollo"
-import { COLD_LEAD_SOURCES, coldOutreachGateForLead } from "../prospecting/scorer"
+import { COLD_LEAD_SOURCES, coldGateEditRefusal, coldOutreachGateForLead, coldWinsPatch } from "../prospecting/scorer"
 import { LEAD_SOURCES, resolvePromoteSource } from "../promote-source"
 import { personColdGate } from "../core-model/cold-gate"
 import { ensurePerson, mergePeople, type CoreStore } from "../core-model/service"
@@ -191,4 +195,102 @@ test("M15: the merge reads, decides and writes in one transaction", async () => 
     assert.ok(body.includes(write), `the transaction writes ${write}`)
   }
   assert.match(src("lib/core-model/firestore-store.ts"), /mergePeopleAtomically: writes\(people\.mergePeopleAtomically\)/)
+})
+
+// ── Cold wins (founder ruling, 2026-12-09) ──────────────────────────────────────────────────────────────────────
+
+const WARM = LEAD_SOURCES.filter((s) => !COLD_LEAD_SOURCES.has(s))
+
+test("cold wins: a cold arrival makes a warm lead cold, with the arrival's own country and location", () => {
+  for (const warm of WARM) {
+    for (const cold of COLD) {
+      const existing = { source: warm, country: "US", location: "Austin, TX" }
+      const label = `${warm} met by ${cold}`
+
+      // A server-read US arrival: the lead turns cold and passes the US gate.
+      const us = coldWinsPatch(existing, { source: cold, country: "US", location: "San Antonio, TX" })
+      assert.deepEqual(us, { source: cold, country: "US", location: "San Antonio, TX" }, label)
+      const madeCold = { ...existing, ...us }
+      assert.equal(COLD_LEAD_SOURCES.has(madeCold.source), true, `${label}: the lead stayed warm`)
+      assert.equal(coldOutreachGateForLead(madeCold).allowed, true, label)
+
+      // Once cold, the gate inputs are locked against edits, like on any cold lead.
+      assert.ok(coldGateEditRefusal(madeCold, { source: warm }), `${label}: source unlocked`)
+      assert.ok(coldGateEditRefusal(madeCold, { country: "MX" }), `${label}: country unlocked`)
+      assert.ok(coldGateEditRefusal(madeCold, { location: "Monterrey" }), `${label}: location unlocked`)
+
+      // An arrival with no country (an audience record) never borrows the warm side's US: the gate fails closed.
+      const blank = coldWinsPatch(existing, { source: cold })
+      assert.deepEqual(blank, { source: cold, country: null, location: null }, label)
+      assert.equal(coldOutreachGateForLead({ ...existing, ...blank }).allowed, false, `${label}: a borrowed US passed`)
+
+      // A non-US arrival is cold and blocked.
+      const mx = coldWinsPatch(existing, { source: cold, country: "MX", location: "Monterrey" })
+      assert.equal(coldOutreachGateForLead({ ...existing, ...mx }).allowed, false, `${label}: a non-US arrival passed`)
+    }
+  }
+})
+
+test("cold wins: a warm arrival changes nothing, and a lead already cold keeps its own locked inputs", () => {
+  for (const warm of WARM) {
+    for (const arriving of WARM) {
+      assert.equal(coldWinsPatch({ source: warm, country: "US" }, { source: arriving, country: "MX" }), null)
+    }
+  }
+  for (const cold of COLD) {
+    for (const arriving of COLD) {
+      const locked = { source: cold, country: "MX", location: "Monterrey" }
+      assert.equal(coldWinsPatch(locked, { source: arriving, country: "US", location: "Austin, TX" }), null)
+    }
+  }
+})
+
+/** The body of `start` in `file`, to its closing brace at column 0. */
+const fnBody = (file: string, start: string) => {
+  const s = src(file)
+  const from = s.indexOf(start)
+  assert.ok(from >= 0, `${start} in ${file}`)
+  return s.slice(from, s.indexOf("\n}\n", from))
+}
+
+/** The `if (existing) { … }` branch of a function body: from the test to the branch's first return. */
+const existingBranch = (body: string, label: string) => {
+  const from = body.indexOf("if (existing) {")
+  assert.ok(from >= 0, `${label} has an existing-lead branch`)
+  return body.slice(from, body.indexOf("return {", from))
+}
+
+test("cold wins: the approve capture makes a matched warm lead cold with the server-read country and location", () => {
+  const branch = existingBranch(fnBody("lib/firestore-leads.ts", "export async function captureLeadFromProspecting"), "approve")
+  assert.match(branch, /makeLeadCold\(existing\.id, \{ source: "prospected", country: input\.country, location \}/)
+})
+
+test("cold wins: the partner-list capture makes a matched warm lead cold", () => {
+  const branch = existingBranch(fnBody("lib/firestore-leads.ts", "export async function captureLeadFromPartnerList"), "partner capture")
+  assert.match(branch, /makeLeadCold\(existing\.id, \{ source: "partner" \}/)
+})
+
+test("cold wins: every promote from an audience list makes a matched warm lead cold when it promotes as a cold source", () => {
+  const route = "app/api/admin/leads/promote-from-audience/route.ts"
+  for (const fn of ["promoteFromPartnerListMember", "promoteFromEventRegistration", "promoteFromEmailSignup", "promoteFromContactForm"]) {
+    const branch = existingBranch(fnBody(route, `async function ${fn}(`), fn)
+    assert.match(branch, /makeLeadCold\(existing\.id, \{ source \}, actorEmail\)/, `${fn} links a warm lead without making it cold`)
+  }
+})
+
+test("cold wins: a cold Person's promote makes a matched warm lead cold with the Person's own gate inputs", () => {
+  const body = fnBody("lib/core-model/firestore-store.ts", "export const firestoreLeadPath")
+  const from = body.indexOf("const existing = await findLeadByEmail(email)")
+  assert.ok(from >= 0)
+  const branch = body.slice(from, body.indexOf("return { leadId: existing.id, created: false }", from))
+  assert.match(branch, /makeLeadCold\(existing\.id, \{ source: leadSourceOf\(person\), country: person\.country, location: person\.location \}\)/)
+})
+
+test("cold wins: makeLeadCold decides on its own transaction's read and writes the gate inputs in it", () => {
+  const body = fnBody("lib/firestore-leads.ts", "export async function makeLeadCold")
+  assert.match(body, /if \(!COLD_LEAD_SOURCES\.has\(arrival\.source\)\) return false/, "a warm arrival reads and writes nothing")
+  assert.match(body, /db\.runTransaction\(/)
+  assert.match(body, /tx\.get\(ref\)/)
+  assert.match(body, /coldWinsPatch\(current, arrival\)/, "the decision is made on the transaction's read")
+  assert.match(body, /tx\.update\(ref, \{ \.\.\.patch,/, "source, country and location are written in the transaction")
 })
