@@ -46,10 +46,13 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
   const roster = await rosterOf(session.email)
   const { viewerOf } = await import("../core-model/route-helpers")
   const viewer = await viewerOf(session)
+  const { hasFullAdmin } = await import("../auth")
   return {
     person: {
       email: session.email.toLowerCase(),
+      name: session.name,
       role: session.role ?? "crm_only",
+      fullAdmin: await hasFullAdmin(session),
       founder,
       actor: askActor({ founder, memberId: roster?.id }),
       permitted: askPermitted({ founder, record: roster?.record ?? null }),

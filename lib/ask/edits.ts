@@ -12,6 +12,7 @@
  * Pure apart from the injected AgentDb.
  */
 import { CRM_COLLECTIONS } from "../../types/crm-types"
+import { TASK_OWNER_FIELDS, changesAny, ownsRecord } from "../admin-roles"
 import { LedgerRefused } from "../agent/ledger"
 import { step, type AgentDb } from "../agent/ledger-server"
 import { contentHash } from "../send-approval"
@@ -80,6 +81,13 @@ export interface TaskEditInput {
   patch: TaskPatch
   /** Who made it: their address, as the CRM's other edits record it (`created_by`). */
   by: string
+  /** Their display name: tasks name their owners by it (ownsRecord). */
+  byName?: string
+  /**
+   * A full admin or super admin may reassign any task. Anyone else may reassign only a task they own (assigned,
+   * secondary assignee or creator), the tasks route's rule (ADM-5 / F7; review 2026-12-09, M8). Absent: not a full admin.
+   */
+  fullAdmin?: boolean
   /** The ledger's actor ("founder" or "member:<id>"). */
   actor: string
   now: string
@@ -103,6 +111,10 @@ export async function applyTaskEdit(i: TaskEditInput): Promise<AppliedEdit> {
     read: async (tx) => tx.getDoc<Record<string, unknown>>(TASKS_COLLECTION, i.taskId),
     decide: (_task, current) => {
       if (!current) throw new AskRefused("That task was not found.", 404)
+      if (changesAny(current, patch as Record<string, unknown>, TASK_OWNER_FIELDS) && i.fullAdmin !== true &&
+          !ownsRecord({ email: i.by, name: i.byName }, current.assigned_to, current.secondary_assigned_to, current.created_by)) {
+        throw new AskRefused("You can reassign only your own tasks.", 403)
+      }
       const write = taskWrite(current, patch, i.now)
       const changes: Change[] = Object.entries(write)
         .filter(([k, v]) => !same(current[k], v))

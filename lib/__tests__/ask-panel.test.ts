@@ -148,7 +148,7 @@ test("a task edit writes the task, a record_edit Activity with the value before,
 
 test("Undo puts the values back once, for the maker or the founder, inside the window only", async () => {
   const { db, turn } = await editSetup()
-  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: MEMBER.email, actor: MEMBER.actor!, now: at(0) })
+  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: MEMBER.email, fullAdmin: true, actor: MEMBER.actor!, now: at(0) })
   // Someone else, not the founder: refused.
   await assert.rejects(undoTaskEdit({ db, activityId: e.activityId, by: "other@example.test", founder: false, actor: "member:zzz", now: at(1000) }), (err: AskRefused) => err.status === 403)
   // After the window: refused, even for the maker.
@@ -536,4 +536,40 @@ test("a super admin (the founder's session role) can see the CRM in Ask, as the 
   assert.equal(canAccessSection(u("crm_only"), "events"), false)
   assert.equal(canAccessSection(u("intern"), "emailLists"), false)
   assert.equal(canAccessSection(u("crm_super_admin"), "emailLists"), true)
+})
+
+// ── Review 2026-12-09, M8: Ask reassigns a task under the tasks route's rule (ADM-5 / F7) ───────────────────────────
+test("M8: a crm_only or intern holder of Ask cannot take over someone else's task; owners and full admins can", async () => {
+  // Not the owner, not a full admin: refused, and nothing written.
+  const a = await editSetup()
+  await assert.rejects(
+    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, now: NOW }),
+    (err: AskRefused) => err.status === 403 && /only your own/.test(err.message),
+  )
+  assert.equal(a.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
+  assert.equal(a.db.entries(a.turn).filter((x) => x.kind === "edit_applied").length, 0)
+  // A field that is not an owner field: allowed for anyone, as the route allows it.
+  await applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 2, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, now: NOW })
+  // The owner, named by display name: may hand it on.
+  const b = await editSetup()
+  await applyTaskEdit({ db: b.db, turnTaskId: b.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: "barb@example.test", byName: "Barb", actor: MEMBER.actor!, now: NOW })
+  assert.equal(b.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Jesse")
+  // A full admin: may reassign anyone's.
+  const c = await editSetup()
+  await applyTaskEdit({ db: c.db, turnTaskId: c.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: FOUNDER.email, fullAdmin: true, actor: "founder", now: NOW })
+  assert.equal(c.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Jesse")
+})
+
+test("M8: the Ask tool passes who is asking, and the session's full-admin answer, to the task edit", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { join } = await import("node:path")
+  const root = join(__dirname, "..", "..")
+  const run = readFileSync(join(root, "lib/ask/run.ts"), "utf8")
+  assert.match(run, /applyTaskEdit\(\{[^}]*by: c\.person\.email, byName: c\.person\.name, fullAdmin: c\.person\.fullAdmin === true,/)
+  const server = readFileSync(join(root, "lib/ask/server.ts"), "utf8")
+  assert.match(server, /fullAdmin: await hasFullAdmin\(session\)/)
+  // A person built without the flag is not a full admin.
+  const turn = turnSetup({ steps: [{ tool: "update_task", input: { task_id: "task9", assigned_to: "Member" } }, { text: "Done." }] })
+  await runAskTurn({ question: "Give me Barb's deck task", history: [] }, { ...MEMBER, name: "Member" }, turn.deps)
+  assert.equal(turn.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
 })
