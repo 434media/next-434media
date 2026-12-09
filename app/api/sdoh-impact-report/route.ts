@@ -1,7 +1,7 @@
 import { NextResponse, after } from "next/server"
 import { requireHumanRequest } from "@/lib/botid-guard"
 import { isEmailShape } from "@/lib/email-shape"
-import { sendWelcomeEmail } from "@/lib/welcome-email"
+import { queueWelcomeOnConfirm } from "@/lib/firestore-welcome-pending"
 import { subscribeEmail } from "@/lib/newsletter-subscribe"
 import { tagsForSource, brandTag } from "@/lib/mailchimp-tags"
 
@@ -9,7 +9,7 @@ import { tagsForSource, brandTag } from "@/lib/mailchimp-tags"
  * POST — capture email in exchange for the SDOH Impact Report PDF download.
  *
  * If the visitor also opts into the newsletter we treat it as a full signup
- * (brand:sdoh + source:newsletter, subscribed). If they only want the report we
+ * (brand:sdoh + source:newsletter), pending until they confirm (SP-7). If they only want the report we
  * record them as transactional (brand:sdoh, no marketing consent). The
  * "downloaded the report" signal is preserved on the Firestore record
  * (source = "SDOH-Impact-Report"), not as a Mailchimp tag.
@@ -34,15 +34,17 @@ export async function POST(request: Request) {
       email,
       source: "SDOH-Impact-Report",
       tags,
-      status: subscribeToNewsletter ? "subscribed" : "transactional",
+      status: subscribeToNewsletter ? "pending" : "transactional",
       mergeFields: { SOURCE: "SDOH Impact Report" },
     })
 
-    // The welcome goes after the response, so the form never waits on it and a failed send never fails the sign-up.
-    // Not when the sign-up itself was not stored: Firestore is the record the Mailchimp push reads.
+    // The member starts "pending" (subscribeEmail's default; SP-7, review 2026-12-09 M2). No welcome now: a
+    // pending-welcome row is left, after the response, and the welcome goes when the person confirms in Mailchimp's
+    // email (lib/mailchimp-welcome-on-confirm.ts). Not when the sign-up itself was not stored: Firestore is the record
+    // the Mailchimp push reads.
     // Only for a newsletter opt-in: a report download alone is transactional and gets no welcome.
     if (subscribeToNewsletter && !result.warnings.includes("Firestore save failed")) {
-      after(() => sendWelcomeEmail({ email, brand: "sdoh" }))
+      after(() => queueWelcomeOnConfirm({ email, brand: "sdoh" }))
     }
 
     // Timestamp-based token authorizing the PDF download; expires in 5 minutes.

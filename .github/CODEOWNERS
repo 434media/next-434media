@@ -153,6 +153,7 @@
 /vercel.json                                 @434media/founder
 /app/api/cron/cron-watchdog/                 @434media/founder
 /lib/engine/                                 @434media/founder
+/lib/__tests__/engine-cost-recording.test.ts @434media/founder
 /lib/skills/                                 @434media/founder
 /instrumentation.ts                          @434media/founder
 /lib/ai-gateway-text.ts                      @434media/founder
@@ -205,8 +206,12 @@
 /lib/resend-suppression.ts                   @434media/founder
 /lib/promote-source.ts                       @434media/founder
 /lib/__tests__/sending-gates.test.ts         @434media/founder
-# Review 2026-12-09, Batch A: the send-path contract (CHK-15), the partner members' consent source, and the tests that
-# pin them.
+# Review 2026-12-09, Batch A: the send-path contract (CHK-15), the welcome claim and its pending-confirmation queue, the
+# partner members' consent source, and the tests that pin them.
+/lib/welcome-claim.ts                        @434media/founder
+/lib/firestore-welcome-pending.ts            @434media/founder
+# Review 2026-12-09, Batch B: double opt-in on the hourly Mailchimp push and in broadcasts (M2).
+/lib/__tests__/double-opt-in.test.ts         @434media/founder
 /lib/firestore-partner-list-members.ts       @434media/founder
 /lib/__tests__/send-path-contract.test.ts    @434media/founder
 /lib/__tests__/broadcast-*.test.ts           @434media/founder
@@ -287,6 +292,8 @@
 /app/api/admin/content-pipeline/             @434media/founder
 /lib/content-pipeline/                       @434media/founder
 /lib/firestore-content-pipeline.ts           @434media/founder
+/lib/firestore-create-limit.ts               @434media/founder
+/lib/__tests__/create-limit.test.ts          @434media/founder
 /app/api/admin/content/                      @434media/founder
 /app/api/admin/crm/content-posts/            @434media/founder
 /lib/content-post-guards.ts                  @434media/founder
@@ -311,6 +318,8 @@
 /lib/spend-caps.ts                           @434media/founder
 /lib/spend-caps-server.ts                    @434media/founder
 /lib/__tests__/spend-caps.test.ts            @434media/founder
+/lib/spend-holds.ts                          @434media/founder
+/lib/__tests__/spend-holds.test.ts           @434media/founder
 /lib/ai-generate.ts                          @434media/founder
 /lib/ai-gateway-models.ts                    @434media/founder
 /app/api/admin/crm/generate-asset/           @434media/founder

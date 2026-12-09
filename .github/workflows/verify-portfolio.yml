@@ -169,6 +169,9 @@ jobs:
       # The Agents page's Skills list on an invented catalog: the description split, every shown field, the SOP link.
       - run: tsx --test lib/__tests__/skills-catalog-view.test.ts
       - run: tsx --test lib/__tests__/engine-foundation.test.ts
+      # Cost recording (review 2026-12-09, M9): an unknown cost is counted high, never $0; failed, errored and cancelled
+      # calls are recorded; a failed ledger write is kept, counted and written again.
+      - run: tsx --test lib/__tests__/engine-cost-recording.test.ts
       # The exam (V1 item 3, IMP-27) on invented data: the suite format, a case added as a file, the mock tools' scope
       # checks, the four build plan v3 cases on good and bad recorded outputs, the engine on the mock model, the judge,
       # the report, and that lib/exam imports nothing that can send or write. No secret; no model is called.
@@ -213,6 +216,11 @@ jobs:
       - run: tsx --test lib/__tests__/record-refs.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
+      # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent
+      # videos cannot all pass; failed paid calls that may have been billed are recorded.
+      - run: tsx --test lib/__tests__/spend-holds.test.ts
+      # The Create table's per-person limit (SW-26): Human+ and Run job, at once, an hour and a day; fails closed.
+      - run: tsx --test lib/__tests__/create-limit.test.ts
       # Owned Meta service entry for the shared Slack app: pilot identity and acting-person checks.
       - run: tsx --test lib/__tests__/owned-meta-service.test.ts
       # Canva brand-template fill for the Slack app, including the photo crop (sharp runs for real here).
@@ -311,6 +319,9 @@ jobs:
       - run: tsx --test lib/__tests__/mailchimp-push-plan.test.ts
       # The Mailchimp webhook: unsubscribe, cleaned and email-change events add a suppression; nothing clears one.
       - run: tsx --test lib/__tests__/mailchimp-webhook.test.ts
+      # Double opt-in (review 2026-12-09, M2): the hourly push never changes an existing member's status, new sign-ups
+      # start pending, AIM's sign-ups are not pushed, and a broadcast reaches a sign-up only once it is confirmed.
+      - run: tsx --test lib/__tests__/double-opt-in.test.ts
       # Opportunities page (founder report 2026-11-19): saving a deal (Closed Lost included) closes its drawer for
       # good and reloads past the list cache; a failed save stays open with the server's error; a follow-up card opens
       # its exact deal whatever the pipeline's owner filter says.

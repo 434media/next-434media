@@ -21,7 +21,7 @@ import { gateway } from "@ai-sdk/gateway"
 import { wrapLanguageModel, type LanguageModelMiddleware } from "ai"
 import { assertModelAllowed } from "./models"
 import { assertWithinBudget, capsFromEnv, propertyKey, type DaySpend } from "./budget"
-import { billedCostUsd, listCostUsd, livePrices, tokensOf, type PriceTable } from "./cost"
+import { billedCostUsd, countedUsd, listCostUsd, livePrices, tokensOf, type PriceTable } from "./cost"
 import { currentTask, UNTRACKED } from "./task-context"
 import type { CallCostRecord } from "./cost-ledger"
 
@@ -59,6 +59,9 @@ export function guardMiddleware(deps: GuardDeps): LanguageModelMiddleware {
       const billedUsd = billedCostUsd(out?.providerMetadata)
       const listUsd = listCostUsd(table?.prices.get(modelId), tokens)
       const provider = servedBy(out?.providerMetadata)
+      // Unknown cost is counted high, never $0 (review 2026-12-09, M9): no billed figure and no price, or no usage at
+      // all (a failed call, a broken or cancelled stream).
+      const counted = countedUsd(tokens, billedUsd, listUsd)
       await deps.record({
         at: now().toISOString(),
         task: task.task,
@@ -71,7 +74,8 @@ export function guardMiddleware(deps: GuardDeps): LanguageModelMiddleware {
         tokens,
         ...(billedUsd !== undefined ? { billedUsd } : {}),
         ...(listUsd !== undefined ? { listUsd, priceCheckedAt: table!.checkedAt } : {}),
-        usd: billedUsd ?? listUsd ?? 0,
+        usd: counted.usd,
+        ...(counted.estimate ? { estimate: counted.estimate } : {}),
         ...(error ? { error: String((error as Error)?.message ?? error).slice(0, 300) } : {}),
       })
     } catch (e) {
@@ -93,22 +97,48 @@ export function guardMiddleware(deps: GuardDeps): LanguageModelMiddleware {
     },
     async wrapStream({ doStream, model }) {
       await before(model.modelId)
-      const result = await doStream()
-      let usage: unknown, providerMetadata: unknown, recorded = false
+      let result: Awaited<ReturnType<typeof doStream>>
+      try {
+        result = await doStream()
+      } catch (e) {
+        await after(model.modelId, undefined, e)
+        throw e
+      }
+      let usage: unknown, providerMetadata: unknown, recorded = false, streamError: unknown
+      // Recorded exactly once: at the end, on an error (a thrown read or an error part), or when the reader cancels
+      // (review 2026-12-09, M9: an errored or cancelled stream recorded nothing).
       const record = (error?: unknown) => {
         if (recorded) return
         recorded = true
         void after(model.modelId, { usage, providerMetadata }, error)
       }
-      const tap = new TransformStream({
-        transform(part, controller) {
-          const p = part as { type?: string; usage?: unknown; providerMetadata?: unknown }
+      const reader = result.stream.getReader()
+      const stream = new ReadableStream({
+        async pull(controller) {
+          let next: ReadableStreamReadResult<unknown>
+          try {
+            next = await reader.read()
+          } catch (e) {
+            record(e)
+            controller.error(e)
+            return
+          }
+          if (next.done) {
+            record(streamError)
+            controller.close()
+            return
+          }
+          const p = next.value as { type?: string; usage?: unknown; providerMetadata?: unknown; error?: unknown }
           if (p?.type === "finish") { usage = p.usage; providerMetadata = p.providerMetadata }
-          controller.enqueue(part)
+          if (p?.type === "error") streamError = p.error ?? new Error("stream error")
+          controller.enqueue(next.value)
         },
-        flush() { record() },
+        cancel(reason) {
+          record(reason ?? new Error("stream cancelled"))
+          return reader.cancel(reason)
+        },
       })
-      return { ...result, stream: result.stream.pipeThrough(tap) } as typeof result
+      return { ...result, stream } as typeof result
     },
   }
 }

@@ -54,7 +54,14 @@ export const ASK_EDITS_PER_TURN = 5
 
 export interface AskPerson {
   email: string
+  /** The display name, which tasks name their owners by (ownsRecord). */
+  name?: string
   role: string
+  /**
+   * A full admin or super admin (hasFullAdmin): may reassign anyone's task. Anyone else reassigns only their own, as in
+   * the tasks route (ADM-5 / F7; review 2026-12-09, M8). Absent reads as not a full admin.
+   */
+  fullAdmin?: boolean
   founder: boolean
   /** The ledger's actor ("founder" or "member:<id>"), or null when the person has no roster id. */
   actor: string | null
@@ -326,7 +333,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
       execute: ({ task_id, ...patch }) =>
         guard(async () => {
           writesLeft()
-          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, actor: c.actor, now: deps.now() })
+          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, byName: c.person.name, fullAdmin: c.person.fullAdmin === true, actor: c.actor, now: deps.now() })
           const label = `${applied.title}: ${applied.changes.map((x) => `${x.field.replace(/_/g, " ")} ${fmt(x.before)} → ${fmt(x.after)}`).join(", ")}`
           // A task Ask moved off completed is reopened: it gets its reference, as an update anywhere else would give it.
           const status = applied.changes.find((x) => x.field === "status")

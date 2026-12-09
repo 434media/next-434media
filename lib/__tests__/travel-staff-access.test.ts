@@ -62,3 +62,30 @@ test("no travel page or route reads the admin session directly; all go through g
     assert.match(read(f), /await getTravelAccess\(projectSlug, travelerSlug\)/, f)
   }
 })
+
+// ── Review 2026-12-09, M7: the travel cookie's role is re-checked against travel_access on every request ──
+
+test("M7: a deactivated or deleted viewer is refused on the next request; a demoted one is a viewer at once", async () => {
+  const { recheckTravelViewer } = await import("../travel/viewer-recheck")
+  const cookie = { email: "client@example.com", projectSlug: "p", travelerSlug: "t", name: "C", role: "traveler" as const }
+  const records = new Map<string, { name: string; role: "traveler" | "viewer" } | null>()
+  const lookup = async (email: string, p: string, t: string) => {
+    const r = records.get(`${email}|${p}|${t}`)
+    return r ? { email, projectSlug: p, travelerSlug: t, ...r } : null
+  }
+  const key = "client@example.com|p|t"
+  records.set(key, { name: "C", role: "traveler" })
+  assert.equal((await recheckTravelViewer(cookie, lookup))?.role, "traveler")
+  records.set(key, { name: "C", role: "viewer" }) // demoted after sign-in: the cookie still says traveler
+  assert.equal((await recheckTravelViewer(cookie, lookup))?.role, "viewer")
+  records.set(key, null) // deactivated (authorizeTravelViewer returns null for isActive:false) or deleted
+  assert.equal(await recheckTravelViewer(cookie, lookup), null)
+  assert.equal(await recheckTravelViewer(cookie, async () => { throw new Error("firestore down") }), null, "fails closed")
+})
+
+test("M7: getTravelAccess never returns the cookie's viewer without the re-check", () => {
+  const auth = read("lib/travel/auth.ts")
+  const fn = auth.slice(auth.indexOf("export async function getTravelAccess"))
+  assert.match(fn, /return recheckTravelViewer\(viewer, authorizeTravelViewer\)/)
+  assert.doesNotMatch(fn, /return viewer\s*\n/)
+})

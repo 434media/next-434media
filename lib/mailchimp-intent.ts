@@ -10,13 +10,19 @@ import type { EventRegistration } from "./firestore-event-registrations"
 // (tags are deterministic). Non-consented records return include:false and are
 // NEVER pushed — not even as transactional — so the gray zone can't regrow.
 //
-// Only ever produces status "subscribed": there is no consent signal that maps
-// to any other marketable status, and skip is expressed via include:false.
+// Status (review 2026-12-09, M2; SP-7 "new sign-ups start pending"): a newsletter
+// sign-up is "pending", a double opt-in. The hourly push creates a new member as
+// pending, so Mailchimp sends its confirmation and the member becomes subscribed
+// only when the person confirms; a broadcast reaches a pending-only contact only
+// once Mailchimp reads them "subscribed" (lib/broadcast-recipients-plan.ts). An
+// event registrant's explicit "keep me updated" opt-in stays "subscribed", as
+// before. Skip is expressed via include:false.
 
 export interface MailchimpIntent {
   include: boolean
   email: string
-  status: "subscribed"
+  /** "pending": consent waits for Mailchimp's confirmation (double opt-in). "subscribed": consent given here. */
+  status: "subscribed" | "pending"
   tags: string[]
   firstName?: string
   lastName?: string
@@ -59,7 +65,7 @@ export function mailchimpIntentForEmailSignup(s: FirestoreEmailSignup): Mailchim
   return {
     include: true,
     email,
-    status: "subscribed",
+    status: "pending",
     tags: tagsForSource("email_signups", { brand }),
     consentAt: s.created_at || undefined,
     reason: `newsletter signup (${s.source || "unknown"})`,

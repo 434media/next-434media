@@ -67,13 +67,15 @@ test("the server-side shape check refuses what an '@' check let through", () => 
   assert.equal(isEmailShape("fan@example.com"), true)
 })
 
-test("every sign-up route checks the shape on the server and sends the welcome after the response", () => {
+test("every sign-up route checks the shape on the server and leaves the welcome for the confirmation, after the response", () => {
   const root = join(__dirname, "..", "..")
   for (const route of ["newsletter", "sdoh-newsletter", "sdoh-impact-report", "txmx-newsletter", "thefeed-newsletter"]) {
     const src = readFileSync(join(root, "app", "api", route, "route.ts"), "utf8")
     assert.ok(src.includes("isEmailShape(email.trim())"), `${route} shape check`)
     assert.ok(!src.includes('email.includes("@")'), `${route} still has the "@"-only check`)
-    assert.ok(/after\(\(\) => sendWelcomeEmail\(/.test(src), `${route} welcome after the response`)
+    // Review 2026-12-09, M2: members start pending, so the route leaves a pending-welcome row and never sends.
+    assert.ok(/after\(\(\) => queueWelcomeOnConfirm\(/.test(src), `${route} pending welcome after the response`)
+    assert.ok(!src.includes("sendWelcomeEmail"), `${route} still sends the welcome at sign-up`)
     assert.ok(src.includes("requireHumanRequest()"), `${route} BotID`)
   }
   const remote = readFileSync(join(root, "app", "api", "public", "welcome", "route.ts"), "utf8")

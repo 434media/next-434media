@@ -16,6 +16,8 @@ import {
   cleanMergeText,
   drainPending,
   isFullPassDue,
+  isPushedSignup,
+  newMemberStatus,
   nextSentSet,
   pendingMembers,
   stillRemoved,
@@ -30,9 +32,20 @@ import {
 // audience. The opposite direction from the daily Mailchimp → Firestore
 // `mailchimp-sync` cron; both run independently.
 //
-// Idempotent: pushMembersToMailchimp uses update_existing + status_if_new, so
-// re-upserting never changes an existing member's status (no resurrection of
-// unsubscribed/cleaned) — only brand-new emails get `subscribed`.
+// Idempotent, and an existing member's status is never changed: pushMembersToMailchimp sends
+// update_existing:false and applies an existing member's tags through the tag's static segment (review
+// 2026-12-09, M2). Mailchimp documents update_existing as changing existing members' subscription status,
+// and its batch endpoint has no status_if_new, so the earlier "update_existing + status_if_new" push could
+// turn a pending (unconfirmed) member subscribed every hour. Now a new address is created as "pending"
+// (Mailchimp sends its confirmation) unless every record for it is an event registrant's explicit opt-in,
+// which stays "subscribed"; nothing that exists is resubscribed, confirmed or demoted.
+//
+// Sources: the default database's email_signups (434media.com forms), the vemosvamos database's
+// newsletter_signups, and opted-in event registrations. The aimsatx database's email_signups are left out
+// (founder, 2026-12-09: AIM is a permanent redirect and takes no emails; its members already in Mailchimp
+// stay as they are, and nothing is deleted). The AMPD Project, Salute to Troops and TXMX Boxing sites
+// (SP-7) write their own newsletter_signups / newsletterSignups and add their own members as pending; this
+// push reads none of those collections.
 //
 // Incremental (founder, 2026-11-17): each run sends only members that are new
 // or changed since the last successful push, and once a day every member again,
@@ -108,7 +121,7 @@ export async function runAutoSync(
   ])
 
   const intents: MailchimpIntent[] = [
-    ...signups.map(mailchimpIntentForEmailSignup),
+    ...signups.filter(isPushedSignup).map(mailchimpIntentForEmailSignup),
     ...regs.map(mailchimpIntentForEventRegistration),
   ]
 
@@ -126,7 +139,14 @@ export async function runAutoSync(
   // characters, blank) is corrected or left out rather than refused.
   const merged = new Map<
     string,
-    { email: string; tags: Set<string>; firstName?: string; lastName?: string; consentAt?: string }
+    {
+      email: string
+      tags: Set<string>
+      firstName?: string
+      lastName?: string
+      consentAt?: string
+      status: MailchimpIntent["status"]
+    }
   >()
   const later = (a?: string, b?: string) => (!a ? b : !b ? a : Date.parse(b) > Date.parse(a) ? b : a)
   for (const i of included) {
@@ -136,6 +156,7 @@ export async function runAutoSync(
       cur.firstName ??= cleanMergeText(i.firstName)
       cur.lastName ??= cleanMergeText(i.lastName)
       cur.consentAt = later(cur.consentAt, i.consentAt)
+      cur.status = newMemberStatus(cur.status, i.status)
     } else {
       merged.set(i.email, {
         email: i.email,
@@ -143,6 +164,7 @@ export async function runAutoSync(
         firstName: cleanMergeText(i.firstName),
         lastName: cleanMergeText(i.lastName),
         consentAt: i.consentAt,
+        status: i.status,
       })
     }
   }
@@ -171,6 +193,7 @@ export async function runAutoSync(
       email: m.email,
       ...(m.firstName ? { firstName: m.firstName } : {}),
       ...(m.lastName ? { lastName: m.lastName } : {}),
+      status: m.status,
       tags,
     })
   }
@@ -201,7 +224,7 @@ export async function runAutoSync(
   if (!dryRun) {
     const drained = await drainPending(
       pending,
-      (members, tags) => pushMembersToMailchimp(audienceId, members, "subscribed", tags),
+      (members, tags) => pushMembersToMailchimp(audienceId, members, "pending", tags),
       { deadline: startedAt.getTime() + PUSH_BUDGET_MS },
     )
     // Record permanent refusals before the state, so a failed state write never loses them.

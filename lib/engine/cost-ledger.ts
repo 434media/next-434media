@@ -2,6 +2,7 @@ import { FieldValue } from "firebase-admin/firestore"
 import { getDb } from "../firebase-admin"
 import { dayOf, type CallTokens } from "./cost"
 import { propertyKey, type DaySpend } from "./budget"
+import { UnrecordedCosts } from "./unrecorded-costs"
 
 /**
  * Where model-call costs are kept (434 build sequence V1 item 2, Foundation A: "Cost per task recorded from day one").
@@ -32,33 +33,63 @@ export interface CallCostRecord {
   billedUsd?: number
   listUsd?: number
   priceCheckedAt?: string
-  /** The figure the budget counts: billed when the Gateway reported it, else the list estimate, else 0. */
+  /**
+   * The figure the budget counts: billed when the Gateway reported it, else the list estimate, else a conservative
+   * estimate (countedUsd in lib/engine/cost.ts), never 0 for an unknown cost.
+   */
   usd: number
+  /** Set when `usd` is a conservative estimate: no price for the tokens, or no usage reported at all. */
+  estimate?: "no_price" | "no_usage"
   error?: string
 }
 
 
-/** Stores one call. Never throws: a ledger write that fails must not fail the work it records. */
+/**
+ * Calls whose ledger write failed (review 2026-12-09, M9: a failed write was dropped, so every cap read low). They are
+ * kept on this server instance, written again before the next call's record, and counted by readDaySpend meanwhile, so
+ * the daily guard on this instance still sees them.
+ */
+export const unrecordedCosts = new UnrecordedCosts()
+
+/**
+ * Stores one call, after any earlier call whose write failed. Never throws: a ledger write that fails must not fail the
+ * work it records. A record whose write fails is tried twice more, then kept in unrecordedCosts.
+ */
 export async function recordCallCost(rec: CallCostRecord): Promise<void> {
-  try {
-    const db = getDb()
-    const day = db.collection(AI_COST_DAILY_COLLECTION).doc(dayOf(new Date(rec.at)))
-    const batch = db.batch()
-    batch.create(db.collection(AI_CALL_COSTS_COLLECTION).doc(), JSON.parse(JSON.stringify(rec)))
-    batch.set(
-      day,
-      {
-        totalUsd: FieldValue.increment(rec.usd),
-        calls: FieldValue.increment(1),
-        ...(rec.property ? { byProperty: { [propertyKey(rec.property)]: FieldValue.increment(rec.usd) } } : {}),
-        updatedAt: rec.at,
-      },
-      { merge: true },
-    )
-    await batch.commit()
-  } catch (e) {
-    console.error("[engine:cost] Failed to record a call's cost (task %s, %s):", rec.task, rec.model, e)
+  for (const earlier of unrecordedCosts.take()) await writeWithRetry(earlier)
+  await writeWithRetry(rec)
+}
+
+async function writeWithRetry(rec: CallCostRecord): Promise<void> {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    try {
+      await writeCallCost(rec)
+      return
+    } catch (e) {
+      if (attempt === 3) {
+        unrecordedCosts.add(rec)
+        console.error("[engine:cost] Failed to record a call's cost (task %s, %s); kept to retry and counted meanwhile:", rec.task, rec.model, e)
+      }
+    }
   }
+}
+
+async function writeCallCost(rec: CallCostRecord): Promise<void> {
+  const db = getDb()
+  const day = db.collection(AI_COST_DAILY_COLLECTION).doc(dayOf(new Date(rec.at)))
+  const batch = db.batch()
+  batch.create(db.collection(AI_CALL_COSTS_COLLECTION).doc(), JSON.parse(JSON.stringify(rec)))
+  batch.set(
+    day,
+    {
+      totalUsd: FieldValue.increment(rec.usd),
+      calls: FieldValue.increment(1),
+      ...(rec.property ? { byProperty: { [propertyKey(rec.property)]: FieldValue.increment(rec.usd) } } : {}),
+      updatedAt: rec.at,
+    },
+    { merge: true },
+  )
+  await batch.commit()
 }
 
 /**
@@ -96,5 +127,5 @@ export async function readDaySpend(at = new Date()): Promise<DaySpend> {
   const d = (snap.exists ? snap.data() : {}) as { totalUsd?: unknown; byProperty?: Record<string, unknown> }
   const byProperty: Record<string, number> = {}
   for (const [k, v] of Object.entries(d.byProperty ?? {})) if (typeof v === "number") byProperty[k] = v
-  return { totalUsd: typeof d.totalUsd === "number" ? d.totalUsd : 0, byProperty }
+  return unrecordedCosts.addTo({ totalUsd: typeof d.totalUsd === "number" ? d.totalUsd : 0, byProperty }, dayOf(at))
 }

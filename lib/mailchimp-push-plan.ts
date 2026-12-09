@@ -14,6 +14,25 @@ import type { MailchimpPushMember } from "./mailchimp-analytics"
 // (the safety net). Pushing stops at a time budget and the rest carries over to
 // the next hourly run, so no run can reach the function's time limit.
 
+/** The status a new member is created with (lib/mailchimp-intent.ts). */
+export type NewMemberStatus = "subscribed" | "pending"
+
+/**
+ * Whether an email_signups record is pushed. The aimsatx database's are not (founder, 2026-12-09): AIM redirects to the
+ * customer's site and takes no emails. Nothing already in Mailchimp is changed or deleted for it.
+ */
+export function isPushedSignup(s: { _dbSource?: string }): boolean {
+  return s._dbSource !== "aimsatx"
+}
+
+/**
+ * A new member's status when one address has several records: "pending" (double opt-in) if any record is a sign-up,
+ * "subscribed" only when every record is an explicit opt-in given here.
+ */
+export function newMemberStatus(a: NewMemberStatus, b: NewMemberStatus): NewMemberStatus {
+  return a === "pending" || b === "pending" ? "pending" : "subscribed"
+}
+
 /** One member as the push writes it, with the canonical tag-set it gets. */
 export interface PlannedMember extends MailchimpPushMember {
   tags: string[]
@@ -271,7 +290,7 @@ export async function drainPending(
     }
     const { tags, members } = requests[i]
     const r = await push(
-      members.map(({ email, firstName, lastName }) => ({ email, firstName, lastName })),
+      members.map(({ email, firstName, lastName, status }) => ({ email, firstName, lastName, ...(status ? { status } : {}) })),
       tags,
     )
     res.attempted += members.length
@@ -289,10 +308,11 @@ export async function drainPending(
     if (fixes.size) {
       const resend = members.filter((m) => fixes.has(m.email.trim().toLowerCase()))
       const again = await push(
-        resend.map(({ email, firstName, lastName }) => ({
+        resend.map(({ email, firstName, lastName, status }) => ({
           email,
           firstName,
           lastName,
+          ...(status ? { status } : {}),
           mergeFields: fixes.get(email.trim().toLowerCase()),
         })),
         tags,

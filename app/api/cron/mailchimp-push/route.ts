@@ -10,9 +10,11 @@ export const maxDuration = 300
 //
 // LIVE. Each run upserts consent-bearing contacts that are new or changed since
 // the last successful push, and once a day all of them, stopping at a time budget
-// well inside maxDuration (lib/mailchimp-push-plan.ts). Safe to repeat: pushMembersToMailchimp uses update_existing + status_if_new, so existing
-// members never have their status changed (no resurrection of opt-outs) — only
-// brand-new emails get `subscribed`, and tags refresh harmlessly.
+// well inside maxDuration (lib/mailchimp-push-plan.ts). Safe to repeat: pushMembersToMailchimp sends
+// update_existing:false and tags existing members through their tags' segments, so an existing member's status is
+// never changed (no resurrection of opt-outs, and no pending member turned subscribed before they confirm). A new
+// address is created "pending", so Mailchimp sends its double opt-in confirmation (review 2026-12-09, M2;
+// lib/mailchimp-autosync.ts).
 //
 // An address Mailchimp permanently deleted, or judged fake or invalid, is recorded on its first refusal and skipped
 // from then on, the daily full pass included (lib/firestore-mailchimp-removed.ts). An address Mailchimp refuses as in a

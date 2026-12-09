@@ -869,6 +869,8 @@ export interface MailchimpPushMember {
   lastName?: string
   /** Other merge fields to set, e.g. a stale Source value corrected (staleSourceFix in lib/mailchimp-push-plan.ts). */
   mergeFields?: Record<string, string>
+  /** The status a NEW member is created with; overrides the push's own. An existing member's status never changes. */
+  status?: "subscribed" | "pending"
 }
 
 export type MailchimpMemberStatus = "subscribed" | "pending" | "unsubscribed" | "transactional"
@@ -877,7 +879,7 @@ export interface MailchimpPushResult {
   attempted: number
   /** Members that didn't already exist in this audience. */
   newMembers: number
-  /** Members already in the audience whose tags/merge fields were updated. */
+  /** Members already in the audience whose tags were applied (their status and merge fields are left as they are). */
   updatedMembers: number
   /** Per-email errors returned by Mailchimp's batch endpoint. */
   errors: Array<{ email: string; code: string; message: string; field?: string; fieldMessage?: string }>
@@ -886,20 +888,53 @@ export interface MailchimpPushResult {
 const PUSH_CHUNK_SIZE = 500 // Mailchimp's per-request cap on batch operations
 
 /**
- * Batch-upsert members into a Mailchimp audience with tags applied.
+ * Mailchimp's batch-subscribe refusal of an address that is already a member, sent with update_existing:false ("…
+ * is already a list member…", ERROR_CONTACT_EXISTS).
+ */
+export function isAlreadyMemberRefusal(e: { error?: string; error_code?: string }): boolean {
+  return e.error_code === "ERROR_CONTACT_EXISTS" || /already a list member/i.test(e.error ?? "")
+}
+
+/** Tag name → its static segment id, per audience, for this server instance. */
+const tagSegmentIds = new Map<string, number>()
+
+/** The static segment (tag) id for a tag name, created when the audience has none by that name. */
+async function tagSegmentId(audienceId: string, name: string): Promise<number> {
+  const key = `${audienceId}\u0000${name.toLowerCase()}`
+  const known = tagSegmentIds.get(key)
+  if (known !== undefined) return known
+  const data = await makeMailchimpRequest<{ segments?: Array<{ id: number; name: string }> }>(
+    `/lists/${audienceId}/segments?type=static&count=1000&fields=segments.id,segments.name`,
+  )
+  for (const seg of data.segments ?? []) tagSegmentIds.set(`${audienceId}\u0000${seg.name.toLowerCase()}`, seg.id)
+  const found = tagSegmentIds.get(key)
+  if (found !== undefined) return found
+  const created = await makeMailchimpRequest<{ id: number }>(`/lists/${audienceId}/segments`, {
+    method: "POST",
+    body: { name, static_segment: [] },
+  })
+  tagSegmentIds.set(key, created.id)
+  return created.id
+}
+
+/**
+ * Batch-add members to an audience with tags applied, never changing an existing member's status.
  *
- * Uses Mailchimp's `POST /lists/{id}` batch endpoint (up to 500 members per
- * request). Existing members get tag-only updates; new members are created
- * with the supplied status. Errors are returned per-email rather than thrown,
- * so the caller can surface partial-success cases ("412 added, 33 already
- * existed, 5 failed because email is invalid").
+ * Mailchimp's batch endpoint `POST /lists/{id}` (up to 500 members a request) documents `update_existing` as "Whether
+ * this batch operation will change existing members' subscription status", and it has no `status_if_new` (that field
+ * belongs to the single-member PUT). So this sends `update_existing: false` (review 2026-12-09, M2): a new address is
+ * created with its status (the member's own `status`, else the `status` argument); an existing member is refused as
+ * already a member (isAlreadyMemberRefusal), keeps its status, whatever it is (pending, subscribed, unsubscribed,
+ * cleaned, transactional), and gets the tags through the tag's static segment (`POST /lists/{id}/segments/{segment}`,
+ * members_to_add), which changes nothing else. A pending member therefore stays pending until the person confirms.
+ * An existing member's names and other merge fields are not rewritten.
  *
- * Status semantics:
- * - "subscribed" — assumes consent (newsletter / contact form with checkbox)
- * - "pending" — triggers Mailchimp's double opt-in confirmation email
+ * Errors are returned per-email rather than thrown, so the caller can surface partial-success cases. A failed request
+ * records "request_failed" for each email it carried, which the hourly push retries.
  *
- * Default to "subscribed" only when the source already represents explicit
- * consent. The UI exposes the choice.
+ * Status for a new member:
+ * - "pending": Mailchimp sends its double opt-in confirmation email; the default for a sign-up (SP-7).
+ * - "subscribed": consent given here (an event registrant's explicit opt-in).
  */
 export async function pushMembersToMailchimp(
   audienceId: string,
@@ -921,10 +956,7 @@ export async function pushMembersToMailchimp(
     const body = {
       members: chunk.map((m) => ({
         email_address: m.email.trim().toLowerCase(),
-        status,
-        // status_if_new lets `update_existing` work cleanly: existing members
-        // keep their current status, new members get the requested status.
-        status_if_new: status,
+        status: m.status ?? status,
         merge_fields: {
           ...(m.mergeFields ?? {}),
           ...(m.firstName ? { FNAME: m.firstName } : {}),
@@ -932,9 +964,11 @@ export async function pushMembersToMailchimp(
         },
         tags: cleanTags,
       })),
-      update_existing: true,
+      // Never true: true lets this request change an existing member's status (see above).
+      update_existing: false,
     }
 
+    let existing: string[] = []
     try {
       interface BatchResponse {
         new_members?: Array<{ email_address: string }>
@@ -947,8 +981,11 @@ export async function pushMembersToMailchimp(
         body,
       })
       result.newMembers += (data.new_members ?? []).length
-      result.updatedMembers += (data.updated_members ?? []).length
       for (const err of data.errors ?? []) {
+        if (isAlreadyMemberRefusal(err) && err.email_address) {
+          existing.push(err.email_address.trim().toLowerCase())
+          continue
+        }
         result.errors.push({
           email: err.email_address,
           code: err.error_code || "unknown",
@@ -963,6 +1000,35 @@ export async function pushMembersToMailchimp(
       const message = err instanceof Error ? err.message : String(err)
       for (const m of chunk) {
         result.errors.push({ email: m.email, code: "request_failed", message })
+      }
+      existing = []
+    }
+
+    // Existing members: tags only, through each tag's static segment. Their status is never sent.
+    if (existing.length) {
+      const failed = new Map<string, { code: string; message: string }>()
+      for (const tag of cleanTags) {
+        try {
+          const segmentId = await tagSegmentId(audienceId, tag)
+          const data = await makeMailchimpRequest<{ errors?: Array<{ email_addresses?: string[]; error?: string }> }>(
+            `/lists/${audienceId}/segments/${segmentId}`,
+            { method: "POST", body: { members_to_add: existing } },
+          )
+          for (const e of data.errors ?? []) {
+            for (const email of e.email_addresses ?? []) {
+              const k = email.trim().toLowerCase()
+              if (!failed.has(k)) failed.set(k, { code: "tag_not_applied", message: e.error || "Tag not applied" })
+            }
+          }
+        } catch (err) {
+          const message = err instanceof Error ? err.message : String(err)
+          for (const email of existing) failed.set(email, { code: "request_failed", message })
+        }
+      }
+      for (const email of existing) {
+        const f = failed.get(email)
+        if (f) result.errors.push({ email, code: f.code, message: f.message })
+        else result.updatedMembers++
       }
     }
   }
