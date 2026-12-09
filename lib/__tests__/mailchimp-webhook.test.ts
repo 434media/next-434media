@@ -10,12 +10,9 @@ import {
   WEBHOOK_SUPPRESSION_REASONS,
   confirmedWelcomeBrands,
   mailchimpWebhookAction,
-  pendingWelcomeId,
   webhookEmail,
   welcomeOnConfirmEmail,
-  welcomesOnConfirm,
 } from "../mailchimp-webhook"
-import { claimThenSendWelcome, type WelcomeClaimDeps } from "../welcome-claim"
 
 const AUD = "aud123"
 const ev = (type: string, data: Record<string, string>) => ({
@@ -131,98 +128,6 @@ test("the route sends the confirmation welcome only through the member re-read, 
   assert.match(route, /after\(\(\) => welcomeOnConfirm\(confirmed, audienceId\)\)/)
   assert.doesNotMatch(route, /sendWelcomeEmail/)
   const io = readFileSync("lib/mailchimp-welcome-on-confirm.ts", "utf8")
-  assert.match(io, /welcomesOnConfirm\(member, pending\)/)
+  assert.match(io, /confirmedWelcomeBrands\(/)
   assert.doesNotMatch(io, /method:\s*"(POST|PUT|PATCH|DELETE)"/)
-})
-
-// ── Review 2026-12-09, M2: sign-ups start pending, the welcome waits for the confirmation, one claimed welcome ──
-
-const SIGNUP_ROUTES = ["newsletter", "sdoh-newsletter", "thefeed-newsletter", "txmx-newsletter", "sdoh-impact-report"]
-
-test("M2: every public sign-up route writes pending, and none welcomes at sign-up", () => {
-  const lib = readFileSync("lib/newsletter-subscribe.ts", "utf8")
-  assert.match(lib, /const status = opts\.status \?\? "pending"/, "subscribeEmail defaults to pending")
-  for (const route of SIGNUP_ROUTES) {
-    const src = readFileSync(`app/api/${route}/route.ts`, "utf8")
-    const call = src.slice(src.indexOf("subscribeEmail({"), src.indexOf("})", src.indexOf("subscribeEmail({")))
-    assert.ok(call.length > 0, `${route}: no subscribeEmail call`)
-    const status = call.match(/status:\s*([^,\n]+)/)?.[1] ?? ""
-    // No status means the pending default; the report form's other branch is a report download without consent.
-    assert.ok(!status || /^subscribeToNewsletter \? "pending" : "transactional"$/.test(status.trim()), `${route}: status ${status}`)
-    assert.doesNotMatch(call, /"subscribed"/, `${route}: single opt-in`)
-    assert.doesNotMatch(src, /sendWelcomeEmail/, `${route}: welcomes before the confirmation`)
-    assert.match(src, /queueWelcomeOnConfirm\(\{ email, brand: "/, `${route}: leaves no pending welcome`)
-  }
-})
-
-test("M2: the public welcome sends only the TXMX fan account; pending-start brands answer 200 and send nothing", () => {
-  const src = readFileSync("app/api/public/welcome/route.ts", "utf8")
-  assert.match(src, /const SENT_HERE: readonly WelcomeBrand\[\] = \["txmxfan"\]/)
-  const gate = src.indexOf("if (!SENT_HERE.includes(brand)) return NextResponse.json({ ok: true })")
-  assert.ok(gate > 0 && gate < src.indexOf("sendWelcomeEmail({"), "the pending-start brands return before the send")
-})
-
-test("M2: a confirmed member gets its pending 434media.com welcomes; a pending one gets nothing", () => {
-  const pending = [{ brand: "sdoh" }, { brand: "txmx", signupSite: "https://www.434media.com/shop" }, { brand: "nope" }]
-  assert.deepEqual(welcomesOnConfirm({ status: "pending", tags: [] }, pending), [])
-  assert.deepEqual(welcomesOnConfirm(null, pending), [])
-  assert.deepEqual(welcomesOnConfirm({ status: "subscribed", tags: [{ id: 1, name: "web-ampdproject" }] }, pending), [
-    { brand: "ampd", fromPending: false },
-    { brand: "sdoh", fromPending: true },
-    { brand: "txmx", signupSite: "https://www.434media.com/shop", fromPending: true },
-  ])
-  // A brand from both a site tag and a pending row is welcomed once.
-  assert.equal(welcomesOnConfirm({ status: "subscribed", tags: [{ id: 1, name: "web-txmxboxing" }] }, [{ brand: "txmx" }]).length, 1)
-  assert.equal(pendingWelcomeId("434media", " Fan@Example.com "), "434media__fan@example.com")
-})
-
-/** An in-memory ledger with create-if-absent, as the Firestore transaction behaves. */
-function ledgerDeps(sendResult: () => Promise<{ id?: string; error?: unknown }>, suppressed = false) {
-  const rows = new Map<string, string>()
-  let sends = 0
-  const deps: WelcomeClaimDeps = {
-    isSuppressed: async () => suppressed,
-    claim: async (c, e) => {
-      await new Promise((r) => setImmediate(r))
-      const k = `${c}__${e}`
-      if (rows.has(k)) return false
-      rows.set(k, "claimed")
-      return true
-    },
-    release: async (c, e) => { rows.delete(`${c}__${e}`) },
-    recordSent: async (c, e, id) => { rows.set(`${c}__${e}`, id) },
-    send: async () => { sends++; await new Promise((r) => setImmediate(r)); return sendResult() },
-  }
-  return { deps, rows, sends: () => sends }
-}
-
-test("M2: two welcomes at once for one address send once", async () => {
-  const l = ledgerDeps(async () => ({ id: "msg_1" }))
-  const out = await Promise.all([1, 2, 3].map(() => claimThenSendWelcome("welcome:sdoh", "fan@example.com", l.deps)))
-  assert.deepEqual(out.sort(), ["already_sent", "already_sent", "sent"])
-  assert.equal(l.sends(), 1)
-  assert.equal(l.rows.get("welcome:sdoh__fan@example.com"), "msg_1")
-})
-
-test("M2: a refused or thrown send gives the claim back; a suppressed address is never claimed", async () => {
-  const refused = ledgerDeps(async () => ({ error: { name: "validation_error" } }))
-  assert.equal(await claimThenSendWelcome("welcome:sdoh", "fan@example.com", refused.deps), "failed")
-  assert.equal(refused.rows.size, 0)
-  const thrown = ledgerDeps(async () => { throw new Error("network") })
-  await assert.rejects(claimThenSendWelcome("welcome:sdoh", "fan@example.com", thrown.deps), /network/)
-  assert.equal(thrown.rows.size, 0)
-  const suppressed = ledgerDeps(async () => ({ id: "x" }), true)
-  assert.equal(await claimThenSendWelcome("welcome:sdoh", "fan@example.com", suppressed.deps), "suppressed")
-  assert.equal(suppressed.sends(), 0)
-  assert.equal(suppressed.rows.size, 0)
-})
-
-test("M2: the welcome sender claims the ledger row in a transaction before the send", () => {
-  const w = readFileSync("lib/welcome-email.ts", "utf8")
-  assert.match(w, /claimThenSendWelcome\(campaign, email, \{/)
-  assert.match(w, /claim: claimSent/)
-  assert.doesNotMatch(w, /hasSent\(/)
-  const ledger = readFileSync("lib/broadcast-ledger.ts", "utf8")
-  const claim = ledger.slice(ledger.indexOf("export async function claimSent"))
-  assert.match(claim, /runTransaction\(async \(tx\) => \{\s*const snap = await tx\.get\(ref\)\s*if \(snap\.exists\) return false\s*tx\.create\(ref,/)
 })

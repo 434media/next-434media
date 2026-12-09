@@ -26,11 +26,7 @@ export interface SubscribeEmailOpts {
   source: string
   /** Canonical Mailchimp tags — build with tagsForSource(). Coerced canonical. */
   tags: string[]
-  /**
-   * Defaults to "pending" (SP-7, "new sign-ups start pending"; review 2026-12-09, M2): Mailchimp sends its
-   * confirmation email and the member becomes "subscribed" only when the person confirms. Use "transactional" for
-   * non-opted-in captures.
-   */
+  /** Defaults to "subscribed". Use "transactional" for non-opted-in captures. */
   status?: "subscribed" | "transactional" | "pending"
   /** Optional Mailchimp merge fields (FNAME, LNAME, SOURCE, …). */
   mergeFields?: Record<string, string>
@@ -84,7 +80,7 @@ async function mailchimpRequest(
  */
 export async function subscribeEmail(opts: SubscribeEmailOpts): Promise<SubscribeEmailResult> {
   const email = opts.email.toLowerCase().trim()
-  const status = opts.status ?? "pending"
+  const status = opts.status ?? "subscribed"
 
   // Coerce to canonical defensively. tagsForSource() output is already canonical,
   // so dropped is normally empty — but this guarantees no legacy tag ever reaches

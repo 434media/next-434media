@@ -18,12 +18,8 @@
 // forms add members as "pending", and Mailchimp fires `subscribe` when the person clicks its confirmation email. That
 // is the only point their welcome is sent (welcomeOnConfirmEmail, confirmedWelcomeBrands; the I/O is
 // lib/mailchimp-welcome-on-confirm.ts). Nothing is sent while a member is pending.
-//
-// The 434media.com forms (newsletter, SDOH, The Feed, TXMX, the SDOH report's newsletter box) also add members as
-// "pending" (review 2026-12-09, M2) and leave a pending-welcome row (lib/firestore-welcome-pending.ts) instead of
-// welcoming at once. The same confirmation sends their welcome (welcomesOnConfirm).
 
-import { isWelcomeBrand, type WelcomeBrand } from "./email-templates/welcome"
+import type { WelcomeBrand } from "./email-templates/welcome"
 
 /** `email_suppression` reasons this webhook writes. An existing record keeps its own reason (addSuppressions). */
 export const WEBHOOK_SUPPRESSION_REASONS = {
@@ -115,41 +111,4 @@ export function confirmedWelcomeBrands(member: { status?: unknown; tags?: unknow
     if (brand) brands.add(brand)
   }
   return [...brands]
-}
-
-/** A pending-welcome row's id: `<brand>__<email>` (lib/firestore-welcome-pending.ts). */
-export function pendingWelcomeId(brand: WelcomeBrand, email: string): string {
-  return `${brand}__${email.trim().toLowerCase()}`
-}
-
-export interface PendingWelcome {
-  brand: string
-  signupSite?: string
-}
-
-export interface ConfirmWelcome {
-  brand: WelcomeBrand
-  signupSite?: string
-  /** True when a pending-welcome row asked for it; the row is cleared once the welcome is settled. */
-  fromPending: boolean
-}
-
-/**
- * The welcomes due when a member's double opt-in is confirmed (review 2026-12-09, M2): none unless the member, as read
- * back from Mailchimp, is exactly "subscribed"; then one per brand-site sign-up tag (confirmedWelcomeBrands) and one per
- * pending-welcome row a 434media.com form left for the address. One per brand; a row's signup site is kept. An unknown
- * brand in a row is ignored.
- */
-export function welcomesOnConfirm(
-  member: { status?: unknown; tags?: unknown } | null | undefined,
-  pending: PendingWelcome[],
-): ConfirmWelcome[] {
-  if (!member || member.status !== "subscribed") return []
-  const out = new Map<WelcomeBrand, ConfirmWelcome>()
-  for (const brand of confirmedWelcomeBrands(member)) out.set(brand, { brand, fromPending: false })
-  for (const p of pending) {
-    if (!isWelcomeBrand(p.brand)) continue
-    out.set(p.brand, { brand: p.brand, ...(p.signupSite ? { signupSite: p.signupSite } : {}), fromPending: true })
-  }
-  return [...out.values()]
 }

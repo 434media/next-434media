@@ -3,7 +3,7 @@ import { subscribeEmail } from "@/lib/newsletter-subscribe"
 import { tagsForSource } from "@/lib/mailchimp-tags"
 import { requireHumanRequest } from "@/lib/botid-guard"
 import { isEmailShape } from "@/lib/email-shape"
-import { queueWelcomeOnConfirm } from "@/lib/firestore-welcome-pending"
+import { sendWelcomeEmail } from "@/lib/welcome-email"
 
 // The Feed's signup (/thefeed/[slug] footer). A Digital Canvas signup, as it was
 // when the Feed lived on that site. See app/api/newsletter/route.ts for the pattern.
@@ -24,12 +24,10 @@ export async function POST(request: Request) {
       tags: tagsForSource("email_signups", { brand: "digitalcanvas" }),
     })
 
-    // The member starts "pending" (subscribeEmail's default; SP-7, review 2026-12-09 M2). No welcome now: a
-    // pending-welcome row is left, after the response, and the welcome goes when the person confirms in Mailchimp's
-    // email (lib/mailchimp-welcome-on-confirm.ts). Not when the sign-up itself was not stored: Firestore is the record
-    // the Mailchimp push reads.
+    // The welcome goes after the response, so the form never waits on it and a failed send never fails the sign-up.
+    // Not when the sign-up itself was not stored: Firestore is the record the Mailchimp push reads.
     if (!result.warnings.includes("Firestore save failed")) {
-      after(() => queueWelcomeOnConfirm({ email, brand: "thefeed" }))
+      after(() => sendWelcomeEmail({ email, brand: "thefeed" }))
     }
 
     return NextResponse.json(

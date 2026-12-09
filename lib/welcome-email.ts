@@ -1,26 +1,23 @@
 import { getResend, RESEND_DOMAIN, assertVerifiedSender } from "./resend"
 import { isSuppressed } from "./firestore-suppression"
-import { claimSent, recordSent, releaseClaim } from "./broadcast-ledger"
-import { claimThenSendWelcome } from "./welcome-claim"
+import { hasSent, recordSent } from "./broadcast-ledger"
 import { unsubscribeUrl } from "./unsubscribe-token"
 import { isEmailShape } from "./email-shape"
 import { brandName, buildWelcomeEmail, type WelcomeBrand } from "./email-templates/welcome"
 
 /**
- * Sends the sign-up welcome (SP-7). The one sender for every owned brand's sign-up form, so suppression, dedupe and
- * the unsubscribe link live in one place (.claude/skills/outbound-compliance). Its callers: the Mailchimp webhook once a
- * double opt-in is confirmed (lib/mailchimp-welcome-on-confirm.ts), for the 434media.com forms and the AMPD Project,
- * Salute to Troops and TXMX Boxing sites alike; and POST /api/public/welcome for a TXMX Boxing fan account.
+ * Sends the sign-up welcome (SP-7). The one sender for every owned brand's sign-up form: the forms on 434media.com
+ * call it directly, and the AMPD Project, Salute to Troops and TXMX Boxing sites call it through
+ * POST /api/public/welcome, so suppression, dedupe and the unsubscribe link live in one place
+ * (.claude/skills/outbound-compliance).
  *
  * - Suppression: an address on `email_suppression` is never sent to.
- * - Dedupe: one welcome per brand per address, ever. The ledger campaign is `welcome:<brand>`; its row is claimed in a
- *   transaction before the send (lib/welcome-claim.ts; review 2026-12-09, M2), so a second sign-up, a retry, a replayed
- *   request or two requests at once send nothing more. A refused send gives the claim back.
+ * - Dedupe: one welcome per brand per address, ever. The ledger campaign is `welcome:<brand>`; it is checked before
+ *   the send and written right after it, so a second sign-up, a retry or a replayed request sends nothing.
  * - Unsubscribe: an HMAC-signed link in the body, and List-Unsubscribe / List-Unsubscribe-Post headers for one-click.
  *   The link is the 434media.com unsubscribe route, which suppresses the address and unsubscribes it in Mailchimp.
- * - Consent: only called once a double opt-in is confirmed: the member reads "subscribed" in Mailchimp
- *   (lib/mailchimp-welcome-on-confirm.ts), or, for a TXMX Boxing fan account (`txmxfan`), the account itself. A report
- *   download without the newsletter box ticked gets no welcome.
+ * - Consent: only called after an opted-in (single opt-in, "subscribed") sign-up. A report download without the
+ *   newsletter box ticked gets no welcome.
  *
  * Never throws: a failed welcome is logged and reported, and never fails the sign-up that triggered it.
  *
@@ -56,38 +53,36 @@ export async function sendWelcomeEmail(opts: {
   if (!isEmailShape(email)) return "invalid"
   const campaign = `welcome:${opts.brand}`
   try {
+    if (await isSuppressed(email)) return "suppressed"
+    if (await hasSent(campaign, email)) return "already_sent"
+
     const unsub = unsubscribeUrl(baseUrl(), email)
     const { subject, html, text } = buildWelcomeEmail(opts.brand, unsub, opts.signupSite)
     const from = `${brandName(opts.brand)} <hello@${RESEND_DOMAIN}>`
     assertVerifiedSender(from)
 
-    const outcome = await claimThenSendWelcome(campaign, email, {
-      isSuppressed,
-      claim: claimSent,
-      release: releaseClaim,
-      recordSent: (c, e, id) => recordSent(c, [e], id),
-      send: async () => {
-        const { data, error } = await getResend().emails.send({
-          from,
-          to: email,
-          replyTo: REPLY_TO,
-          subject,
-          html,
-          text,
-          headers: {
-            "List-Unsubscribe": `<${unsub}>`,
-            "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
-          },
-          tags: [
-            { name: "category", value: "welcome" },
-            { name: "brand", value: opts.brand },
-          ],
-        })
-        if (error) console.error(`[welcome-email] Resend refused the ${opts.brand} welcome:`, error.name ?? "error")
-        return { id: data?.id, error }
+    const { data, error } = await getResend().emails.send({
+      from,
+      to: email,
+      replyTo: REPLY_TO,
+      subject,
+      html,
+      text,
+      headers: {
+        "List-Unsubscribe": `<${unsub}>`,
+        "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
       },
+      tags: [
+        { name: "category", value: "welcome" },
+        { name: "brand", value: opts.brand },
+      ],
     })
-    return outcome
+    if (error) {
+      console.error(`[welcome-email] Resend refused the ${opts.brand} welcome:`, error.name ?? "error")
+      return "failed"
+    }
+    await recordSent(campaign, [email], data?.id ?? "welcome")
+    return "sent"
   } catch (err) {
     console.error(`[welcome-email] ${opts.brand} welcome failed:`, err instanceof Error ? err.message : "unknown")
     return "failed"
