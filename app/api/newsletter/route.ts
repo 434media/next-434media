@@ -3,7 +3,7 @@ import { subscribeEmail } from "@/lib/newsletter-subscribe"
 import { tagsForSource } from "@/lib/mailchimp-tags"
 import { requireHumanRequest } from "@/lib/botid-guard"
 import { isEmailShape } from "@/lib/email-shape"
-import { sendWelcomeEmail } from "@/lib/welcome-email"
+import { queueWelcomeOnConfirm } from "@/lib/firestore-welcome-pending"
 
 // 434 Media newsletter signup. Tags + Mailchimp/Firestore writes are handled by
 // the shared subscribeEmail() helper (canonical tags via tagsForSource).
@@ -24,10 +24,12 @@ export async function POST(request: Request) {
       tags: tagsForSource("email_signups", { brand: "434media" }),
     })
 
-    // The welcome goes after the response, so the form never waits on it and a failed send never fails the sign-up.
-    // Not when the sign-up itself was not stored: Firestore is the record the Mailchimp push reads.
+    // The member starts "pending" (subscribeEmail's default; SP-7, review 2026-12-09 M2). No welcome now: a
+    // pending-welcome row is left, after the response, and the welcome goes when the person confirms in Mailchimp's
+    // email (lib/mailchimp-welcome-on-confirm.ts). Not when the sign-up itself was not stored: Firestore is the record
+    // the Mailchimp push reads.
     if (!result.warnings.includes("Firestore save failed")) {
-      after(() => sendWelcomeEmail({ email, brand: "434media" }))
+      after(() => queueWelcomeOnConfirm({ email, brand: "434media" }))
     }
 
     return NextResponse.json(
