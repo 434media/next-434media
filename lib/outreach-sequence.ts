@@ -1,6 +1,7 @@
 import crypto from "crypto"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
 import { isSuppressed } from "@/lib/firestore-suppression"
+import { assertSendsRunning, consentDecision, isSendsStopped } from "@/lib/outbound-gates"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
@@ -96,22 +97,15 @@ export function jurisdictionStop(lead: Lead): OutreachSequenceStopReason | null 
 }
 
 // Consent gate (cron context — no rep override). Mirrors send-outreach: hard
-// bounce or opt-out → stop the sequence. A lookup hiccup doesn't stop a
-// legitimate sequence (logged, proceed).
-async function consentStop(email: string): Promise<OutreachSequenceStopReason | null> {
-  try {
-    const [suppressed, mc] = await Promise.all([
-      isSuppressed(email),
-      getMailchimpMemberProfile(email).catch(() => null),
-    ])
-    const statuses = (mc?.audiences ?? []).map((a) => a.status)
-    if (statuses.includes("cleaned")) return "opted_out" // hard bounce
-    if (suppressed || statuses.includes("unsubscribed")) return "opted_out"
-    return null
-  } catch (err) {
-    console.error(`[outreach-sequence] consent lookup failed for ${email}:`, err)
-    return null
-  }
+// bounce or opt-out → stop the sequence. A lookup that fails holds the step
+// until the next run: an unattended send never goes out on an unread answer
+// (outbound-compliance §2; lib/outbound-gates.ts consentDecision).
+const consentReaders = {
+  isSuppressed,
+  async mailchimp(email: string) {
+    const mc = await getMailchimpMemberProfile(email)
+    return { statuses: mc.audiences.map((a) => a.status), lookupFailed: mc.lookupFailed }
+  },
 }
 
 export interface SequenceStepResult {
@@ -158,8 +152,14 @@ export async function runSequenceStep(lead: Lead): Promise<SequenceStepResult> {
   }
 
   // Stop conditions first — status, then jurisdiction, then consent.
-  const stop = sequenceStopByStatus(lead) ?? jurisdictionStop(lead) ?? (await consentStop(lead.email))
+  const stop = sequenceStopByStatus(lead) ?? jurisdictionStop(lead)
   if (stop) return stopSequence(lead, seq, stop)
+  const consent = await consentDecision(lead.email, consentReaders)
+  if (consent.kind === "stop") return stopSequence(lead, seq, consent.reason)
+  if (consent.kind === "hold") {
+    console.error(`[outreach-sequence] holding lead ${lead.id} step ${seq.next_step}: ${consent.why}`)
+    return { action: "skipped", step: seq.next_step, skipReason: "consent_unreadable" }
+  }
 
   const step = seq.steps.find((s) => s.n === seq.next_step)
   if (!step || !lead.email) return { action: "skipped" }
@@ -173,39 +173,51 @@ export async function runSequenceStep(lead: Lead): Promise<SequenceStepResult> {
   const nextStep = current < 3 ? ((current + 1) as 2 | 3) : null
   let next: OutreachSequence | undefined
 
-  const outcome = await sendStepOnce<OutreachSequence>({
-    leadId: lead.id,
-    step: current,
-    runId: crypto.randomUUID(),
-    now: () => new Date(),
-    store: { update: updateLeadSequenceTx },
-    sender: {
-      async send(idempotencyKey) {
-        const { data, error } = await getResend().emails.send(
-          {
-            from,
-            to: lead.email,
-            replyTo: sequenceReplyTo(lead.id, seq.enrolled_by),
-            subject: step.subject,
-            text: step.body,
-          },
-          { idempotencyKey },
-        )
-        if (error || !data?.id) throw new Error(error?.message ?? "Resend returned no email id")
-        return { id: data.id }
+  let outcome: Awaited<ReturnType<typeof sendStepOnce>>
+  try {
+    outcome = await sendStepOnce<OutreachSequence>({
+      leadId: lead.id,
+      step: current,
+      runId: crypto.randomUUID(),
+      now: () => new Date(),
+      store: { update: updateLeadSequenceTx },
+      sender: {
+        async send(idempotencyKey) {
+          // Stop all, read immediately before the send (V1 item 4). A stop throws, the claim is released, and the
+          // step stays due for the run after the founder turns sending back on.
+          await assertSendsRunning()
+          const { data, error } = await getResend().emails.send(
+            {
+              from,
+              to: lead.email,
+              replyTo: sequenceReplyTo(lead.id, seq.enrolled_by),
+              subject: step.subject,
+              text: step.body,
+            },
+            { idempotencyKey },
+          )
+          if (error || !data?.id) throw new Error(error?.message ?? "Resend returned no email id")
+          return { id: data.id }
+        },
       },
-    },
-    // Stamp this step, schedule the next (or complete).
-    advance(cur, emailId, at) {
-      const steps = cur.steps.map((s) =>
-        s.n === current ? { ...s, sent_at: at.toISOString(), resend_email_id: emailId } : s,
-      )
-      next = nextStep
-        ? { ...cur, steps, next_step: nextStep, next_send_at: nextSendAt(at, current as 1 | 2) }
-        : { ...cur, steps, status: "completed", next_step: null, next_send_at: undefined, stopped_reason: "completed" }
-      return { next }
-    },
-  })
+      // Stamp this step, schedule the next (or complete).
+      advance(cur, emailId, at) {
+        const steps = cur.steps.map((s) =>
+          s.n === current ? { ...s, sent_at: at.toISOString(), resend_email_id: emailId } : s,
+        )
+        next = nextStep
+          ? { ...cur, steps, next_step: nextStep, next_send_at: nextSendAt(at, current as 1 | 2) }
+          : { ...cur, steps, status: "completed", next_step: null, next_send_at: undefined, stopped_reason: "completed" }
+        return { next }
+      },
+    })
+  } catch (err) {
+    if (isSendsStopped(err)) {
+      console.warn(`[outreach-sequence] lead ${lead.id} step ${current} not sent: Stop all is on`)
+      return { action: "skipped", step: current, skipReason: "sends_stopped" }
+    }
+    throw err
+  }
 
   if (outcome.action === "skipped") return { action: "skipped", step: current, skipReason: outcome.reason }
   if (outcome.action === "stale") {

@@ -1,0 +1,147 @@
+/**
+ * Offline. The sending gates from the 2026-12-09 independent review, High findings H4, H5, H8 and H9:
+ *
+ * - H4: a promotion from a partner list stays cold; only a full admin may override a source (lib/promote-source.ts).
+ * - H5: Stop all is read immediately before every send in the 1:1 outreach, the sequence engine (enrolment and the
+ *   weekday cron) and broadcasts (lib/outbound-gates.ts assertSendsRunning).
+ * - H8: an unattended sequence step holds when its consent read fails (lib/outbound-gates.ts consentDecision).
+ * - H9: Resend complaints and permanent bounces add a suppression (lib/resend-suppression.ts).
+ *
+ * Each source check reads the code as committed, so a path that drops its gate fails here.
+ */
+import { test } from "node:test"
+import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { STOPPED, parseControls, readAgentControls } from "../agent/controls"
+import { SendsStoppedError, assertSendsRunning, consentDecision, isSendsStopped } from "../outbound-gates"
+import { resendEventSuppressions } from "../resend-suppression"
+import { LEAD_SOURCES, promoteSourceOptions, resolvePromoteSource } from "../promote-source"
+import { coldOutreachGateForLead } from "../prospecting/scorer"
+import type { Lead } from "../../types/crm-types"
+
+const ROOT = join(__dirname, "..", "..")
+const src = (p: string) => readFileSync(join(ROOT, p), "utf8")
+const running = () => Promise.resolve(parseControls({ stopped: false, skills: {}, sends: {} }))
+const stopped = () => Promise.resolve(parseControls({ stopped: true, skills: {}, sends: {} }))
+
+// ── H4 ──
+
+test("H4: a partner list can never be promoted warm, and only a full admin overrides a source", () => {
+  assert.deepEqual(resolvePromoteSource("partner_list_members", undefined, false), { source: "partner" })
+  for (const warm of ["web", "event", "newsletter", "referral", "social", "manual"]) {
+    const d = resolvePromoteSource("partner_list_members", warm, true)
+    assert.ok("error" in d && d.status === 400, `partner → ${warm} must be refused`)
+  }
+  assert.deepEqual(resolvePromoteSource("partner_list_members", "prospected", true), { source: "prospected" })
+  const intern = resolvePromoteSource("partner_list_members", "prospected", false)
+  assert.ok("error" in intern && intern.status === 403)
+  const warmIntern = resolvePromoteSource("contact_forms", "event", false)
+  assert.ok("error" in warmIntern && warmIntern.status === 403)
+  const junk = resolvePromoteSource("contact_forms", "cold-call", true)
+  assert.ok("error" in junk && junk.status === 400)
+  assert.deepEqual(resolvePromoteSource("contact_forms", "event", true), { source: "event" })
+  assert.deepEqual([...promoteSourceOptions("partner_list_members")].sort(), ["partner", "prospected"])
+  assert.equal(promoteSourceOptions("contact_forms").length, LEAD_SOURCES.length)
+})
+
+test("H4: every source a partner promotion can carry is cold to the US-only gate", () => {
+  for (const override of [undefined, ...LEAD_SOURCES]) {
+    const d = resolvePromoteSource("partner_list_members", override, true)
+    if ("error" in d) continue
+    const lead = { id: "x", source: d.source, country: "MX", location: "Monterrey" } as unknown as Lead
+    assert.equal(coldOutreachGateForLead(lead).allowed, false, `a non-US partner contact promoted as ${d.source} passed the cold gate`)
+  }
+})
+
+test("H4: the promote route decides the source through resolvePromoteSource", () => {
+  const route = src("app/api/admin/leads/promote-from-audience/route.ts")
+  assert.match(route, /resolvePromoteSource\(collection,\s*body\.overrideSource,\s*await hasFullAdmin\(/)
+  assert.doesNotMatch(route, /body\.overrideSource as LeadSource/)
+})
+
+// ── H5 ──
+
+test("H5: assertSendsRunning refuses while stopped, and an unreadable switch is stopped", async () => {
+  await assertSendsRunning(running)
+  await assert.rejects(assertSendsRunning(stopped), (e) => isSendsStopped(e) && e instanceof SendsStoppedError)
+  const unreadable = () => readAgentControls(async () => { throw new Error("firestore down") }, { VERCEL_ENV: "production" })
+  await assert.rejects(assertSendsRunning(unreadable), isSendsStopped)
+  const preview = () => readAgentControls(async () => ({ stopped: false }), { VERCEL_ENV: "preview" })
+  await assert.rejects(assertSendsRunning(preview), isSendsStopped)
+  assert.equal(STOPPED.stopped, true)
+})
+
+/** The first index of `needle` after `from`, or -1. */
+const after = (s: string, needle: RegExp, from = 0) => {
+  const i = s.slice(from).search(needle)
+  return i < 0 ? -1 : from + i
+}
+
+test("H5: every outbound path reads Stop all immediately before it sends", () => {
+  const outreach = src("app/api/admin/leads/[id]/send-outreach/route.ts")
+  const send = after(outreach, /getResend\(\)\.emails\.send\(/)
+  const gate = outreach.lastIndexOf("assertSendsRunning(", send)
+  assert.ok(send > 0 && gate > 0, "send-outreach: no Stop all read before the send")
+  assert.doesNotMatch(outreach.slice(gate, send).replace(/await\s*$/, ""), /await /, "send-outreach: work between the read and the send")
+
+  const seq = src("lib/outreach-sequence.ts")
+  const seqSend = after(seq, /getResend\(\)\.emails\.send\(/)
+  const seqGate = seq.lastIndexOf("await assertSendsRunning()", seqSend)
+  assert.ok(seqSend > 0 && seqGate > 0 && seqSend - seqGate < 200, "outreach-sequence: Stop all is not read immediately before the send")
+
+  const cron = src("app/api/cron/outreach-sequence/route.ts")
+  assert.ok(after(cron, /assertSendsRunning\(/) > 0 && after(cron, /assertSendsRunning\(/) < after(cron, /runSequenceStep\(lead\)/), "cron: no Stop all read before the run")
+
+  const enrol = src("app/api/admin/leads/[id]/sequence/route.ts")
+  const enrolAt = after(enrol, /action === "enroll"/)
+  assert.ok(after(enrol, /assertSendsRunning\(/, enrolAt) > 0 && after(enrol, /assertSendsRunning\(/, enrolAt) < after(enrol, /runSequenceStep\(/, enrolAt), "enrolment: no Stop all read before step 1")
+
+  const broadcast = src("lib/broadcast-send.ts")
+  for (const call of [/resend\.batch\.send\(/, /resend\.emails\.send\(/]) {
+    const at = after(broadcast, call)
+    const prev = broadcast.lastIndexOf("await running()", at)
+    assert.ok(at > 0 && prev > 0 && at - prev < 400, `broadcast: no Stop all read before ${call}`)
+  }
+})
+
+// ── H8 ──
+
+test("H8: a consent read that fails holds the step; it never sends", async () => {
+  const ok = { isSuppressed: async () => false, mailchimp: async () => ({ statuses: ["subscribed"] }) }
+  assert.deepEqual(await consentDecision("a@x.com", ok), { kind: "send" })
+  assert.equal((await consentDecision("a@x.com", { ...ok, isSuppressed: async () => { throw new Error("firestore down") } })).kind, "hold")
+  assert.equal((await consentDecision("a@x.com", { ...ok, mailchimp: async () => { throw new Error("mailchimp down") } })).kind, "hold")
+  assert.equal((await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: [], lookupFailed: true }) })).kind, "hold")
+  assert.deepEqual(await consentDecision("a@x.com", { ...ok, isSuppressed: async () => true }), { kind: "stop", reason: "opted_out" })
+  assert.deepEqual(await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: ["unsubscribed"], lookupFailed: true }) }), { kind: "stop", reason: "opted_out" })
+  assert.deepEqual(await consentDecision("a@x.com", { ...ok, mailchimp: async () => ({ statuses: ["cleaned"] }) }), { kind: "stop", reason: "opted_out" })
+})
+
+test("H8: the sequence step decides consent with consentDecision, not a lookup that swallows failures", () => {
+  const seq = src("lib/outreach-sequence.ts")
+  assert.match(seq, /consentDecision\(lead\.email,/)
+  assert.match(seq, /consent\.kind === "hold"/)
+  assert.doesNotMatch(seq, /getMailchimpMemberProfile\([^)]*\)\.catch\(/)
+  assert.match(src("lib/mailchimp-analytics.ts"), /lookupFailed = true/)
+})
+
+// ── H9 ──
+
+test("H9: complaints and permanent bounces suppress; a transient bounce does not", () => {
+  assert.deepEqual(resendEventSuppressions({ type: "email.complained", data: { to: ["Ana <ANA@Example.com>"] } }), { emails: ["ana@example.com"], reason: "resend-complaint" })
+  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: ["b@x.com"], bounce: { type: "Permanent" } } }), { emails: ["b@x.com"], reason: "resend-bounce" })
+  assert.deepEqual(resendEventSuppressions({ type: "email.bounced", data: { to: "c@x.com" } }), { emails: ["c@x.com"], reason: "resend-bounce" })
+  assert.equal(resendEventSuppressions({ type: "email.bounced", data: { to: ["d@x.com"], bounce: { type: "Transient" } } }), null)
+  assert.equal(resendEventSuppressions({ type: "email.opened", data: { to: ["e@x.com"] } }), null)
+  assert.equal(resendEventSuppressions({ type: "email.complained", data: { to: ["not an address"] } }), null)
+})
+
+test("H9: the Resend webhook writes the suppression for bounces and complaints", () => {
+  const hook = src("app/api/webhooks/resend/route.ts")
+  const at = after(hook, /case "email\.complained"/)
+  assert.ok(at > 0, "webhook: no complaint case")
+  const body = hook.slice(at, after(hook, /return NextResponse/, at))
+  assert.match(body, /resendEventSuppressions\(event\)/)
+  assert.match(body, /addSuppressions\(/)
+})

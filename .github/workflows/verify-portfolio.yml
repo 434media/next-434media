@@ -97,6 +97,9 @@ jobs:
       # The outreach sequence sends each step at most once, however runs overlap
       # (2b fix 11). In-memory store with Firestore-style transaction retries.
       - run: tsx --test lib/__tests__/outreach-claim.test.ts
+      # Stop all is read immediately before every outbound send; a failed consent read holds an unattended step;
+      # Resend complaints and permanent bounces suppress; a partner list promotes only as cold (review 2026-12-09, H4/H5/H8/H9).
+      - run: tsx --test lib/__tests__/sending-gates.test.ts
 
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.

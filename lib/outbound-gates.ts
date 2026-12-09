@@ -1,0 +1,75 @@
+/**
+ * Gates every outbound send to a lead or a list passes, apart from the agent's own approved sends
+ * (lib/agent/send-email.ts), which read the kill switch through their path flags.
+ *
+ * - Stop all (V1 item 4: "The flag is checked immediately before every send"; "covers every send path: outreach,
+ *   sequences, intake replies"). The 1:1 outreach, the sequence engine (enrolment's step 1 and the weekday cron) and
+ *   broadcasts call `assertSendsRunning` immediately before handing a message to Resend. A stop refuses the send. These
+ *   are signed-in or operator sends, so they follow the stop alone, not the agent's per-path `sends` flags. The
+ *   contact-form reply is outside this gate on purpose: it is approved for use while Stop all is on.
+ * - Consent for an unattended step (outbound-compliance §2): a suppression or Mailchimp read that fails holds the step
+ *   until the next run. It never sends on an unread answer.
+ *
+ * Pure apart from the default readers, which are injectable.
+ */
+import { readAgentControls, type AgentControls } from "./agent/controls"
+
+/** Thrown when Stop all is on at the moment of a send. Nothing was sent. */
+export class SendsStoppedError extends Error {
+  readonly code = "sends_stopped"
+  constructor() {
+    super("Not sent: Stop all is on. Sending resumes when the founder turns it off.")
+    this.name = "SendsStoppedError"
+  }
+}
+
+export function isSendsStopped(err: unknown): err is SendsStoppedError {
+  return err instanceof SendsStoppedError || (err as { code?: string } | null)?.code === "sends_stopped"
+}
+
+/**
+ * Reads the kill switch now, uncached, and throws `SendsStoppedError` if it is stopped. An unreadable switch, and any
+ * environment but Production, read as stopped (lib/agent/controls.ts), so a preview never sends.
+ */
+export async function assertSendsRunning(read: () => Promise<AgentControls> = () => readAgentControls()): Promise<void> {
+  const c = await read()
+  if (c.stopped) throw new SendsStoppedError()
+}
+
+/**
+ * The switch for an operator's command-line send (scripts/send-broadcast.ts). The script runs on a laptop, where
+ * VERCEL_ENV is not "production", yet sends for real, so it reads the stored production document directly. Without
+ * production credentials the read fails, and a failed read is stopped.
+ */
+export function readStoredAgentControls(): Promise<AgentControls> {
+  return readAgentControls(undefined, { VERCEL_ENV: "production" })
+}
+
+export type ConsentDecision =
+  | { kind: "send" }
+  | { kind: "stop"; reason: "opted_out" }
+  /** The answer could not be read. Send nothing now; the step stays due and the next run asks again. */
+  | { kind: "hold"; why: string }
+
+export interface ConsentReaders {
+  isSuppressed: (email: string) => Promise<boolean>
+  /** The address's Mailchimp statuses. `lookupFailed` is true when any audience could not be read. */
+  mailchimp: (email: string) => Promise<{ statuses: string[]; lookupFailed?: boolean }>
+}
+
+/**
+ * Consent for an unattended step. Opted out, suppressed or hard-bounced (cleaned) stops the sequence. A read that throws,
+ * or a Mailchimp audience that could not be read, holds the step: fail closed.
+ */
+export async function consentDecision(email: string, read: ConsentReaders): Promise<ConsentDecision> {
+  let suppressed: boolean
+  let mc: { statuses: string[]; lookupFailed?: boolean }
+  try {
+    ;[suppressed, mc] = await Promise.all([read.isSuppressed(email), read.mailchimp(email)])
+  } catch (err) {
+    return { kind: "hold", why: `consent lookup failed: ${err instanceof Error ? err.message : String(err)}` }
+  }
+  if (mc.statuses.includes("cleaned") || mc.statuses.includes("unsubscribed") || suppressed) return { kind: "stop", reason: "opted_out" }
+  if (mc.lookupFailed) return { kind: "hold", why: "a Mailchimp audience could not be read" }
+  return { kind: "send" }
+}
