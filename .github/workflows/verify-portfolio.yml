@@ -100,6 +100,13 @@ jobs:
       # Stop all is read immediately before every outbound send; a failed consent read holds an unattended step;
       # Resend complaints and permanent bounces suppress; a partner list promotes only as cold (review 2026-12-09, H4/H5/H8/H9).
       - run: tsx --test lib/__tests__/sending-gates.test.ts
+      # CHK-15, the send-path contract (review 2026-12-09): every Resend send site is classified; cold, marketing and
+      # external senders read Stop all, consent fails closed, a broadcast records per batch, every result is inspected.
+      - run: tsx --test lib/__tests__/send-path-contract.test.ts
+      # A broadcast records each accepted batch and single send as it goes, with idempotency keys (M6). Fakes only.
+      - run: tsx --test lib/__tests__/broadcast-send.test.ts
+      # Broadcast recipients: an incomplete Mailchimp map refuses; a partner member needs a consent source (M3).
+      - run: tsx --test lib/__tests__/broadcast-recipients.test.ts
 
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
