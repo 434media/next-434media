@@ -4,6 +4,7 @@ import { getSession } from "@/lib/auth"
 import { getDb } from "@/lib/firebase-admin"
 import { travelAccessId } from "./access-id"
 import { staffReadsItineraries } from "./staff-access"
+import { recheckTravelViewer } from "./viewer-recheck"
 
 const TRAVEL_SESSION_COOKIE = "travel-auth-session"
 const TRAVEL_ACCESS_COLLECTION = "travel_access"
@@ -125,5 +126,7 @@ export async function getTravelAccess(projectSlug: string, travelerSlug: string)
   const viewer = await getViewerSession()
   if (!viewer) return null
   if (viewer.projectSlug !== projectSlug || viewer.travelerSlug !== travelerSlug) return null
-  return viewer
+  // The cookie's role is never trusted: travel_access is read again on every request, so a deactivated or demoted
+  // viewer is refused, or loses the editor notes, on the next one (review 2026-12-09, M7).
+  return recheckTravelViewer(viewer, authorizeTravelViewer)
 }
