@@ -19,6 +19,7 @@
 //     writes to the Organization only, so only people make the edits that sync to the phone.
 
 import type { CohortLike } from "@/lib/prospecting/cohort-match"
+import { COLD_LEAD_SOURCES } from "@/lib/prospecting/scorer"
 import type {
   Activity,
   ActivityContact,
@@ -77,6 +78,20 @@ export interface CoreStore {
   /** Undo only (undoTriage): the activity goes back to the inbox. */
   removeTriage(activityId: string): Promise<void>
   recordMerge(record: Omit<MergeRecord, "id">): Promise<void>
+  /**
+   * One transaction (M15): reads both People, lets `plan` decide on those reads (it throws CoreRuleError to refuse),
+   * then writes the kept Person's patch, the absorbed Person's `merged_into`, the moved email claims and the merge
+   * record together. A patch key whose value is undefined clears the field. Returns the kept Person as written.
+   */
+  mergePeopleAtomically(keepId: string, absorbId: string, plan: (keep: Person | null, absorb: Person | null) => PersonMergePlan): Promise<Person>
+}
+
+/** What a merge writes, decided by planPersonMerge on the transaction's own reads. */
+export interface PersonMergePlan {
+  keepPatch: Partial<NewPerson>
+  /** The absorbed Person's emails the kept one did not have: their claims move to the kept Person. */
+  moved: string[]
+  record: Omit<MergeRecord, "id">
 }
 
 /** The existing lead path (lib/firestore-leads.ts), behind an interface so it can be tested. */
@@ -590,11 +605,31 @@ export async function editPerson(
 /**
  * The only way two People become one: an explicit call, logged in the merge record. The absorbed Person is kept
  * and marked `merged_into`, never deleted. Consent is the safer of the two: a withdrawal on either side holds.
+ * Coldness is the safer of the two as well (M15): when either Person's first-touch source is cold (`COLD_LEAD_SOURCES`:
+ * prospected, partner), the kept Person is cold, with that Person's source, country and location, so a merge can never
+ * take a contact out of the US-only cold gate or its field lock. The reads, the checks and every write are one
+ * transaction (`CoreStore.mergePeopleAtomically`).
  */
 export async function mergePeople(store: CoreStore, keepId: string, absorbId: string, actor: string, founder = false): Promise<Person> {
   if (keepId === absorbId) throw new CoreRuleError("A person cannot be merged into itself.")
-  const [keep, absorb] = await Promise.all([store.getPerson(keepId), store.getPerson(absorbId)])
+  return store.mergePeopleAtomically(keepId, absorbId, (keep, absorb) => planPersonMerge(keep, absorb, actor, founder))
+}
+
+/** The cold-gate inputs the kept Person carries after a merge: the cold side's, when only one side is cold. */
+export function coldGateAfterMerge(
+  keep: Pick<Person, "source" | "country" | "location">,
+  absorb: Pick<Person, "source" | "country" | "location">,
+): Pick<Person, "source" | "country" | "location"> {
+  const keepCold = COLD_LEAD_SOURCES.has(keep.source)
+  const absorbCold = COLD_LEAD_SOURCES.has(absorb.source)
+  const from = !keepCold && absorbCold ? absorb : keep
+  return { source: from.source, country: from.country, location: from.location }
+}
+
+/** Decides a merge from the two stored People (pure). Throws CoreRuleError to refuse. */
+export function planPersonMerge(keep: Person | null, absorb: Person | null, actor: string, founder = false): PersonMergePlan {
   if (!keep || !absorb) throw new CoreRuleError("Both people must be stored records.", 404)
+  if (keep.id === absorb.id) throw new CoreRuleError("A person cannot be merged into itself.")
   // A private Person is invisible to everyone but the founder: say "not found", not "private".
   if (!founder && (effectiveVisibility(keep) === "private" || effectiveVisibility(absorb) === "private")) {
     throw new CoreRuleError("Both people must be stored records.", 404)
@@ -613,16 +648,19 @@ export async function mergePeople(store: CoreStore, keepId: string, absorbId: st
         ? keep.consent
         : absorb.consent
       : mergeConsent(keep.consent, absorb.consent)
-  await store.reassignEmails(moved, keep.id)
-  const kept = await store.updatePerson(keep.id, {
-    emails,
-    phones: Array.from(new Set([...keep.phones, ...absorb.phones])),
-    roles: Array.from(new Set([...keep.roles, ...absorb.roles])),
-    lifecycle_stage: laterStage(keep.lifecycle_stage, absorb.lifecycle_stage),
-    consent,
-    legacy_refs: [...keep.legacy_refs, ...absorb.legacy_refs],
-  })
-  await store.updatePerson(absorb.id, { merged_into: keep.id })
-  await store.recordMerge({ kind: "person", kept_id: keep.id, absorbed_id: absorb.id, by: actor, at: now(), moved: { emails: moved } })
-  return kept
+  const gate = coldGateAfterMerge(keep, absorb)
+  return {
+    keepPatch: {
+      emails,
+      phones: Array.from(new Set([...keep.phones, ...absorb.phones])),
+      roles: Array.from(new Set([...keep.roles, ...absorb.roles])),
+      lifecycle_stage: laterStage(keep.lifecycle_stage, absorb.lifecycle_stage),
+      consent,
+      legacy_refs: [...keep.legacy_refs, ...absorb.legacy_refs],
+      // Written only when the merge changes them; an undefined country or location then clears the warm side's.
+      ...(gate.source !== keep.source ? gate : {}),
+    },
+    moved,
+    record: { kind: "person", kept_id: keep.id, absorbed_id: absorb.id, by: actor, at: now(), moved: { emails: moved } },
+  }
 }

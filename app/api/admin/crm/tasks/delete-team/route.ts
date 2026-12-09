@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
-import { deleteAllTasksFromOwner } from "@/lib/firestore-crm"
+import { deleteAllTasksFromOwner, invalidateTaskMigrationFlag, isTaskMigrationCompleted } from "@/lib/firestore-crm"
+import { teamTasksDeleteRefusal } from "@/lib/team-tasks-delete"
 
 // Check admin access
 async function requireAdmin() {
@@ -17,7 +18,11 @@ async function requireAdmin() {
   return { session }
 }
 
-// DELETE - Delete all tasks assigned to "teams"
+// DELETE /api/admin/crm/tasks/delete-team?confirm=crm_tasks_teams
+//
+// Deletes every task in the legacy crm_tasks_teams collection. Refused (M14) unless the unified-tasks migration has
+// completed, read fresh rather than from the 30-second cache, and the caller confirms by naming the collection
+// (lib/team-tasks-delete.ts). Full admins only.
 export async function DELETE(request: NextRequest) {
   try {
     const authResult = await requireFullAdmin()
@@ -28,12 +33,21 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
+    invalidateTaskMigrationFlag()
+    const refusal = teamTasksDeleteRefusal({
+      migrated: await isTaskMigrationCompleted(),
+      confirm: new URL(request.url).searchParams.get("confirm"),
+    })
+    if (refusal) {
+      return NextResponse.json({ error: refusal.error, code: refusal.code }, { status: refusal.status })
+    }
+
     const deletedCount = await deleteAllTasksFromOwner("teams")
 
-    return NextResponse.json({ 
-      success: true, 
+    return NextResponse.json({
+      success: true,
       message: `Deleted ${deletedCount} team tasks`,
-      deletedCount 
+      deletedCount
     })
   } catch (error) {
     console.error("Error deleting team tasks:", error)

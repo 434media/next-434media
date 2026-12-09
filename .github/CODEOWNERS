@@ -272,6 +272,11 @@
 /app/api/admin/leads/import-partner-list/    @434media/founder
 /app/api/admin/leads/promote-from-audience/  @434media/founder
 /lib/__tests__/cold-outreach-jurisdiction.test.ts @434media/founder
+# CHK-16, the cold-status invariant (review 2026-12-09): approval decides on the server-read Apollo record, and a
+# People merge, whose transaction writes the cold-gate fields, never lowers coldness.
+/lib/prospecting/approve-candidate.ts        @434media/founder
+/lib/firestore-people.ts                     @434media/founder
+/lib/__tests__/cold-status-invariant.test.ts @434media/founder
 /lib/__tests__/outreach-claim.test.ts        @434media/founder
 /lib/__tests__/mailchimp-*.test.ts           @434media/founder
 /lib/__tests__/contact-form-dedupe.test.ts   @434media/founder

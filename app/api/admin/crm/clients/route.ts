@@ -9,6 +9,7 @@ import {
   getClientsByStatus,
 } from "@/lib/firestore-crm"
 import { afterClientUpdate } from "@/lib/opportunity-won"
+import { clientDeleteRefusal } from "@/lib/client-delete"
 
 // Check admin access
 async function requireAdmin() {
@@ -209,7 +210,15 @@ export async function DELETE(request: NextRequest) {
       )
     }
 
-    await deleteClient(id)
+    // Refused while tasks, opportunities, a converted lead or core-model records still point at the client (M13):
+    // no cascade, nothing else is touched.
+    const result = await deleteClient(id)
+    if (!result.deleted) {
+      return NextResponse.json(
+        { error: clientDeleteRefusal(result.dependents), code: "client_referenced", dependents: result.dependents },
+        { status: 409 }
+      )
+    }
 
     return NextResponse.json({ success: true, message: "Client deleted" })
   } catch (error) {

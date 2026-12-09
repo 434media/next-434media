@@ -268,17 +268,18 @@ export function useTaskHandlers({
     if (!confirm("Are you sure you want to delete ALL tasks assigned to Team? This action cannot be undone.")) return
 
     try {
-      const response = await fetch("/api/admin/crm/tasks/delete-team", {
+      // The server refuses unless the unified-tasks migration has completed and the collection is named (M14).
+      const response = await fetch("/api/admin/crm/tasks/delete-team?confirm=crm_tasks_teams", {
         method: "DELETE",
         credentials: "include",
       })
-      if (!response.ok) throw new Error("Failed to delete team tasks")
+      const data = await response.json().catch(() => ({}))
+      if (!response.ok) throw new Error(typeof data.error === "string" ? data.error : "Failed to delete team tasks")
 
-      const data = await response.json()
       setToast({ message: data.message || "Team tasks deleted", type: "success" })
       loadTasks()
-    } catch {
-      setToast({ message: "Failed to delete team tasks", type: "error" })
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Failed to delete team tasks", type: "error" })
     }
   }
 

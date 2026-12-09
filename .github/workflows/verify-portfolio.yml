@@ -128,6 +128,9 @@ jobs:
       # Cold outbound is US-only (master 5.3): one US allow-list, failing closed, gates prospecting scoring and
       # approval, send-outreach and every outreach-sequence step; warm and inbound leads are not gated (JUR-1, JUR-2).
       - run: tsx --test lib/__tests__/cold-outreach-jurisdiction.test.ts
+      # CHK-16, the cold-status invariant (review 2026-12-09; H4, M11, M15): no path (promote, merge, approve) makes a
+      # warm lead or Person from a partner or prospected origin, or stamps a US country the server did not read.
+      - run: tsx --test lib/__tests__/cold-status-invariant.test.ts
       # The core data model (V1 item 4, first step): Person, Organization, Affiliation, Activity and the inbox view.
       # The guardrails that must survive: the cold gate on a Person (US only, fails closed, keyed on source, inputs
       # locked), consent per source with suppression winning, the full text of every email kept, a dismissed Google
@@ -158,6 +161,9 @@ jobs:
       # The Clients list: two client records sharing a company name are two rows (one was hidden behind the other,
       # 2026-11-14); opportunities still collapse into their company's row.
       - run: tsx --test lib/__tests__/client-rows.test.ts
+      # CRM integrity (review 2026-12-09, M12-M14): a lead converts once (one client, one OPP number); a client is not
+      # deleted while anything points at it; crm_tasks_teams is wiped only after the migration and an explicit confirm.
+      - run: tsx --test lib/__tests__/crm-integrity.test.ts
 
       # The engine on AI SDK 7 (V1 item 2): the real generateText against the SDK's mock model. System text goes through
       # `instructions` (v7 rejects system messages inside `messages`), the cache markers and Gateway automatic caching

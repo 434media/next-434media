@@ -1,10 +1,11 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import { captureLeadFromProspecting } from "@/lib/firestore-leads"
+import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import type { ScoredPerson } from "@/lib/prospecting/scorer"
-import { coldOutreachJurisdiction } from "@/lib/prospecting/scorer"
+import { coldOutreachJurisdiction, scoreCandidate } from "@/lib/prospecting/scorer"
 import { ApolloError, enrichPersonById } from "@/lib/prospecting/apollo"
-import type { ApolloPerson } from "@/lib/prospecting/apollo"
+import { decideApproval, type ApprovalDecision } from "@/lib/prospecting/approve-candidate"
 
 // POST /api/admin/prospecting/approve
 //
@@ -12,16 +13,18 @@ import type { ApolloPerson } from "@/lib/prospecting/apollo"
 //
 // Body: { prompt: string, candidates: ScoredPerson[] }
 //
-// For each candidate:
-//   - Skip if score === -1 (hard-excluded by ICP — never approvable)
-//   - Reveal email if missing: api_search never returns emails, so we spend
-//     one enrichment credit per candidate to reveal the work email by Apollo
-//     id (Basic+ plan). Email is the lead dedup key, so without it we can't
-//     create a lead.
-//   - Skip if still no email after reveal (Apollo had no match)
+// The body only names each candidate (its Apollo person id). Its score, email
+// and countries are never trusted (M11, 2026-12-09 review). For each candidate:
+//   - Skip early, without spending a credit, if the tray already excluded it
+//     (score -1, or a non-US country in the body). These checks can only skip.
+//   - Re-read the person from Apollo by id (one enrichment credit; on Basic+
+//     this reveals the work email). The score, email and country come only from
+//     that server-side record (lib/prospecting/approve-candidate.ts).
+//   - Skip if the recomputed score is -1, or Apollo has no email (email is the
+//     lead dedup key).
 //   - Skip unless the person's or organization's country reads as the United
 //     States (cold outbound is US-only, master 5.3; fails closed on a blank or
-//     unknown country). The confirmed country is stamped on the lead.
+//     unknown country). The server-read country is stamped on the lead.
 //   - Otherwise, capture via captureLeadFromProspecting() — handles dedup,
 //     backfills missing fields on existing leads, tags with the prompt for
 //     traceability
@@ -90,115 +93,87 @@ export async function POST(req: NextRequest) {
 
   const results: ApprovalResult[] = []
   let revealed = 0
+  // The ICP cohorts the server scores against, read once for the batch.
+  const cohorts = await listIcpCohorts()
 
   for (const candidate of candidates) {
-    const personId = candidate.person?.id ?? ""
-    let person: ApolloPerson = candidate.person
-    let email = (person?.email ?? "").trim().toLowerCase() || null
+    const personId = typeof candidate?.person?.id === "string" ? candidate.person.id : ""
+    const claimedEmail = (candidate?.person?.email ?? "").trim().toLowerCase() || null
 
-    // Hard-excluded → never approvable (ICP rule).
-    if (candidate.score === -1) {
+    // Cheap pre-filters on what the request claims. They can only skip a
+    // candidate, never let one through, and they save the credit for one the
+    // tray already excluded. Whatever lets a candidate through is read again
+    // on the server below.
+    if (candidate?.score === -1) {
       results.push({
         apolloPersonId: personId,
-        email,
+        email: claimedEmail,
         leadId: null,
         status: "skipped",
         reason: candidate.excluded || "Excluded by ICP filter",
       })
       continue
     }
-
-    // Defense-in-depth — even if the scorer let this through (the country
-    // changed since scoring, or the request bypassed the UI), block any non-US
-    // or unreadable country before spending a reveal credit. A blank country is
-    // let through to the reveal, which usually fills it; the strict gate below
-    // runs before capture either way. The allow-list is the single source:
-    // `isColdOutreachAllowed` in `lib/prospecting/scorer.ts`.
-    const jurisdiction = coldOutreachJurisdiction(person, { blank: "pending" })
-    if (!jurisdiction.allowed) {
+    const claimed = candidate?.person ? coldOutreachJurisdiction(candidate.person, { blank: "pending" }) : null
+    if (claimed && !claimed.allowed) {
       results.push({
         apolloPersonId: personId,
-        email,
+        email: claimedEmail,
         leadId: null,
         status: "skipped",
-        reason: `Excluded: ${jurisdiction.reason}`,
+        reason: `Excluded: ${claimed.reason}`,
       })
       continue
     }
 
-    // Email reveal — api_search never returns email addresses, so if we don't
-    // have one yet, spend one enrichment credit to reveal the work email by
-    // Apollo person id. Wrapped so a mid-batch budget cap (or Apollo error)
+    // The decision reads only the server's record: the person re-read from
+    // Apollo by id, the score recomputed, the email and country taken from it.
+    // The allow-list is `isColdOutreachAllowed` in `lib/prospecting/scorer.ts`;
+    // it fails closed. Wrapped so a mid-batch budget cap (or Apollo error)
     // skips just this candidate instead of failing the whole approval.
-    if (!email && personId) {
-      try {
-        const enriched = await enrichPersonById(personId, {
-          userEmail: auth.session.email,
-          prompt,
-        })
-        if (enriched) {
-          revealed++
-          // Prefer revealed fields; keep search fields Apollo omitted on match.
-          person = {
-            ...person,
-            ...enriched,
-            organization: {
-              ...(person.organization ?? {}),
-              ...(enriched.organization ?? {}),
-            },
-          }
-          email = (person.email ?? "").trim().toLowerCase() || null
-
-          // Revealed data may carry a country the search response lacked;
-          // the strict gate before capture below reads it.
-        }
-      } catch (err) {
-        const reason =
-          err instanceof ApolloError && err.code === "budget-exceeded"
-            ? err.message
-            : "Email reveal failed — see server logs"
-        if (!(err instanceof ApolloError)) {
-          console.error("[approve] email reveal errored:", err)
-        }
-        results.push({
-          apolloPersonId: personId,
-          email: null,
-          leadId: null,
-          status: "skipped",
-          reason,
-        })
-        continue
+    let decision: ApprovalDecision
+    try {
+      decision = await decideApproval(
+        { personId },
+        {
+          readPerson: async (id) => {
+            const enriched = await enrichPersonById(id, { userEmail: auth.session.email, prompt })
+            if (enriched) revealed++
+            return enriched
+          },
+          score: (p) => scoreCandidate(p, {}, cohorts).score,
+        },
+      )
+    } catch (err) {
+      const reason =
+        err instanceof ApolloError && err.code === "budget-exceeded"
+          ? err.message
+          : "Email reveal failed — see server logs"
+      if (!(err instanceof ApolloError)) {
+        console.error("[approve] email reveal errored:", err)
       }
-    }
-
-    // Still no email → can't dedupe → can't create. On Basic this means
-    // Apollo simply had no email on file for this person.
-    if (!email) {
       results.push({
         apolloPersonId: personId,
         email: null,
         leadId: null,
         status: "skipped",
-        reason: "No email found for this contact (Apollo returned no match on reveal)",
+        reason,
       })
       continue
     }
 
-    // Strict jurisdiction gate before capture (fails closed): the person's or
-    // organization's country must read as the United States. A contact whose
-    // country is still unknown after the reveal is not captured.
-    const confirmed = coldOutreachJurisdiction(person)
-    if (!confirmed.allowed) {
+    if (decision.kind === "skip") {
       results.push({
         apolloPersonId: personId,
-        email,
+        email: decision.email,
         leadId: null,
         status: "skipped",
-        reason: `Excluded: ${confirmed.reason}`,
+        reason: decision.reason,
       })
       continue
     }
 
+    const { person, email } = decision
     const result = await captureLeadFromProspecting({
       email,
       firstName: person.first_name || "",
@@ -208,13 +183,13 @@ export async function POST(req: NextRequest) {
       linkedin: person.linkedin_url || undefined,
       city: person.city || person.organization?.city || undefined,
       state: person.state || person.organization?.state || undefined,
-      country: confirmed.country,
+      country: decision.country,
       industry: person.organization?.industry || undefined,
       employeeCount: person.organization?.estimated_num_employees ?? undefined,
       annualRevenue: person.organization?.annual_revenue ?? undefined,
       prompt,
       apolloPersonId: personId || undefined,
-      fitScore: candidate.score,
+      fitScore: decision.score,
       approvedBy: auth.session.email,
     })
 
