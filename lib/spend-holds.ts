@@ -58,7 +58,7 @@ export async function reserveSpend(
   hold: SpendHold,
   capUsd: number,
 ): Promise<CapDecision> {
-  return store.transact(capId, (stored) => {
+  return store.transact<CapDecision>(capId, (stored) => {
     const r = reserveDecision(capId, spentUsd, liveHolds(stored, hold.at), hold, capUsd)
     return r.decision.ok ? { holds: r.holds, result: r.decision } : { result: r.decision }
   })

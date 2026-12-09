@@ -57,12 +57,14 @@ test("M9: a call with usage but no price records an estimate; a failed generate 
   assert.ok(records[0].usd > 0)
   assert.equal(records[0].estimate, "no_price")
   await assert.rejects(
-    mw.wrapGenerate!({
-      doGenerate: async () => { throw new Error("gateway 502") },
-      doStream: (async () => { throw new Error("unused") }) as never,
-      model: MODEL as never,
-      params: {} as never,
-    }),
+    async () => {
+      await mw.wrapGenerate!({
+        doGenerate: async () => { throw new Error("gateway 502") },
+        doStream: (async () => { throw new Error("unused") }) as never,
+        model: MODEL as never,
+        params: {} as never,
+      })
+    },
     /502/,
   )
   assert.equal(records.length, 2)
