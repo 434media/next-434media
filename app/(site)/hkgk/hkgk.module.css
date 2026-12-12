@@ -7,9 +7,13 @@
  * Design Standard's section 3 (434-context).
  *
  * Phone first: the design was drawn at 390px, and most visitors arrive by a
- * code read from a keynote slide. The column stops at 480px on wider screens.
+ * code read from a keynote slide. Every band runs the full width of the screen;
+ * its content sits inside --gutter, 24px on a phone and centred in 1120px on a
+ * wide screen. From 1024px the headers, the workshop invitation and the closing
+ * band split into two columns, and items set their label beside the title.
  * The two headline lockups scale with the screen through --u, one design pixel,
- * so FIVE THINGS and its handprint keep their proportions on a 320px phone.
+ * so FIVE THINGS and its handprint keep their proportions on a 320px phone; on a
+ * wide screen --u is a fixed size.
  *
  * Contrast: every text colour on its own background is at least 4.5:1.
  */
@@ -31,6 +35,9 @@
   --hkgk-fitness: #f2b705;
 
   --u: calc(min(100vw, 480px) / 390);
+  /* The side inset of every band's content. A percentage here resolves against
+     the full-width element that uses it, so content centres in 1120px. */
+  --gutter: max(24px, calc((100% - 1120px) / 2));
 
   /* Clears the fixed public header, whose one height is --site-header-h (globals.css). */
   padding-top: var(--site-header-h);
@@ -42,8 +49,6 @@
 }
 
 .column {
-  max-width: 480px;
-  margin: 0 auto;
   display: flex;
   flex-direction: column;
 }
@@ -65,7 +70,7 @@
 
 .sunHeader {
   background: var(--hkgk-sun);
-  padding: 40px 24px 0;
+  padding: 40px var(--gutter) 0;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -102,7 +107,7 @@
   display: flex;
   gap: 16px;
   align-items: flex-start;
-  padding: 22px 24px;
+  padding: 22px var(--gutter);
   background: none;
   border: 0;
   text-align: left;
@@ -197,7 +202,7 @@
 }
 
 .beliefBody {
-  padding: 0 24px 28px;
+  padding: 0 var(--gutter) 28px;
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -314,7 +319,7 @@
 }
 
 .bonus .trigger {
-  padding: 26px 24px;
+  padding: 26px var(--gutter);
 }
 
 .bonus .label {
@@ -338,7 +343,7 @@
 /* ── Five Things: the headline lockup and its handprint ──────────────────── */
 
 .fiveHeader {
-  padding: 44px 24px 14px;
+  padding: 44px var(--gutter) 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -398,7 +403,7 @@
 }
 
 .tapLine {
-  padding: 0 24px 32px;
+  padding: 0 var(--gutter) 32px;
   font-size: 14px;
   color: var(--hkgk-muted);
 }
@@ -444,7 +449,7 @@
 .band .trigger {
   min-height: 92px;
   align-items: center;
-  padding: 18px 24px;
+  padding: 18px var(--gutter);
 }
 
 .band .plus {
@@ -462,7 +467,7 @@
 }
 
 .bandBody {
-  padding: 0 24px 26px;
+  padding: 0 var(--gutter) 26px;
   list-style: none;
   display: flex;
   flex-direction: column;
@@ -508,7 +513,7 @@
 .closing {
   background: var(--hkgk-ink);
   color: var(--hkgk-paper);
-  padding: 40px 24px;
+  padding: 40px var(--gutter);
   display: flex;
   flex-direction: column;
   gap: 16px;
@@ -547,7 +552,7 @@
 /* ── Both: the credits ───────────────────────────────────────────────────── */
 
 .credits {
-  padding: 40px 24px 32px;
+  padding: 40px var(--gutter) 32px;
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -558,7 +563,7 @@
 /* ── The workshop invitation, directly above the 434 footer ──────────────── */
 
 .workshop {
-  padding: 48px 24px 44px;
+  padding: 48px var(--gutter) 44px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -571,7 +576,7 @@
 
 /* Cream on cream with the credits above it: the five-colour strip divides them. */
 .workshopPaper {
-  padding: 44px 24px 48px;
+  padding: 44px var(--gutter) 48px;
   background: var(--hkgk-paper);
   color: var(--hkgk-ink);
 }
@@ -623,4 +628,252 @@
 .workshopEmail:hover {
   text-decoration: underline;
   text-underline-offset: 4px;
+}
+
+/* ── Wide screens: the same page, laid out for a desktop ─────────────────── */
+
+@media (min-width: 1024px) {
+  .page {
+    --u: 1.3px;
+    --gutter: max(48px, calc((100% - 1120px) / 2));
+    font-size: 18px;
+  }
+
+  /* Believe: the headline and lede on the left, the sun rising on the right. */
+  .sunHeader {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: auto 1fr;
+    column-gap: 64px;
+    row-gap: 20px;
+    padding-top: 72px;
+  }
+
+  .believeTitle {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .sunHeader .lede {
+    grid-column: 1;
+    grid-row: 2;
+    max-width: 520px;
+    padding-bottom: 72px;
+    font-size: 28px;
+  }
+
+  .sun {
+    grid-column: 2;
+    grid-row: 1 / -1;
+    align-self: end;
+    justify-self: center;
+    width: 100%;
+    max-width: 620px;
+    margin: 0;
+  }
+
+  /* Items: the label beside the title, and the body under the title. */
+  .belief .trigger,
+  .bonus .trigger {
+    align-items: center;
+    padding-top: 36px;
+    padding-bottom: 36px;
+  }
+
+  .belief .plus,
+  .bonus .plus {
+    margin-top: 0;
+  }
+
+  .belief .triggerText,
+  .bonus .triggerText {
+    display: grid;
+    grid-template-columns: 260px 1fr;
+    column-gap: 40px;
+    align-items: baseline;
+  }
+
+  .beliefTitle {
+    font-size: 56px;
+  }
+
+  .beliefBody {
+    padding-left: calc(var(--gutter) + 300px);
+    padding-bottom: 48px;
+    gap: 20px;
+  }
+
+  .beliefBody > * {
+    max-width: 760px;
+  }
+
+  .focal {
+    font-size: 30px;
+  }
+
+  .support {
+    font-size: 19px;
+  }
+
+  .exampleRow strong {
+    font-size: 21px;
+  }
+
+  .systems {
+    font-size: 40px;
+  }
+
+  .cta {
+    max-width: 480px;
+  }
+
+  .closer {
+    font-size: 64px;
+  }
+
+  /* Five Things: the lockup on the left, its lines on the right. */
+  .fiveHeader {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    grid-template-rows: 1fr auto auto auto;
+    column-gap: 72px;
+    row-gap: 14px;
+    padding-top: 72px;
+    padding-bottom: 56px;
+  }
+
+  .lockup {
+    grid-column: 1;
+    grid-row: 1 / -1;
+    width: calc(376 * var(--u));
+  }
+
+  .hand {
+    right: auto;
+    width: calc(208.5 * var(--u));
+  }
+
+  .fiveHeader > p {
+    grid-column: 2;
+    grid-row: 3;
+    font-size: 20px;
+  }
+
+  .fiveHeader > .aka {
+    grid-row: 2;
+    font-size: 28px;
+  }
+
+  .fiveHeader > .lede {
+    grid-row: 4;
+    font-size: 32px;
+  }
+
+  .tapLine {
+    font-size: 15px;
+  }
+
+  .band .trigger {
+    min-height: 120px;
+    padding-top: 24px;
+    padding-bottom: 24px;
+    gap: 24px;
+  }
+
+  .bandIcon svg {
+    width: 64px;
+    height: 64px;
+  }
+
+  .bandName {
+    font-size: 56px;
+  }
+
+  /* The body lines up under the band's name. */
+  .bandBody {
+    padding-left: calc(var(--gutter) + 88px);
+    padding-bottom: 40px;
+    font-size: 19px;
+  }
+
+  .bandBody > * {
+    max-width: 760px;
+  }
+
+  .bandBody > :first-child {
+    font-size: 28px;
+  }
+
+  .aside {
+    font-size: 19px;
+  }
+
+  /* The closing band and the workshop invitation: the headline on the left,
+     the words and the link on the right. */
+  .closing,
+  .workshop {
+    display: grid;
+    grid-template-columns: 1fr minmax(0, 460px);
+    column-gap: 72px;
+    row-gap: 16px;
+    align-items: end;
+    padding-top: 88px;
+    padding-bottom: 88px;
+  }
+
+  .closingLine {
+    grid-column: 1;
+    grid-row: 1 / span 2;
+    font-size: 72px;
+  }
+
+  .closingSupport {
+    grid-column: 2;
+    grid-row: 1;
+  }
+
+  .backLink {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .workshopLabel {
+    grid-column: 1;
+    grid-row: 1;
+  }
+
+  .workshopTitle {
+    grid-column: 1;
+    grid-row: 2;
+  }
+
+  .workshopBody {
+    grid-column: 2;
+    grid-row: 1;
+    font-size: 22px;
+  }
+
+  .workshopEmail {
+    grid-column: 2;
+    grid-row: 2;
+  }
+
+  .credits {
+    flex-direction: row;
+    gap: 32px;
+  }
+}
+
+@media (min-width: 1280px) {
+  .page {
+    --u: 1.6px;
+  }
+
+  .beliefTitle {
+    font-size: 64px;
+  }
+
+  .bandName {
+    font-size: 64px;
+  }
 }
