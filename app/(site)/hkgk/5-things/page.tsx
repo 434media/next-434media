@@ -9,7 +9,7 @@ import Link from "next/link"
 // Indexed and listed in app/sitemap.ts. No third-party trackers: the readers
 // include children, so /hkgk is in lib/tracking-scope.ts.
 import styles from "../hkgk.module.css"
-import { Disclosure } from "../_components/Disclosure"
+import { DisclosureGroup } from "../_components/Disclosure"
 import {
   Arrow,
   DietIcon,
@@ -76,99 +76,106 @@ export default function FiveThingsPage() {
         <p className={styles.aka}>aka The Foundational Five</p>
         <p>Five things to practice every day, at every age.</p>
         <p className={styles.lede}>It’s not about perfection. It’s about progression.</p>
-        <p className={styles.tap}>Tap each one.</p>
       </header>
 
-      <section aria-label="The five things">
-        <Disclosure
-          className={`${styles.band} ${styles.water}`}
-          defaultOpen
-          header={<BandHeader icon={<WaterIcon fg={PAPER} bg="#1e6baa" />} name="Water" />}
-        >
-          <ul className={styles.bandBody}>
-            <li>Drink water throughout the day.</li>
-            <li>Don’t wait until you’re thirsty to think about hydration.</li>
-            <li>
-              <strong>Start:</strong> make water your first drink of the day.
-            </li>
-          </ul>
-        </Disclosure>
-
-        <Disclosure
-          className={`${styles.band} ${styles.rest}`}
-          header={<BandHeader icon={<RestIcon fg={PAPER} bg="#2e2a5e" />} name="Rest" />}
-        >
-          <ul className={styles.bandBody}>
-            <li>Rest is part of the work.</li>
-            <li>
-              Everything is harder when you’re tired: learning, playing, practicing patience and using your words
-              and manners.
-            </li>
-            <li>
-              <strong>Start:</strong> establish a bedtime routine and stick to it.
-            </li>
-          </ul>
-        </Disclosure>
-
-        <Disclosure
-          className={`${styles.band} ${styles.diet}`}
-          header={<BandHeader icon={<DietIcon fg={PAPER} bg="#357020" />} name="Balanced Diet" />}
-        >
-          <ul className={styles.bandBody}>
-            <li>Eat a variety of foods: protein foods, vegetables, fruits, grains and dairy or suitable alternatives.</li>
-            <li>Learn what your body needs, not just what it wants.</li>
-            <li>
-              <strong>Challenge:</strong> how many food groups can you identify on your plate?
-            </li>
-          </ul>
-        </Disclosure>
-
-        <Disclosure
-          className={`${styles.band} ${styles.bandDark} ${styles.words}`}
-          header={<BandHeader icon={<WordsIcon fg={INK} bg="#e8590c" />} name="Words & Manners" />}
-        >
-          <ul className={styles.bandBody}>
-            <li>
-              Say please, thank you and I’m sorry.{" "}
-              <span className={styles.aside}>(Bonus: the best apology is changed behavior.)</span>
-            </li>
-            <li>
-              Emotional outbursts are not a substitute for communication. They’re a precursor to a conversation.
-            </li>
-            <li>
-              Greet people by name, give them your attention and remember: it’s OK to be shy and confident at the
-              same time. Your voice doesn’t have to be loud to carry power.
-            </li>
-          </ul>
-        </Disclosure>
-
-        <Disclosure
-          className={`${styles.band} ${styles.bandDark} ${styles.fitness}`}
-          header={<BandHeader icon={<FitnessIcon fg={INK} />} name="Fitness" />}
-        >
-          <div className={styles.bandBody}>
-            <p>Fitness isn’t just physical.</p>
-            <div className={styles.kind}>
-              <PhysicalIcon fg={INK} />
-              <p>
-                <strong>Physical:</strong> Move your body. Run, jump, play.
-              </p>
-            </div>
-            <div className={styles.kind}>
-              <MentalIcon fg={INK} />
-              <p>
-                <strong>Mental:</strong> Use your words, lean on your faith and keep learning.
-              </p>
-            </div>
-            <div className={styles.kind}>
-              <FinancialIcon fg={INK} bg="#f2b705" />
-              <p>
-                <strong>Financial:</strong> All things money, honey! Learn. Earn. Return.
-              </p>
-            </div>
-          </div>
-        </Disclosure>
-      </section>
+      <DisclosureGroup
+        label="The five things"
+        items={[
+          {
+            id: "water",
+            className: `${styles.band} ${styles.water}`,
+            header: <BandHeader icon={<WaterIcon fg={PAPER} bg="#1e6baa" />} name="Water" />,
+            body: (
+              <ul className={styles.bandBody}>
+                <li>Drink water throughout the day.</li>
+                <li>Don’t wait until you’re thirsty to think about hydration.</li>
+                <li>
+                  <strong>Start:</strong> make water your first drink of the day.
+                </li>
+              </ul>
+            ),
+          },
+          {
+            id: "rest",
+            className: `${styles.band} ${styles.rest}`,
+            header: <BandHeader icon={<RestIcon fg={PAPER} bg="#2e2a5e" />} name="Rest" />,
+            body: (
+              <ul className={styles.bandBody}>
+                <li>Rest is part of the work.</li>
+                <li>
+                  Everything is harder when you’re tired: learning, playing, practicing patience and using your words
+                  and manners.
+                </li>
+                <li>
+                  <strong>Start:</strong> establish a bedtime routine and stick to it.
+                </li>
+              </ul>
+            ),
+          },
+          {
+            id: "diet",
+            className: `${styles.band} ${styles.diet}`,
+            header: <BandHeader icon={<DietIcon fg={PAPER} bg="#357020" />} name="Balanced Diet" />,
+            body: (
+              <ul className={styles.bandBody}>
+                <li>Eat a variety of foods: protein foods, vegetables, fruits, grains and dairy or suitable alternatives.</li>
+                <li>Learn what your body needs, not just what it wants.</li>
+                <li>
+                  <strong>Challenge:</strong> how many food groups can you identify on your plate?
+                </li>
+              </ul>
+            ),
+          },
+          {
+            id: "words",
+            className: `${styles.band} ${styles.bandDark} ${styles.words}`,
+            header: <BandHeader icon={<WordsIcon fg={INK} bg="#e8590c" />} name="Words & Manners" />,
+            body: (
+              <ul className={styles.bandBody}>
+                <li>
+                  Say please, thank you and I’m sorry.{" "}
+                  <span className={styles.aside}>(Bonus: the best apology is changed behavior.)</span>
+                </li>
+                <li>
+                  Emotional outbursts are not a substitute for communication. They’re a precursor to a conversation.
+                </li>
+                <li>
+                  Greet people by name, give them your attention and remember: it’s OK to be shy and confident at the
+                  same time. Your voice doesn’t have to be loud to carry power.
+                </li>
+              </ul>
+            ),
+          },
+          {
+            id: "fitness",
+            className: `${styles.band} ${styles.bandDark} ${styles.fitness}`,
+            header: <BandHeader icon={<FitnessIcon fg={INK} />} name="Fitness" />,
+            body: (
+              <div className={styles.bandBody}>
+                <p>Fitness isn’t just physical.</p>
+                <div className={styles.kind}>
+                  <PhysicalIcon fg={INK} />
+                  <p>
+                    <strong>Physical:</strong> Move your body. Run, jump, play.
+                  </p>
+                </div>
+                <div className={styles.kind}>
+                  <MentalIcon fg={INK} />
+                  <p>
+                    <strong>Mental:</strong> Use your words, lean on your faith and keep learning.
+                  </p>
+                </div>
+                <div className={styles.kind}>
+                  <FinancialIcon fg={INK} bg="#f2b705" />
+                  <p>
+                    <strong>Financial:</strong> All things money, honey! Learn. Earn. Return.
+                  </p>
+                </div>
+              </div>
+            ),
+          },
+        ]}
+      />
 
       <section className={styles.closing}>
         <p className={`${styles.display} ${styles.closingLine}`}>You can’t give what you don’t have.</p>

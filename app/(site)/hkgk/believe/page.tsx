@@ -99,7 +99,7 @@ export default function BelievePage() {
             <p className={styles.focal}>
               You’re going to make bad decisions. The goal is to learn from them and develop better judgment.
             </p>
-            <p className={styles.support}>This is about developing judgment about:</p>
+            <p className={styles.support}>This means developing judgment about:</p>
             <ul className={styles.judgmentList}>
               {JUDGMENT.map((item) => (
                 <li key={item}>{item}</li>

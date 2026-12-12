@@ -337,7 +337,7 @@
 /* ── Five Things: the headline lockup and its handprint ──────────────────── */
 
 .fiveHeader {
-  padding: 44px 24px 32px;
+  padding: 44px 24px 14px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -396,9 +396,30 @@
   font-weight: 700;
 }
 
-.tap {
+.tapLine {
+  padding: 0 24px 32px;
   font-size: 14px;
   color: var(--hkgk-muted);
+}
+
+/* Inline in the sentence; the padding and negative margin give it a
+   44px-tall tap area without moving the text. */
+.expandAll {
+  margin: -15px -4px;
+  padding: 15px 4px;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--hkgk-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.expandAll:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: -12px;
 }
 
 /* ── Five Things: the five bands ─────────────────────────────────────────── */
