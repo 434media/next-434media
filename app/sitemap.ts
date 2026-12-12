@@ -30,6 +30,18 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
       priority: 0.7,
     },
     {
+      // The Believe keynote's two pages. /hkgk itself redirects to Believe,
+      // so it is not listed.
+      url: `${baseUrl}/hkgk/believe`,
+      changeFrequency: "monthly",
+      priority: 0.6,
+    },
+    {
+      url: `${baseUrl}/hkgk/5-things`,
+      changeFrequency: "monthly",
+      priority: 0.6,
+    },
+    {
       url: `${baseUrl}/contact`,
       changeFrequency: "monthly",
       priority: 0.8,
