@@ -68,7 +68,6 @@ export default function BelievePage() {
       <section aria-label="The beliefs">
         <Disclosure
           className={styles.belief}
-          defaultOpen
           header={<BeliefHeader label="01 · Perspective + Certainty" title="The sun will come out tomorrow." />}
         >
           <div className={styles.beliefBody}>
