@@ -91,9 +91,11 @@
 
 .sun {
   display: block;
-  width: calc(100% + 48px);
+  /* Bleeds to the screen's edges on a phone; on a tablet it stops at 560px,
+     centred, so it does not fill the band. */
+  width: min(calc(100% + 48px), 560px);
   height: auto;
-  margin: 8px -24px 0;
+  margin: 8px max(-24px, calc((100% - 560px) / 2)) 0;
 }
 
 /* ── Disclosures: a tap opens or closes one item ─────────────────────────── */
@@ -842,20 +844,21 @@
     grid-row: 1;
   }
 
+  /* The headline spans the body and the email, which sit together at its foot. */
   .workshopTitle {
     grid-column: 1;
-    grid-row: 2;
+    grid-row: 2 / span 2;
   }
 
   .workshopBody {
     grid-column: 2;
-    grid-row: 1;
+    grid-row: 2;
     font-size: 22px;
   }
 
   .workshopEmail {
     grid-column: 2;
-    grid-row: 2;
+    grid-row: 3;
   }
 
   .credits {
