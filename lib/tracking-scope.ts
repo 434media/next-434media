@@ -1,11 +1,12 @@
 /**
  * Routes no third-party tracker loads on: internal tooling (/admin), travellers'
- * private itineraries (/travel), the full-screen deck (/squads) and the brand
- * books shared with vendors (/share, whose link carries its access token). Read by
- * components/MetaPixel.tsx and components/PublicTrackers.tsx, so the list is
- * kept in one place.
+ * private itineraries (/travel), the full-screen deck (/squads), the brand
+ * books shared with vendors (/share, whose link carries its access token) and
+ * the Believe keynote pages (/hkgk), whose readers include children (COPPA).
+ * Read by components/MetaPixel.tsx and components/PublicTrackers.tsx, so the
+ * list is kept in one place.
  */
-export const UNTRACKED_PREFIXES = ["/admin", "/travel", "/squads", "/share"] as const
+export const UNTRACKED_PREFIXES = ["/admin", "/travel", "/squads", "/share", "/hkgk"] as const
 
 export function isTrackedPath(pathname: string | null): boolean {
   if (!pathname) return true

@@ -1,0 +1,626 @@
+/* Believe and Five Things (/hkgk/believe, /hkgk/5-things).
+ *
+ * A provisional look of the pages' own, in the way ¿Qué es SDOH? has its own,
+ * from the V2 design review the founder approved on 2026-12-12. The 434 visual
+ * system does not govern it: only the site chrome PublicShell adds around it is
+ * 434's. The palette and type are recorded as Provisional in the Display and
+ * Design Standard's section 3 (434-context).
+ *
+ * Phone first: the design was drawn at 390px, and most visitors arrive by a
+ * code read from a keynote slide. The column stops at 480px on wider screens.
+ * The two headline lockups scale with the screen through --u, one design pixel,
+ * so FIVE THINGS and its handprint keep their proportions on a 320px phone.
+ *
+ * Contrast: every text colour on its own background is at least 4.5:1.
+ */
+
+.page {
+  --hkgk-paper: #f5efe3;
+  --hkgk-ink: #1b1712;
+  --hkgk-sun: #e8590c;
+  /* Orange dark enough for text on paper. */
+  --hkgk-sun-text: #b23c0a;
+  /* Orange light enough for text on ink. */
+  --hkgk-sun-light: #f08c4b;
+  --hkgk-muted: #4a433b;
+  --hkgk-on-ink: #e9e1d3;
+  --hkgk-water: #1e6baa;
+  --hkgk-rest: #2e2a5e;
+  --hkgk-diet: #357020;
+  --hkgk-words: #e8590c;
+  --hkgk-fitness: #f2b705;
+
+  --u: calc(min(100vw, 480px) / 390);
+
+  /* Clears the fixed public header, whose one height is --site-header-h (globals.css). */
+  padding-top: var(--site-header-h);
+  background: var(--hkgk-paper);
+  color: var(--hkgk-ink);
+  font-family: var(--hkgk-text), system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.column {
+  max-width: 480px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+}
+
+.display {
+  font-family: var(--hkgk-display), Impact, sans-serif;
+  font-weight: 400;
+  text-transform: uppercase;
+}
+
+.page p,
+.page h1,
+.page h2,
+.page ul {
+  margin: 0;
+}
+
+/* ── Believe: the sunrise header ─────────────────────────────────────────── */
+
+.sunHeader {
+  background: var(--hkgk-sun);
+  padding: 40px 24px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow: hidden;
+}
+
+.believeTitle {
+  font-size: calc(100 * var(--u));
+  line-height: 0.9;
+  letter-spacing: 0.5px;
+}
+
+.lede {
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.sun {
+  display: block;
+  width: calc(100% + 48px);
+  height: auto;
+  margin: 8px -24px 0;
+}
+
+/* ── Disclosures: a tap opens or closes one item ─────────────────────────── */
+
+.heading {
+  font: inherit;
+}
+
+.trigger {
+  width: 100%;
+  display: flex;
+  gap: 16px;
+  align-items: flex-start;
+  padding: 22px 24px;
+  background: none;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.trigger:focus-visible,
+.cta:focus-visible,
+.backLink:focus-visible,
+.workshopEmail:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: -6px;
+}
+
+.triggerText {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.plus {
+  flex: none;
+  margin-top: 26px;
+}
+
+/* The vertical bar folds away to leave a minus. */
+.plusBar {
+  transform-origin: 12px 12px;
+  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.trigger[aria-expanded="true"] .plusBar {
+  transform: scaleY(0);
+}
+
+/* Height animates through grid rows, so no height is measured in script. */
+.panel {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 150ms ease-in;
+}
+
+.panelOpen {
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Hidden content is also out of the tab order and the accessibility tree. */
+.panelInner {
+  min-height: 0;
+  overflow: hidden;
+  visibility: hidden;
+  opacity: 0;
+  transition: opacity 0ms;
+}
+
+.panelOpen .panelInner {
+  visibility: visible;
+  opacity: 1;
+  transition: opacity 200ms ease-out 60ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page *,
+  .page *::before,
+  .page *::after {
+    transition-duration: 0ms !important;
+    transition-delay: 0ms !important;
+  }
+}
+
+/* ── Believe: the three beliefs and the bonus tip ────────────────────────── */
+
+.belief {
+  border-top: 3px solid var(--hkgk-ink);
+}
+
+.label {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+  color: var(--hkgk-sun-text);
+}
+
+.beliefTitle {
+  font-size: 36px;
+  line-height: 1.02;
+}
+
+.beliefBody {
+  padding: 0 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.focal {
+  font-size: 24px;
+  line-height: 1.25;
+  font-weight: 700;
+}
+
+.support {
+  font-size: 16px;
+  color: var(--hkgk-muted);
+}
+
+.example {
+  display: flex;
+  flex-direction: column;
+  border-top: 2px solid var(--hkgk-ink);
+  border-bottom: 2px solid var(--hkgk-ink);
+}
+
+.exampleLabel {
+  padding-top: 10px;
+}
+
+.exampleRow {
+  padding: 12px 0;
+}
+
+.exampleRow:first-of-type {
+  padding-top: 6px;
+  border-bottom: 1px solid rgb(27 23 18 / 0.25);
+}
+
+.exampleRow strong {
+  display: block;
+  font-size: 19px;
+}
+
+.exampleRow .judgment {
+  color: var(--hkgk-sun-text);
+}
+
+.judgmentList {
+  padding: 0;
+  list-style: none;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 16px;
+  font-weight: 700;
+}
+
+.judgmentList li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.judgmentList li:last-child {
+  grid-column: 1 / -1;
+}
+
+.judgmentList li::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  flex: none;
+  background: var(--hkgk-sun);
+}
+
+.systems {
+  font-size: 30px;
+  line-height: 1.08;
+  color: var(--hkgk-sun-text);
+}
+
+.cta {
+  display: flex;
+  flex-direction: column;
+  background: var(--hkgk-ink);
+  color: var(--hkgk-paper);
+  text-decoration: none;
+}
+
+.strip {
+  display: flex;
+  height: 8px;
+}
+
+.strip span {
+  flex: 1;
+}
+
+.ctaText {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.cta:hover .ctaText {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+.bonus {
+  background: var(--hkgk-ink);
+  color: var(--hkgk-paper);
+}
+
+.bonus .trigger {
+  padding: 26px 24px;
+}
+
+.bonus .label {
+  color: var(--hkgk-sun-light);
+}
+
+.bonus .beliefBody {
+  padding-bottom: 32px;
+}
+
+.bonus .support {
+  color: var(--hkgk-on-ink);
+}
+
+.closer {
+  font-size: 46px;
+  line-height: 1;
+  color: var(--hkgk-sun-light);
+}
+
+/* ── Five Things: the headline lockup and its handprint ──────────────────── */
+
+.fiveHeader {
+  padding: 44px 24px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow: hidden;
+}
+
+.lockup {
+  position: relative;
+}
+
+.fiveTitle {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  letter-spacing: 0.5px;
+}
+
+.five {
+  font-size: calc(170 * var(--u));
+  line-height: 0.86;
+}
+
+/* Anton's F sits about 5 design pixels further in than its T. */
+.things {
+  font-size: calc(64 * var(--u));
+  line-height: 1;
+  padding-left: calc(5 * var(--u));
+}
+
+/* Behind the E, bleeding off the right edge, the whole palm showing. */
+.hand {
+  position: absolute;
+  z-index: 0;
+  left: calc(167.5 * var(--u));
+  top: calc(-7 * var(--u));
+  right: -24px;
+  height: calc(236 * var(--u));
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.hand svg {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: calc(208.5 * var(--u));
+  height: calc(234 * var(--u));
+}
+
+.aka {
+  position: relative;
+  z-index: 1;
+  font-size: 20px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.tapLine {
+  padding: 0 24px 32px;
+  font-size: 14px;
+  color: var(--hkgk-muted);
+}
+
+/* Inline in the sentence; the padding and negative margin give it a
+   44px-tall tap area without moving the text. */
+.expandAll {
+  margin: -15px -4px;
+  padding: 15px 4px;
+  background: none;
+  border: 0;
+  font: inherit;
+  font-weight: 700;
+  color: var(--hkgk-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.expandAll:focus-visible {
+  outline: 3px solid currentColor;
+  outline-offset: -12px;
+}
+
+/* ── Five Things: the five bands ─────────────────────────────────────────── */
+
+.band {
+  --rule: rgb(245 239 227 / 0.4);
+  color: var(--hkgk-paper);
+}
+
+.bandDark {
+  --rule: rgb(27 23 18 / 0.35);
+  color: var(--hkgk-ink);
+}
+
+.water { background: var(--hkgk-water); }
+.rest { background: var(--hkgk-rest); }
+.diet { background: var(--hkgk-diet); }
+.words { background: var(--hkgk-words); }
+.fitness { background: var(--hkgk-fitness); }
+
+.band .trigger {
+  min-height: 92px;
+  align-items: center;
+  padding: 18px 24px;
+}
+
+.band .plus {
+  margin-top: 0;
+}
+
+.bandIcon {
+  flex: none;
+}
+
+.bandName {
+  flex: 1;
+  font-size: 34px;
+  line-height: 1.05;
+}
+
+.bandBody {
+  padding: 0 24px 26px;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+}
+
+.bandBody > li,
+.bandBody > p,
+.bandBody > div {
+  padding: 12px 0;
+  border-top: 1px solid var(--rule);
+}
+
+.bandBody > :first-child {
+  padding-top: 14px;
+  font-size: 22px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.bandBody > :last-child {
+  padding-bottom: 0;
+}
+
+.aside {
+  display: block;
+  margin-top: 6px;
+  font-size: 17px;
+  line-height: 1.5;
+}
+
+.kind {
+  display: flex;
+  gap: 14px;
+  align-items: flex-start;
+}
+
+.kind svg {
+  flex: none;
+}
+
+/* ── Five Things: the closing band ───────────────────────────────────────── */
+
+.closing {
+  background: var(--hkgk-ink);
+  color: var(--hkgk-paper);
+  padding: 40px 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.closingLine {
+  font-size: 44px;
+  line-height: 1;
+}
+
+.closingSupport {
+  color: var(--hkgk-on-ink);
+}
+
+.backLink {
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 16px 20px;
+  background: var(--hkgk-paper);
+  color: var(--hkgk-ink);
+  text-decoration: none;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.backLink:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* ── Both: the credits ───────────────────────────────────────────────────── */
+
+.credits {
+  padding: 40px 24px 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 14px;
+  color: var(--hkgk-muted);
+}
+
+/* ── The workshop invitation, directly above the 434 footer ──────────────── */
+
+.workshop {
+  padding: 48px 24px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.workshopSun {
+  background: var(--hkgk-sun);
+  color: var(--hkgk-ink);
+}
+
+/* Cream on cream with the credits above it: the five-colour strip divides them. */
+.workshopPaper {
+  padding: 44px 24px 48px;
+  background: var(--hkgk-paper);
+  color: var(--hkgk-ink);
+}
+
+.workshopLabel {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+
+.workshopPaper .workshopLabel {
+  color: var(--hkgk-sun-text);
+}
+
+.workshopTitle {
+  font-size: calc(54 * var(--u));
+  line-height: 0.95;
+}
+
+/* The founder's capitals on BELIEF, shown in cream: display type is all caps.
+   Cream on the orange is 3.4:1, enough for type this large. */
+.workshopTitle em {
+  font-style: normal;
+  color: var(--hkgk-paper);
+}
+
+.workshopBody {
+  font-size: 20px;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.workshopEmail {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 16px 20px;
+  background: var(--hkgk-ink);
+  color: var(--hkgk-paper);
+  text-decoration: none;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.workshopEmail:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
