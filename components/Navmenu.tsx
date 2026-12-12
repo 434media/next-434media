@@ -12,7 +12,7 @@ interface NavMenuProps {
   id?: string
 }
 
-interface NavigationItem {
+interface NavigationLink {
   id: string
   title: string
   subtitle: string
@@ -20,8 +20,18 @@ interface NavigationItem {
   delay: number
 }
 
+/** A heading with its own links under it, and no page of its own. */
+interface NavigationGroup {
+  id: string
+  title: string
+  links: { id: string; title: string; href: string }[]
+  delay: number
+}
+
+type NavigationItem = NavigationLink | NavigationGroup
+
 // This IS the navigation, at every width. There is no desktop link row: one
-// menu, two items, the same on a phone and on a 27-inch display.
+// menu, the same on a phone and on a 27-inch display.
 //
 // Work was conditional until 2026-09-29, offered only where `/work` resolved,
 // because it redirected to the homepage in production and a menu item pointing
@@ -35,50 +45,96 @@ const navigationItems: NavigationItem[] = [
     href: "/work",
     delay: 0.06,
   },
+  // The Believe keynote's two pages (founder, 2026-12-12; V3 design). "Belief"
+  // is his label for the Believe page.
+  {
+    id: "workshops",
+    title: "Workshops",
+    links: [
+      { id: "belief", title: "Belief", href: "/hkgk/believe" },
+      { id: "five-things", title: "5 Things", href: "/hkgk/5-things" },
+    ],
+    delay: 0.12,
+  },
   {
     id: "contact",
     title: "Start a production",
     subtitle: "Take the next step",
     href: "/contact",
-    delay: 0.12,
+    delay: 0.18,
   },
 ]
+
+function Chevron() {
+  return (
+    <svg
+      className="shrink-0 w-4 h-4 text-(--color-chrome-icon) group-hover:text-(--color-chrome-text) transition-colors duration-200"
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      aria-hidden="true"
+    >
+      <path d="M6 4l4 4-4 4" />
+    </svg>
+  )
+}
 
 export default function NavMenu({ isOpen, onClose, id = "nav-menu" }: NavMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
 
   const renderNavigationItems = useCallback(() => {
-    return navigationItems.map((item) => (
-      <div
-        key={item.id}
-        className="m-nav-item"
-        style={{ "--m-delay": `${item.delay}s` } as React.CSSProperties}
-      >
-        <Link
-          href={item.href}
-          onClick={onClose}
-          className="group flex items-center gap-4 py-4 border-b border-(--color-chrome-divider) transition-colors duration-200 hover:bg-white/5 -mx-2 px-2"
+    return navigationItems.map((item) =>
+      "links" in item ? (
+        <div
+          key={item.id}
+          className="m-nav-item border-b border-(--color-chrome-divider)"
+          style={{ "--m-delay": `${item.delay}s` } as React.CSSProperties}
         >
-          <div className="flex-1 min-w-0">
-            <span className="font-geist-sans t-heading-s text-(--color-chrome-text) block mb-1">
-              {item.title}
-            </span>
-            <span className="font-geist-sans t-body-s text-(--color-chrome-text-secondary) block">
-              {item.subtitle}
-            </span>
-          </div>
-          <svg
-            className="shrink-0 w-4 h-4 text-(--color-chrome-icon) group-hover:text-(--color-chrome-text) transition-colors duration-200"
-            viewBox="0 0 16 16"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="1.5"
+          <p id={`nav-group-${item.id}`} className="font-geist-sans t-heading-s text-(--color-chrome-text) pt-4 pb-3">
+            {item.title}
+          </p>
+          <ul aria-labelledby={`nav-group-${item.id}`}>
+            {item.links.map((link) => (
+              <li key={link.id}>
+                <Link
+                  href={link.href}
+                  onClick={onClose}
+                  className="group flex items-center gap-4 py-3.5 border-t border-(--color-chrome-divider) transition-colors duration-200 hover:bg-white/5 -mx-2 pl-6 pr-2"
+                >
+                  <span className="flex-1 min-w-0 font-geist-sans t-heading-xs text-(--color-chrome-text)">
+                    {link.title}
+                  </span>
+                  <Chevron />
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <div
+          key={item.id}
+          className="m-nav-item"
+          style={{ "--m-delay": `${item.delay}s` } as React.CSSProperties}
+        >
+          <Link
+            href={item.href}
+            onClick={onClose}
+            className="group flex items-center gap-4 py-4 border-b border-(--color-chrome-divider) transition-colors duration-200 hover:bg-white/5 -mx-2 px-2"
           >
-            <path d="M6 4l4 4-4 4" />
-          </svg>
-        </Link>
-      </div>
-    ))
+            <div className="flex-1 min-w-0">
+              <span className="font-geist-sans t-heading-s text-(--color-chrome-text) block mb-1">
+                {item.title}
+              </span>
+              <span className="font-geist-sans t-body-s text-(--color-chrome-text-secondary) block">
+                {item.subtitle}
+              </span>
+            </div>
+            <Chevron />
+          </Link>
+        </div>
+      ),
+    )
   }, [onClose])
 
   useEffect(() => {

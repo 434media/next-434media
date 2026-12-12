@@ -10,6 +10,7 @@ import Link from "next/link"
 // include children, so /hkgk is in lib/tracking-scope.ts.
 import styles from "../hkgk.module.css"
 import { DisclosureGroup } from "../_components/Disclosure"
+import { Workshop } from "../_components/Workshop"
 import {
   Arrow,
   DietIcon,
@@ -190,6 +191,13 @@ export default function FiveThingsPage() {
         <span>Executive Producer: 434 MEDIA</span>
         <span>Creator: Marcos Resendez</span>
       </footer>
+
+      <Workshop
+        tone="paper"
+        label="The Foundational Five"
+        title="Put the 5 Things into practice."
+        body="Bring The Foundational Five to your family, school or organization."
+      />
     </div>
   )
 }

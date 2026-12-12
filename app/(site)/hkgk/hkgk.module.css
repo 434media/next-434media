@@ -113,7 +113,8 @@
 
 .trigger:focus-visible,
 .cta:focus-visible,
-.backLink:focus-visible {
+.backLink:focus-visible,
+.workshopEmail:focus-visible {
   outline: 3px solid currentColor;
   outline-offset: -6px;
 }
@@ -552,4 +553,74 @@
   gap: 2px;
   font-size: 14px;
   color: var(--hkgk-muted);
+}
+
+/* ── The workshop invitation, directly above the 434 footer ──────────────── */
+
+.workshop {
+  padding: 48px 24px 44px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.workshopSun {
+  background: var(--hkgk-sun);
+  color: var(--hkgk-ink);
+}
+
+/* Cream on cream with the credits above it: the five-colour strip divides them. */
+.workshopPaper {
+  padding: 44px 24px 48px;
+  background: var(--hkgk-paper);
+  color: var(--hkgk-ink);
+}
+
+.workshopLabel {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  text-transform: uppercase;
+}
+
+.workshopPaper .workshopLabel {
+  color: var(--hkgk-sun-text);
+}
+
+.workshopTitle {
+  font-size: calc(54 * var(--u));
+  line-height: 0.95;
+}
+
+/* The founder's capitals on BELIEF, shown in cream: display type is all caps.
+   Cream on the orange is 3.4:1, enough for type this large. */
+.workshopTitle em {
+  font-style: normal;
+  color: var(--hkgk-paper);
+}
+
+.workshopBody {
+  font-size: 20px;
+  line-height: 1.35;
+  font-weight: 700;
+}
+
+.workshopEmail {
+  margin-top: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 56px;
+  padding: 16px 20px;
+  background: var(--hkgk-ink);
+  color: var(--hkgk-paper);
+  text-decoration: none;
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.workshopEmail:hover {
+  text-decoration: underline;
+  text-underline-offset: 4px;
 }

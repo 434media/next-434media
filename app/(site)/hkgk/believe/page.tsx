@@ -10,6 +10,7 @@ import Link from "next/link"
 import styles from "../hkgk.module.css"
 import { Disclosure } from "../_components/Disclosure"
 import { Arrow, FIVE_COLOURS, Sunrise } from "../_components/art"
+import { Workshop } from "../_components/Workshop"
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"
 
@@ -155,6 +156,17 @@ export default function BelievePage() {
         <span>Executive Producer: 434 MEDIA</span>
         <span>Creator: Marcos Resendez</span>
       </footer>
+
+      <Workshop
+        tone="sun"
+        label="Believe."
+        title={
+          <>
+            Bring <em>BELIEF</em> to your city.
+          </>
+        }
+        body="Explore workshops for schools, organizations and communities."
+      />
     </div>
   )
 }

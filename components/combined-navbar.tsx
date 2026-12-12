@@ -111,7 +111,7 @@ export function CombinedNavbar({ cart }: { cart?: ReactNode }) {
                   .m-burger-line reproduce the entrance, hover, tap and the
                   lines-to-cross the motion library drew. */}
               {/* A labelled button rather than a bare three-line icon. The
-                  menu holds two items, so it says "Menu" in words, with a
+                  menu holds a few items, so it says "Menu" in words, with a
                   two-line icon beside it. The right padding is pulled back
                   with a negative margin so the icon, not the hover fill, sits
                   on the gutter edge. */}
