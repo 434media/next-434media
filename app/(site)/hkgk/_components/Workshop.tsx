@@ -7,7 +7,8 @@ const EMAIL = "build@434media.com"
 /**
  * The workshop invitation at the foot of each page, directly above the 434
  * footer (V3, founder-approved 2026-12-12). A plain mailto link: no form, so
- * nothing is collected on a page children read.
+ * nothing is collected on a page children read. Clicks on it are counted, by
+ * name only, as "Workshop email" (data-count; see PageCounts.tsx).
  */
 export function Workshop({
   tone,
@@ -39,7 +40,7 @@ export function Workshop({
           {title}
         </h2>
         <p className={styles.workshopBody}>{body}</p>
-        <a href={`mailto:${EMAIL}`} className={styles.workshopEmail}>
+        <a href={`mailto:${EMAIL}`} className={styles.workshopEmail} data-count="Workshop email">
           {EMAIL}
           <Arrow />
         </a>
