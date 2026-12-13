@@ -7,7 +7,8 @@ import Link from "next/link"
 // FIVE THINGS over "aka The Foundational Five".
 //
 // Indexed and listed in app/sitemap.ts. No third-party trackers: the readers
-// include children, so /hkgk is in lib/tracking-scope.ts.
+// include children, so /hkgk is in lib/tracking-scope.ts. Visits are counted by
+// Vercel Web Analytics alone (../_components/PageCounts.tsx).
 import styles from "../hkgk.module.css"
 import { DisclosureGroup } from "../_components/Disclosure"
 import { Workshop } from "../_components/Workshop"

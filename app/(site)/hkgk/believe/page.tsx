@@ -6,7 +6,8 @@ import Link from "next/link"
 //
 // Indexed and listed in app/sitemap.ts. No third-party trackers: the readers
 // include children, so /hkgk is in lib/tracking-scope.ts with /admin and the
-// other untracked routes.
+// other untracked routes. Visits are counted by Vercel Web Analytics alone
+// (../_components/PageCounts.tsx).
 import styles from "../hkgk.module.css"
 import { Disclosure } from "../_components/Disclosure"
 import { Arrow, FIVE_COLOURS, Sunrise } from "../_components/art"
