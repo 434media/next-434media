@@ -14,7 +14,7 @@ import { brandVoiceOf, build434Context, contextProblems } from "../connector-434
 import { BRAND_RECORDS } from "../brand-records"
 import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
 import { catalogSkills, servableSkills, skillToolName } from "../connector-434/skills"
-import { LATEST_NOTE_MAX, NOTE_MAX, WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
+import { LATEST_NOTE_MAX, NOTE_MAX, OPEN_TASKS_PAGE_CHARS, OPEN_TASKS_PAGE_ROWS, TASK_READ_CAP, WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
 import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
 import { buildMessageRecord } from "../core-model/messages"
 import { savedDraftOf, sentOf } from "../connector-434/draft-view"
@@ -359,6 +359,91 @@ test("my_open_tasks: each task carries its latest note, so a held-by or progress
   // The longest note add_task_note accepts comes back whole, prefix and all.
   await addTaskNote(workDeps(db, { now: () => "2026-12-14T16:05:00.000Z" }), ME, { ref: "TSK-75", note: "y".repeat(NOTE_MAX), kind: "result", skill_version: PUBLISHED })
   assert.equal((await listMyOpenTasks(workDeps(db), ME, "TSK-75")).tasks[0].latest_note?.text, `Result: ${"y".repeat(NOTE_MAX)}`)
+})
+
+// The week-2 Monday check missed 17 rows: the list stopped at OPEN_TASKS_LIMIT (100), oldest due first, so later and
+// undated rows were dropped with no sign. Founder, 2026-12-14: "Yes, if fix ships first".
+test("my_open_tasks: more than one page of open rows, undated ones included; every row is reachable and none is cut silently", async () => {
+  const db = new MemoryAgentDb()
+  const day = (i: number) => `2026-12-${String(1 + (i % 28)).padStart(2, "0")}`
+  for (let i = 1; i <= 110; i++) db.col("crm_tasks").set(`d${i}`, { ref: `TSK-${1000 + i}`, title: `Dated ${i}`, assigned_to: "Marcos", status: "not_started", due_date: day(i) })
+  for (let i = 1; i <= 20; i++) db.col("crm_tasks").set(`u${i}`, { ref: `TSK-${2000 + i}`, title: `Undated ${i}`, assigned_to: "Marcos", status: "in_progress" })
+  for (let i = 1; i <= 5; i++) db.col("crm_tasks").set(`c${i}`, { ref: `TSK-${3000 + i}`, title: `Closed ${i}`, assigned_to: "Marcos", status: "completed", due_date: "2026-12-01" })
+  db.col("crm_tasks").set("x1", { ref: "TSK-4001", title: "Someone else's", assigned_to: "Staff Person", status: "not_started", due_date: "2026-12-01" })
+  const open = 130
+
+  const first = await listMyOpenTasks(workDeps(db), ME)
+  assert.equal(first.total_open, open)
+  assert.equal(first.returned, first.tasks.length)
+  assert.equal(first.returned, OPEN_TASKS_PAGE_ROWS)
+  assert.equal(first.left_out, open - OPEN_TASKS_PAGE_ROWS)
+  assert.equal(typeof first.next_cursor, "string")
+  assert.match(String(first.notice), new RegExp(`${OPEN_TASKS_PAGE_ROWS} of your ${open} open tasks`))
+  assert.match(String(first.notice), new RegExp(`${open - OPEN_TASKS_PAGE_ROWS} more come after these`))
+
+  // Follow next_cursor to the end: every open row once, earliest due first, undated last; nothing closed or not theirs.
+  const seen = [...first.tasks]
+  let page = first, calls = 1
+  while (page.next_cursor) {
+    page = await listMyOpenTasks(workDeps(db), ME, undefined, page.next_cursor)
+    assert.equal(page.total_open, open)
+    assert.equal(page.left_out, open - page.returned)
+    seen.push(...page.tasks)
+    assert.ok(++calls < 10, "the pages end")
+  }
+  assert.equal(page.next_cursor, undefined, "the last page carries no cursor")
+  assert.match(String(page.notice), /These are the last/)
+  assert.equal(seen.length, open)
+  assert.equal(new Set(seen.map((t) => t.ref)).size, open, "no row twice")
+  assert.ok(seen.every((t) => t.title.startsWith("Dated") || t.title.startsWith("Undated")))
+  const dated = seen.filter((t) => t.due_date), undated = seen.filter((t) => !t.due_date)
+  assert.equal(undated.length, 20)
+  assert.deepEqual(seen.slice(-20), undated, "undated rows come last, and they come")
+  assert.deepEqual(dated.map((t) => t.due_date), [...dated.map((t) => t.due_date)].sort(), "earliest due first")
+  assert.ok(seen.some((t) => (t.due_date ?? "") > "2026-12-18"), "rows due after 12-18 are reached")
+
+  // The cursor is a position, not a count: a row closed between pages does not make the next page skip one.
+  const one = await listMyOpenTasks(workDeps(db), ME)
+  const expectedNext = (await listMyOpenTasks(workDeps(db), ME, undefined, one.next_cursor)).tasks[0].ref
+  db.col("crm_tasks").set(one.tasks[0].id, { ...(db.get<Record<string, unknown>>("crm_tasks", one.tasks[0].id) ?? {}), status: "completed" })
+  assert.equal((await listMyOpenTasks(workDeps(db), ME, undefined, one.next_cursor)).tasks[0].ref, expectedNext)
+})
+
+test("my_open_tasks: says plainly what it left out; a page stays a sensible size with long notes; a bad cursor is refused", async () => {
+  const db = new MemoryAgentDb()
+  const long = (i: number) => [{ id: `n${i}`, content: `Progress: ${"n".repeat(NOTE_MAX)}`, author_name: "Marcos", author_email: "founder@434media.com", created_at: "2026-12-14T10:00:00.000Z" }]
+  for (let i = 1; i <= 30; i++) db.col("crm_tasks").set(`t${i}`, { ref: `TSK-${500 + i}`, title: `Long ${i}`, description: "d".repeat(1200), assigned_to: "Marcos", status: "not_started", due_date: "2026-12-10", comments: long(i) })
+
+  const r = await listMyOpenTasks(workDeps(db), ME)
+  assert.ok(r.returned >= 1 && r.returned < 30, `a page of long rows is cut by size (${r.returned})`)
+  assert.ok(JSON.stringify(r.tasks).length <= OPEN_TASKS_PAGE_CHARS, "the page's rows fit the size budget")
+  assert.equal(r.left_out, 30 - r.returned)
+  assert.match(String(r.notice), new RegExp(`holds ${r.returned} of your 30 open tasks`))
+  assert.match(String(r.notice), new RegExp(`${r.left_out} more come after these`))
+  assert.match(String(r.notice), /next_cursor/)
+
+  // Everything on one page: the counts say so, with no cursor and no notice.
+  const small = new MemoryAgentDb()
+  small.col("crm_tasks").set("a", { ref: "TSK-1", title: "Only one", assigned_to: "Marcos", status: "not_started" })
+  const all = await listMyOpenTasks(workDeps(small), ME)
+  assert.deepEqual([all.total_open, all.returned, all.left_out, all.next_cursor, all.notice], [1, 1, 0, undefined, undefined])
+
+  for (const bad of ["not-a-cursor", Buffer.from(JSON.stringify({ v: 9 })).toString("base64url")]) {
+    await assert.rejects(listMyOpenTasks(workDeps(db), ME, undefined, bad), (e: unknown) => e instanceof WorkRefused && e.code === "bad-input", bad)
+  }
+  // An empty cursor is no cursor: the first page.
+  assert.deepEqual((await listMyOpenTasks(workDeps(db), ME, undefined, "")).tasks.map((t) => t.id), r.tasks.map((t) => t.id))
+})
+
+test("my_open_tasks: a CRM read that reaches its cap says so instead of dropping rows silently", async () => {
+  const db = new MemoryAgentDb()
+  for (let i = 0; i <= TASK_READ_CAP; i++) db.col("crm_tasks").set(`k${i}`, { ref: `TSK-${10000 + i}`, title: `Old ${i}`, assigned_to: "Marcos", status: i < 3 ? "not_started" : "completed" })
+  const r = await listMyOpenTasks(workDeps(db), ME)
+  assert.equal(r.read_capped, true)
+  assert.match(String(r.notice), new RegExp(`stopped at ${TASK_READ_CAP}`))
+  const fine = new MemoryAgentDb()
+  fine.col("crm_tasks").set("a", { ref: "TSK-1", title: "One", assigned_to: "Marcos", status: "not_started" })
+  assert.equal((await listMyOpenTasks(workDeps(fine), ME)).read_capped, undefined)
 })
 
 test("working tools obey the switch and the hourly limit, writing nothing when refused", async () => {
