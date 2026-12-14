@@ -328,7 +328,7 @@ test("my_open_tasks: the founder also gets his To do's Polí and security rows; 
 
 test("my_open_tasks: each task carries its latest note, so a held-by or progress note reaches the assistant", async () => {
   const db = new MemoryAgentDb()
-  const note = (content: unknown, author_name: unknown, created_at: unknown) => ({ id: `c-${String(created_at)}`, content, author_name, author_email: "x@434media.com", created_at })
+  const note = (content: unknown, author_name: unknown, created_at: unknown) => ({ id: `c-${String(created_at)}`, content, author_name, author_email: "founder@434media.com", created_at })
   db.col("crm_tasks").set("held", {
     ref: "TSK-74", title: "Held row", description: "Fix the sign-in banner.", assigned_to: "Marcos", status: "in_progress", due_date: "2026-12-16",
     comments: [
