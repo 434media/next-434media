@@ -23,6 +23,8 @@ import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { readRosterEntry } from "@/lib/connector-434/permissions"
 import { askActor } from "@/lib/ask/policy"
 import { viewerOf } from "@/lib/core-model/route-helpers"
+import { maySeeTask, visibleTasks, type TaskViewer } from "@/lib/founder-rows"
+import { taskViewerOf } from "@/lib/founder-rows-server"
 import type { Task } from "@/types/crm-types"
 
 async function requireAdmin() {
@@ -44,6 +46,18 @@ async function isFounderViewer(session: User): Promise<boolean> {
   return (await viewerOf(session)).founder === true
 }
 
+/**
+ * Whether the task with this id is one of the founder's rows this viewer may not see (TSK-113: his rows are his alone).
+ * Such a row is answered as not found, for reads and writes alike, so the answer says nothing about it.
+ */
+async function hiddenFrom(viewer: TaskViewer, id: string): Promise<boolean> {
+  if (viewer.founder) return false
+  const task = await getUnifiedTaskById(id)
+  return !!task && !maySeeTask(task as unknown as Record<string, unknown>, viewer)
+}
+
+const NOT_FOUND = () => NextResponse.json({ error: "Task not found" }, { status: 404 })
+
 // GET — fetch tasks. Filters: ?id=, ?assignee=, ?status=, ?brand=
 export async function GET(request: NextRequest) {
   try {
@@ -55,12 +69,13 @@ export async function GET(request: NextRequest) {
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")
 
-    // Every task sent to the browser shows its next owner as this viewer may see it.
-    const founder = await isFounderViewer(authResult.session)
+    // Every task sent to the browser shows its next owner as this viewer may see it, and the founder's rows reach no one
+    // else (TSK-113). The filter fails closed: when his rows cannot be told apart, this answers 500, never the whole list.
+    const [founder, viewer] = await Promise.all([isFounderViewer(authResult.session), taskViewerOf(authResult.session)])
 
     if (id) {
       const task = await getUnifiedTaskById(id)
-      if (!task) return NextResponse.json({ error: "Task not found" }, { status: 404 })
+      if (!task || !maySeeTask(task as unknown as Record<string, unknown>, viewer)) return NOT_FOUND()
       return NextResponse.json({ success: true, task: taskForViewer(task, founder) })
     }
 
@@ -71,7 +86,7 @@ export async function GET(request: NextRequest) {
       client_id: searchParams.get("client_id") || undefined,
       opportunity_id: searchParams.get("opportunity_id") || undefined,
     })
-    return NextResponse.json({ success: true, tasks: tasks.map((t) => taskForViewer(t, founder)) })
+    return NextResponse.json({ success: true, tasks: visibleTasks(tasks, viewer).map((t) => taskForViewer(t, founder)) })
   } catch (error) {
     console.error("Error fetching tasks:", error)
     return NextResponse.json({ error: "Failed to fetch tasks" }, { status: 500 })
@@ -142,13 +157,22 @@ export async function PUT(request: NextRequest) {
     // Refuses a whole `comments` array and every system-owned field (TASK_SYSTEM_FIELDS), naming the key.
     const put = checkTaskPut(await request.json().catch(() => null))
 
+    // Writes follow reads (TSK-113): a founder's row is not there for anyone he has not named as its next owner. Checked
+    // before anything else, so no other refusal says the row exists.
+    const viewer = await taskViewerOf(session)
+    if (await hiddenFrom(viewer, put.id)) return NOT_FOUND()
+
     if (put.kind === "comment") {
       // Applied to the stored comments in a transaction, so a note added since the drawer loaded survives. The author
       // is the session; only they may edit or delete their comment.
       const op = put.op
       const author = commentAuthorOf(session)
       const now = new Date().toISOString()
-      const done = await changeUnifiedTaskComments(put.id, (stored) => applyCommentOp(stored, op, author, { now, newId: randomUUID }))
+      const done = await changeUnifiedTaskComments(put.id, (stored, task) => {
+        // Again in the transaction: the row may have become the founder's since the check above.
+        if (!maySeeTask(task, viewer)) throw new TaskPutRefused("Task not found", 404)
+        return applyCommentOp(stored, op, author, { now, newId: randomUUID })
+      })
       if (!done) return NextResponse.json({ error: "Task not found" }, { status: 404 })
       const shown = taskForViewer(done.task, await isFounderViewer(session))
       return NextResponse.json({ success: true, task: shown, ...(done.result.comment ? { comment: done.result.comment } : {}) })
@@ -248,6 +272,9 @@ export async function DELETE(request: NextRequest) {
     if (!id) {
       return NextResponse.json({ error: "Task ID is required" }, { status: 400 })
     }
+
+    // The founder's rows are his alone (TSK-113): to anyone else, his row is not there to delete.
+    if (await hiddenFrom(await taskViewerOf(authResult.session), id)) return NOT_FOUND()
 
     // Role matrix (security log ADM-5): full admins delete any task; crm_only and interns only their own.
     const fullAdmin = await hasFullAdmin(authResult.session)

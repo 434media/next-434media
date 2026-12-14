@@ -5,6 +5,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { founderRowKeys } from "../founder-rows"
 import { existsSync, readFileSync } from "node:fs"
 import { generateKeyPairSync, sign as rsaSign } from "node:crypto"
 import { loadConnectorConfig, verifyConnectorToken, type OAuthDeps } from "../owned-meta-oauth"
@@ -186,6 +187,8 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
     newId: () => `task${++n}`,
     controls: async () => ({ stopped: false, skills: { "chief-of-staff": "proof" } }),
     publishedVersion: async () => PUBLISHED,
+    // The founder's rows reach no one else (lib/founder-rows.ts): his keys, read for any other caller.
+    founderRowKeys: async () => founderRowKeys(["founder@434media.com"], ["Marcos"]),
     recentTasks: async (since) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.createdAt >= since),
     tasksWhere: async (field, value, limit) =>
       [...db.col("crm_tasks").entries()]
@@ -594,12 +597,16 @@ test("close_task (founder, 2026-12-01): a person closes their own task with a no
   // Closing again: refused, nothing changes.
   await assert.rejects(closeConnectorTask(workDeps(db), { ...ME, admin: true }, close), (e: unknown) => e instanceof WorkRefused && e.code === "closed")
 
-  // A staff member without an admin role: their own, yes; someone else's or an unassigned Polí row, no.
-  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-8" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  // A staff member without an admin role: their own, yes; the founder's (a Polí row, a row assigned to him), no: those
+  // read as no task at all (TSK-113).
+  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-8" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-found")
   const own = await closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-7" })
   assert.equal(own.for_other, false)
   db.col("crm_tasks").set("t9", { ref: "TSK-9", title: "Founder's", assigned_to: "Marcos", status: "not_started" })
-  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-9" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, { ...close, ref: "TSK-9" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-found")
+  // Nor an admin, who closes anyone else's.
+  await assert.rejects(closeConnectorTask(workDeps(db), { ...STAFF, actor: "member:admin01", assignee: "Admin Person", email: "admin@434media.com", admin: true }, { ...close, ref: "TSK-9" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-found")
+  assert.equal(task(db, "t9").status, "not_started")
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "t9")!.status, "not_started")
 
   // An admin closes someone else's: marked for_other, reason task-closed-for-other, earlier comments kept.
@@ -1056,7 +1063,7 @@ test("update_task: own rows only, read again inside the transaction; an admin ro
   const theirs = { ref: "TSK-2", title: "Theirs", assigned_to: "Staff Person", status: "not_started" }
   db.col("crm_tasks").set("t1", mine)
   db.col("crm_tasks").set("t2", theirs)
-  await assert.rejects(updateConnectorTask(taskDeps(db), { ...STAFF, admin: true }, upd("TSK-1", { priority: "high" })), refusedWith("not-yours"))
+  await assert.rejects(updateConnectorTask(taskDeps(db), { ...STAFF, admin: true }, upd("TSK-1", { priority: "high" })), refusedWith("not-found"))
   await assert.rejects(updateConnectorTask(taskDeps(db), ME, upd("TSK-2", { priority: "high" })), refusedWith("not-yours"))
   await assert.rejects(updateConnectorTask(taskDeps(db), ME, upd("TSK-404", { priority: "high" })), refusedWith("not-found"))
   // Reassigned after the lookup: the transaction's own read refuses it.
@@ -1105,8 +1112,8 @@ test("update_task: a security-check row takes next_owner and nothing else; a Pol
   }
   await updateConnectorTask(d, ME, upd("TSK-5", { next_owner: { kind: "agent", agent: "build-coordinator" }, note: "The coordinator rotates it." }))
   assert.equal((task(db, "s1").next_owner as NextOwner).agent, "build-coordinator")
-  await assert.rejects(updateConnectorTask(d, STAFF, upd("TSK-5", { next_owner: { kind: "owner" } })), refusedWith("not-yours"))
-  await assert.rejects(updateConnectorTask(d, STAFF, upd("TSK-6", { priority: "high" })), refusedWith("not-yours"))
+  await assert.rejects(updateConnectorTask(d, STAFF, upd("TSK-5", { next_owner: { kind: "owner" } })), refusedWith("not-found"))
+  await assert.rejects(updateConnectorTask(d, STAFF, upd("TSK-6", { priority: "high" })), refusedWith("not-found"))
   await updateConnectorTask(taskDeps(db, { now: () => at(1) }), ME, upd("TSK-6", { priority: "high" }))
 })
 

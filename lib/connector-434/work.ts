@@ -523,11 +523,8 @@ const filterKey = (f: NextOwnerFilter | null | undefined) => (!f ? null : f.kind
 const filterWords = (f: NextOwnerFilter) =>
   f.kind === "owner" ? "the owner (you)" : f.kind === "person" ? "someone outside 434" : `${agentLabel(f.agent ?? "")} (${f.agent})`
 
-/**
- * The founder's To do rows that carry no assignee: Polí's and the security check's (lib/agent/review-server.ts
- * readPoliRows reads them by source). They are his, so my_open_tasks lists them for him and for no one else.
- */
-export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
+/** The founder's To do rows that carry no assignee (lib/founder-rows.ts, which says whose a row is). */
+export { FOUNDER_TODO_SOURCES } from "../founder-rows"
 
 /** A row's place in the list: dated rows first, earliest due first, then undated; then by reference, then by id. */
 type RowKey = [number, string, string, string]

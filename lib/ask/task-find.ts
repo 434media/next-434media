@@ -1,0 +1,32 @@
+/**
+ * Ask's task lookups, pure (lib/ask/server.ts find and resolveRef read the tasks; this decides what is returned). A
+ * founder's row is not there for anyone he has not named as its next owner (TSK-113; lib/founder-rows.ts): a search by
+ * words leaves it out, and a reference to it reads as no task.
+ */
+import { maySeeTask, visibleTasks, type TaskViewer } from "../founder-rows"
+
+/** The fields a found task is returned with. */
+export interface FoundTask {
+  id: string
+  ref?: string
+  title?: string
+  assigned_to?: string
+  status?: string
+  due_date: string | null
+}
+
+type StoredTask = { id: string; ref?: string; title?: string; assigned_to?: string; status?: string; due_date?: string | null; client_name?: string }
+
+const has = (q: string, ...fields: unknown[]) => fields.some((f) => typeof f === "string" && f.toLowerCase().includes(q))
+const asFound = (t: StoredTask): FoundTask => ({ id: t.id, ref: t.ref, title: t.title, assigned_to: t.assigned_to, status: t.status, due_date: t.due_date || null })
+
+/** The tasks whose title, assignee or client holds `query` (lower-cased), as this viewer may see them, at most `limit`. */
+export function tasksMatching<T extends StoredTask>(tasks: readonly T[], query: string, viewer: TaskViewer, limit: number): FoundTask[] {
+  const q = query.trim().toLowerCase()
+  return visibleTasks(tasks, viewer).filter((t) => has(q, t.title, t.assigned_to, t.client_name)).slice(0, limit).map(asFound)
+}
+
+/** The task a reference named, when this viewer may see it; otherwise none. */
+export function taskByRefFor<T extends StoredTask>(task: T | null, viewer: TaskViewer): T | null {
+  return task && maySeeTask(task as unknown as Record<string, unknown>, viewer) ? task : null
+}

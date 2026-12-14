@@ -1821,13 +1821,13 @@ export async function uncompleteUnifiedTask(id: string, newStatus = "in_progress
 
 /**
  * One comment change on a task, made in a transaction against the comments stored now, so a note written since the
- * caller loaded the task (an assistant's, say) is never lost. `change` gets the stored array and returns the new one
- * (lib/task-comments.ts applyCommentOp); whatever it throws aborts the write and is rethrown. Null when no task has the
+ * caller loaded the task (an assistant's, say) is never lost. `change` gets the stored array and the stored task, and
+ * returns the new array (lib/task-comments.ts applyCommentOp); whatever it throws aborts the write and is rethrown. Null when no task has the
  * id. Invalidates as updateUnifiedTask does. Before the migration the task is found where the PUT's field save finds it.
  */
 export async function changeUnifiedTaskComments<R extends { comments: TaskComment[] }>(
   id: string,
-  change: (stored: unknown) => R,
+  change: (stored: unknown, task: Record<string, unknown>) => R,
 ): Promise<{ task: Task; result: R } | null> {
   let collection: string = UNIFIED_TASKS
   if (!(await isTaskMigrationCompleted())) {
@@ -1843,7 +1843,8 @@ export async function changeUnifiedTaskComments<R extends { comments: TaskCommen
   const result = await db.runTransaction(async (tx) => {
     const snap = await tx.get(ref)
     if (!snap.exists) return null
-    const out = change(snap.data()?.comments)
+    const data = snap.data() ?? {}
+    const out = change(data.comments, data)
     tx.update(ref, { comments: out.comments, updated_at: admin.firestore.FieldValue.serverTimestamp() })
     return out
   })

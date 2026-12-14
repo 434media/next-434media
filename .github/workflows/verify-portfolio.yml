@@ -206,6 +206,7 @@ jobs:
       # To do hand-off fix (2026-12-14): on the admin task PUT a drawer comment never erases a note, only its author edits
       # or deletes it, system-owned fields are refused, and a save that completes or reopens keeps its other fields.
       - run: tsx --test lib/__tests__/task-comments.test.ts
+      - run: tsx --test lib/__tests__/founder-rows.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
       - run: tsx --test lib/__tests__/one-work-area.test.ts
       # A repeat inquiry from the same person reaches the inbox; only a double submit (same message within a minute) collapses (2026-11-17).

@@ -23,6 +23,7 @@ import { LedgerRefused } from "../agent/ledger"
 import { step, type AgentDb } from "../agent/ledger-server"
 import { canonicalJson, contentHash } from "../send-approval"
 import { normalizeNextOwner, type NextOwner } from "../next-owner"
+import { maySeeTask, type TaskViewer } from "../founder-rows"
 import { UNDO_WINDOW_MS } from "./policy"
 
 export const TASKS_COLLECTION = "crm_tasks"
@@ -205,6 +206,8 @@ export interface TaskEditInput {
   fullAdmin?: boolean
   /** The ledger's actor ("founder" or "member:<id>"). */
   actor: string
+  /** Who is editing, for whether they may see the task: a founder's row is not there for anyone else (TSK-113). */
+  viewer: TaskViewer
   now: string
 }
 
@@ -225,6 +228,8 @@ export async function applyTaskEdit(i: TaskEditInput): Promise<AppliedEdit> {
     at: i.now,
     read: async (tx) => tx.getDoc<Record<string, unknown>>(TASKS_COLLECTION, i.taskId),
     decide: (_task, current) => {
+      // A founder's row reads as not found to anyone he has not named as its next owner, as planTaskEdit says it.
+      if (current && !maySeeTask(current, i.viewer)) throw new AskRefused("That task was not found.", 404)
       const { write, changes, title } = planTaskEdit(i.taskId, current, patch, {
         fields: ASK_TASK_FIELDS,
         now: i.now,

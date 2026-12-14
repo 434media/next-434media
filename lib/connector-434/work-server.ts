@@ -58,6 +58,7 @@ import { UNDO_WINDOW_MS } from "../ask/policy"
 import { contentHash } from "../send-approval"
 import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
 import type { VisibilityViewer } from "../core-model/visibility"
+import { maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
 import { assistantReplyMessage } from "../core-model/message-paths"
@@ -117,6 +118,11 @@ export interface WorkDeps {
   opportunityRefs?: (ids: string[]) => Promise<Record<string, string>>
   /** The names of the roster's active members (crm_team_members), for a hand-off. */
   rosterNames?: () => Promise<string[]>
+  /**
+   * The founder's keys (lib/founder-rows-server.ts readFounderRowKeys): his rows reach no one else (TSK-113). Read only
+   * for a caller who is not the founder; missing or unreadable, such a caller's task reads and writes are refused.
+   */
+  founderRowKeys?: () => Promise<FounderRowKeys>
 }
 
 /** Whether the caller is the founder, whose drafts and sends carry his sign-off. */
@@ -210,14 +216,16 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
     ...sources.map((src) => deps.tasksWhere("source", src, TASK_READ_CAP + 1)),
   ])
   const readCapped = reads.some((r) => r.length > TASK_READ_CAP)
-  const listed = reads.flat()
+  // A founder's row reaches no one else, even one assigned to them (TSK-113): Polí's and the security check's are his.
+  const viewer = await rowViewerOf(deps, caller)
+  const listed = reads.flat().filter((d) => maySeeTask(d.data, viewer))
   const founder = caller.actor === "founder"
   const deferred = deferredCount(listed, caller.assignee, sources, f)
   let page: OpenTaskPage
   if (ref && offered) {
     // The one-row read (any status, the whole description, the notes) comes with the 1.11.0 floor, like the tools that
     // act on it; below it a ref reads one open row exactly as before.
-    const one = [...new Map([...byRef, ...listed].map((d) => [d.id, d])).values()]
+    const one = [...new Map([...byRef.filter((d) => maySeeTask(d.data, viewer)), ...listed].map((d) => [d.id, d])).values()]
       .filter(({ data }) => want !== null && data.ref === want && isListedFor(data, caller.assignee, sources) && (!f || matchesNextOwner(data, f)))
       .map(({ id, data }) => taskDetailRow(id, data, { founder }))
     page = { total_open: one.length, returned: one.length, left_out: 0, tasks: one }
@@ -274,15 +282,16 @@ export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, inp
   // The founder's sign-off and no wrapped links (lib/connector-434/draft-rules.ts): a draft that breaks either is refused.
   const problem = draftRuleProblem(d.body, isFounder(caller))
   if (problem) throw new WorkRefused(problem, "draft-rules")
+  const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", d.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${d.ref}. Nothing was written; tell the founder.`, "ambiguous")
-  const refused = draftRefusal(found[0]?.data ?? null, caller.assignee)
+  const refused = draftRefusal(shown(found[0]?.data, viewer), caller.assignee)
   if (refused) throw refused
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
     // Read again inside the transaction: the task may have been closed or reassigned since.
-    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = draftRefusal(current, caller.assignee)
     if (again) throw again
     const draft = replyDraftRecord(d, caller.actor, current?.reply_draft, now)
@@ -304,9 +313,10 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   // The mail has gone: a rule it broke is recorded, not refused.
   const flags = draftFlags(c.text, isFounder(caller))
+  const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
-  const first = sentRefusal(found[0]?.data ?? null, caller.assignee, c.messageId)
+  const first = sentRefusal(shown(found[0]?.data, viewer), caller.assignee, c.messageId)
   if (first instanceof WorkRefused) throw first
   const id = found[0].id
   // The message first: write-once by its Gmail id, so a retry after a failed step below stores nothing twice.
@@ -316,7 +326,7 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
   const record = `${CRM_TASKS}:${id}`
   const taskId = `connector-sent-${id}-${messageKey(c.messageId).slice(0, 16)}`
   return deps.db.run(async (tx) => {
-    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const existing = await tx.getTask(taskId)
     const again = sentRefusal(current, caller.assignee, c.messageId)
     if (again instanceof WorkRefused) throw again
@@ -330,6 +340,24 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
   })
 }
 
+/**
+ * Who is calling, for the founder's rows (TSK-113; lib/founder-rows.ts): the founder sees them all; anyone else is read
+ * with his keys. Fails closed: when his rows cannot be told apart, nothing is read or written.
+ */
+async function rowViewerOf(deps: WorkDeps, caller: WorkCaller): Promise<TaskViewer> {
+  if (caller.actor === "founder") return { founder: true }
+  const unavailable = () => new WorkRefused("Tasks cannot be read right now: the founder's rows could not be told apart. Nothing was read or written; try again.", "unavailable")
+  if (!deps.founderRowKeys) throw unavailable()
+  try {
+    return { founder: false, name: caller.assignee, keys: await deps.founderRowKeys() }
+  } catch {
+    throw unavailable()
+  }
+}
+
+/** A founder's row is not there for anyone he has not named as its next owner: it reads as no task, so says nothing. */
+const shown = (row: Record<string, unknown> | null | undefined, viewer: TaskViewer) => (row && maySeeTask(row, viewer) ? row : null)
+
 /** Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. */
 const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, admin: !!caller.admin, founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [] })
 
@@ -340,16 +368,17 @@ const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, a
 export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CloseTaskInput): Promise<{ ref: string; closed: true; for_other: boolean }> {
   const c = checkClose(input, caller.via)
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
+  const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
-  const refused = closeRefusal(found[0]?.data ?? null, who)
+  const refused = closeRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
     // Read again inside the transaction: the task may have been closed or reassigned since.
-    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = closeRefusal(current, who)
     if (again) throw again
     const forOther = !isOwnTask(current!, who)
@@ -377,16 +406,17 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
 export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: AddNoteInput): Promise<{ ref: string; noted: true; kind: string }> {
   const c = checkNote(input, caller.via)
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
+  const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
-  const refused = noteRefusal(found[0]?.data ?? null, who)
+  const refused = noteRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
     // Read again inside the transaction: the task may have been closed or reassigned since.
-    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = noteRefusal(current, who)
     if (again) throw again
     const { task, entries } = ledgerTask(`connector-note-${id}-${c.hash.slice(0, 12)}-${Date.parse(now)}`, NOTE_OBJECTIVE, "add-note", record, caller, now, {
@@ -496,10 +526,11 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   notInSlack(caller)
   const c = checkUpdate(input, deps.now())
   const now = await gate(deps, caller, c.skillVersion, { floor: true })
+  const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
-  const first = updateRefusal(found[0]?.data ?? null, c, who)
+  const first = updateRefusal(shown(found[0]?.data, viewer), c, who)
   if (first) throw first
   const id = found[0].id
   // Checked and stamped before the transaction: the catalog, the roster and the Person are read once, here.
@@ -516,7 +547,7 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
     // Read again inside the transaction: the task may have been closed, reassigned or rewritten since.
-    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const opp = opportunityId ? await tx.getDoc<Record<string, unknown>>(CRM_COLLECTIONS.CLIENT_RECORDS, opportunityId) : null
     if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
     const again = updateRefusal(current, c, who)
@@ -696,5 +727,6 @@ export async function liveWorkDeps(publishedVersion: () => Promise<string | null
       return Object.fromEntries(snaps.flatMap((x) => (x.exists && typeof x.data()?.ref === "string" ? [[x.id, x.data()!.ref as string]] : [])))
     },
     rosterNames: () => nextOwnerServer.readActiveRosterNames(),
+    founderRowKeys: async () => (await import("../founder-rows-server")).readFounderRowKeys(),
   }
 }
