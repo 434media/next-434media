@@ -226,6 +226,7 @@ jobs:
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts
+      - run: tsx --test lib/__tests__/task-migration-flag.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
       # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent
