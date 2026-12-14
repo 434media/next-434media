@@ -14,8 +14,8 @@ import { brandVoiceOf, build434Context, contextProblems } from "../connector-434
 import { BRAND_RECORDS } from "../brand-records"
 import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
 import { catalogSkills, servableSkills, skillToolName } from "../connector-434/skills"
-import { WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
-import { closeConnectorTask, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
+import { LATEST_NOTE_MAX, NOTE_MAX, WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
+import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
 import { buildMessageRecord } from "../core-model/messages"
 import { savedDraftOf, sentOf } from "../connector-434/draft-view"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
@@ -310,7 +310,7 @@ test("my_open_tasks: the caller's own open tasks only", async () => {
   db.col("crm_tasks").set("d", { ref: "TSK-5", title: "Theirs", assigned_to: "Staff Person", status: "not_started" })
   const rows = openTaskRows([...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })), "Marcos")
   assert.deepEqual(rows.map((r) => [r.ref, r.has_draft]), [["TSK-3", true], ["TSK-2", false]])
-  assert.deepEqual(Object.keys(rows[0]).sort(), ["description", "due_date", "has_draft", "id", "priority", "ref", "source", "status", "title"])
+  assert.deepEqual(Object.keys(rows[0]).sort(), ["description", "due_date", "has_draft", "id", "latest_note", "priority", "ref", "source", "status", "title"])
   assert.deepEqual(openTaskRows([...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })), "Marcos", "tsk 2").map((r) => r.ref), ["TSK-2"])
 })
 
@@ -324,6 +324,41 @@ test("my_open_tasks: the founder also gets his To do's Polí and security rows; 
   assert.deepEqual(founder.tasks.map((r) => r.ref).sort(), ["TSK-20", "TSK-22"])
   const staff = await listMyOpenTasks(workDeps(db), { actor: "member:jesse", assignee: "Jesse", email: "jesse@434media.com" })
   assert.deepEqual(staff.tasks, [])
+})
+
+test("my_open_tasks: each task carries its latest note, so a held-by or progress note reaches the assistant", async () => {
+  const db = new MemoryAgentDb()
+  const note = (content: unknown, author_name: unknown, created_at: unknown) => ({ id: `c-${String(created_at)}`, content, author_name, author_email: "x@434media.com", created_at })
+  db.col("crm_tasks").set("held", {
+    ref: "TSK-74", title: "Held row", description: "Fix the sign-in banner.", assigned_to: "Marcos", status: "in_progress", due_date: "2026-12-16",
+    comments: [
+      note("Progress: Next owner: Build coordinator, due 12-16.", "Marcos", "2026-12-14T15:40:00.000Z"),
+      // Out of order in the array: the latest is the one written last, not the one stored last.
+      note("Progress: picked up.", "Marcos", "2026-12-12T10:00:00.000Z"),
+      // Not notes: no text, or not a comment at all.
+      note("   ", "Marcos", "2026-12-15T00:00:00.000Z"), "stray", null,
+    ],
+  })
+  db.col("crm_tasks").set("bare", { ref: "TSK-75", title: "No notes", assigned_to: "Marcos", status: "not_started", due_date: "2026-12-17" })
+  db.col("crm_tasks").set("odd", { ref: "TSK-76", title: "Odd note", assigned_to: "Marcos", status: "not_started", due_date: "2026-12-18", comments: [note("x".repeat(2500), 7, "not a time")] })
+  db.col("crm_tasks").set("theirs", { ref: "TSK-77", title: "Someone else's", assigned_to: "Staff Person", status: "not_started", comments: [note("Progress: private to them.", "Staff Person", "2026-12-14T00:00:00.000Z")] })
+
+  const { tasks } = await listMyOpenTasks(workDeps(db), ME)
+  assert.deepEqual(tasks.map((t) => t.ref), ["TSK-74", "TSK-75", "TSK-76"], "only the caller's own tasks, as before")
+  const [held, bare, odd] = tasks
+  assert.deepEqual(held.latest_note, { text: "Progress: Next owner: Build coordinator, due 12-16.", author: "Marcos", at: "2026-12-14T15:40:00.000Z" })
+  assert.equal(held.description, "Fix the sign-in banner.", "the description is unchanged")
+  assert.equal(bare.latest_note, null)
+  // Anything longer than a whole note with its prefix is cut there. A missing author or time is null.
+  assert.deepEqual(odd.latest_note, { text: "x".repeat(LATEST_NOTE_MAX), author: null, at: null })
+
+  // End to end: a note written with add_task_note is the latest note my_open_tasks returns.
+  await addTaskNote(workDeps(db, { now: () => "2026-12-14T16:00:00.000Z" }), ME, { ref: "TSK-75", note: "Held by the build coordinator until 12-17.", skill_version: PUBLISHED })
+  const again = (await listMyOpenTasks(workDeps(db), ME, "TSK-75")).tasks
+  assert.deepEqual(again.map((t) => t.latest_note), [{ text: "Progress: Held by the build coordinator until 12-17.", author: "Marcos", at: "2026-12-14T16:00:00.000Z" }])
+  // The longest note add_task_note accepts comes back whole, prefix and all.
+  await addTaskNote(workDeps(db, { now: () => "2026-12-14T16:05:00.000Z" }), ME, { ref: "TSK-75", note: "y".repeat(NOTE_MAX), kind: "result", skill_version: PUBLISHED })
+  assert.equal((await listMyOpenTasks(workDeps(db), ME, "TSK-75")).tasks[0].latest_note?.text, `Result: ${"y".repeat(NOTE_MAX)}`)
 })
 
 test("working tools obey the switch and the hourly limit, writing nothing when refused", async () => {

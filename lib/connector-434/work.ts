@@ -247,6 +247,43 @@ export function draftRefusal(task: Record<string, unknown> | null, assignee: str
   return null
 }
 
+/** The most a note may hold (add_task_note). */
+export const NOTE_MAX = 2000
+/** The most of a latest note my_open_tasks returns: a whole note with its "Progress: " or "Result: " prefix. */
+export const LATEST_NOTE_MAX = NOTE_MAX + 20
+
+/**
+ * A task's latest note, as my_open_tasks returns it: the newest comment on the task with any text, whether written with
+ * add_task_note, Slack's `note` or the admin. A held-by or progress note lives there, not in the description, which no
+ * connector tool changes (founder, 2026-12-14, "Approved"). `author` is the name the comment carries; no address leaves.
+ */
+export interface LatestNote {
+  text: string
+  author: string | null
+  at: string | null
+}
+
+/**
+ * The newest of a task's comments that has text: the latest `created_at`, and of comments with none (or equal ones), the
+ * one stored last. Read from the task document itself, so listing tasks reads nothing more. Null when there is none.
+ */
+export function latestNoteOf(comments: unknown): LatestNote | null {
+  if (!Array.isArray(comments)) return null
+  let best: { note: LatestNote; time: number } | null = null
+  for (const c of comments) {
+    if (!c || typeof c !== "object") continue
+    const { content, author_name, created_at } = c as Record<string, unknown>
+    const text = typeof content === "string" ? content.trim() : ""
+    if (!text) continue
+    const parsed = typeof created_at === "string" ? Date.parse(created_at) : NaN
+    const time = Number.isFinite(parsed) ? parsed : -Infinity
+    if (best && time < best.time) continue
+    const author = typeof author_name === "string" && author_name.trim() ? author_name.trim() : null
+    best = { note: { text: text.slice(0, LATEST_NOTE_MAX), author, at: Number.isFinite(parsed) ? (created_at as string) : null }, time }
+  }
+  return best?.note ?? null
+}
+
 /** One of the caller's open tasks, as my_open_tasks returns it. */
 export interface OpenTaskRow {
   ref: string | null
@@ -258,6 +295,8 @@ export interface OpenTaskRow {
   due_date: string | null
   source: string | null
   has_draft: boolean
+  /** The task's latest note, or null (added 2026-12-14; every earlier field is unchanged). */
+  latest_note: LatestNote | null
 }
 
 /**
@@ -288,6 +327,7 @@ export function openTaskRows(docs: { id: string; data: Record<string, unknown> }
       due_date: s(data.due_date),
       source: s(data.source),
       has_draft: !!(data.reply_draft && typeof data.reply_draft === "object"),
+      latest_note: latestNoteOf(data.comments),
     }))
     .sort((x, y) => (x.due_date ?? "9999").localeCompare(y.due_date ?? "9999") || (x.ref ?? "").localeCompare(y.ref ?? ""))
     .slice(0, OPEN_TASKS_LIMIT)
@@ -517,7 +557,7 @@ export function checkNote(i: AddNoteInput, via?: Via): CheckedNote {
   if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
   const kind = i.kind === undefined || i.kind === "" ? "progress" : i.kind
   if (!(NOTE_KINDS as readonly string[]).includes(kind)) throw new WorkRefused(`kind is one of ${NOTE_KINDS.join(", ")}.`, "bad-input")
-  const note = text(i.note, "note", 2000, { min: 3 })
+  const note = text(i.note, "note", NOTE_MAX, { min: 3 })
   return { ref: r.ref, note, kind: kind as NoteKind, skillVersion: skillVersionOf(i.skill_version, via), hash: sha256(note) }
 }
 
