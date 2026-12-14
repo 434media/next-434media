@@ -85,9 +85,39 @@ Marketing tags come from [lib/mailchimp-tags.ts](../../../lib/mailchimp-tags.ts)
 only. The app is the sole authoritative writer; inventing a tag string
 elsewhere shows up as drift in reconciliation.
 
+## 7. Stop all, immediately before each send
+
+The founder's Stop all switch and the per-path send switches live in
+`crm_meta/agent_controls`. Read them uncached, immediately before each send,
+not once per batch:
+
+```ts
+import { readAgentControls, sendAllowed } from "@/lib/agent/controls"
+```
+
+An unreadable switch reads as stopped. A new send path is added to the send
+paths the switch covers, in the founder's lane, in the same pull request.
+
+## 8. Secure by default
+
+The checklist is 434-context's Contributor Standard §12. For a send path:
+
+- every gate above fails closed: an unreadable suppression list, consent
+  record, country or switch stops that recipient, never "proceed";
+- the path and its gates join the founder's lane in `.github/CODEOWNERS` in
+  the same pull request (lane 2: anything that sends);
+- an agent-callable send maps to a capability-register line that needs the
+  founder's yes (a send to people);
+- credentials are read by name at the point of use, never logged;
+- the tests include a refusal: a suppressed, unsubscribed, non-US cold or
+  stopped recipient gets nothing.
+
 ## Before shipping
 
 - [ ] Cold sends gated on the US allow-list (`coldOutreachGateForLead` / `isColdOutreachAllowed`)
+- [ ] Stop all and the path's send switch read immediately before each send; unreadable means stopped
+- [ ] Every gate fails closed, with a test for each refusal
+- [ ] The path is in the founder's lane in `.github/CODEOWNERS`
 - [ ] Suppression checked
 - [ ] Unsubscribe link present and verified end-to-end
 - [ ] Ledger dedupe on both read and write
