@@ -240,8 +240,8 @@ test("the pass: off reads nothing; proof and draft plan and write nothing", asyn
   const read = async () => {
     reads++
     const { tasks, approvals } = threeDecisions(INTAKE, "rejected", "tone")
-    const { now: _now, ...rest } = input({ tasks, approvals })
-    return rest
+    const all = input({ tasks, approvals })
+    return { skills: all.skills, tasks: all.tasks, entries: all.entries, approvals: all.approvals, exams: all.exams, pins: all.pins }
   }
   const off = await runScoutPass({ mode: async () => "off", read, now: () => NOW })
   assert.deepEqual([off.mode, off.note, reads], ["off", "off", 0])
@@ -253,12 +253,19 @@ test("the pass: off reads nothing; proof and draft plan and write nothing", asyn
 })
 
 test("guardrail: the scout's code calls no model, sends nothing and has no write path", () => {
+  const src = (f: string) => readFileSync(join(__dirname, "..", "agent", f), "utf8")
   for (const f of ["scout.ts", "scout-server.ts"]) {
-    const src = readFileSync(join(__dirname, "..", "agent", f), "utf8")
-    for (const banned of ["ai-gateway", "from \"ai\"", "generateText", "send-email", "sendApprovedEmail", "resend", "googleapis", "createDoc", "appendEntry", "putTask", ".set(", ".add(", ".update(", ".delete(", ".create("]) {
-      assert.ok(!src.toLowerCase().includes(banned.toLowerCase()), `${f} must not reference ${banned}`)
+    for (const banned of ["ai-gateway", "from \"ai\"", "generateText", "send-email", "sendApprovedEmail", "resend", "googleapis", "createDoc", "appendEntry", "putTask", "ledger-server", "runTransaction"]) {
+      assert.ok(!src(f).toLowerCase().includes(banned.toLowerCase()), `${f} must not reference ${banned}`)
     }
   }
+  // The reads: no Firestore write call of any kind.
+  for (const write of [".set(", ".add(", ".update(", ".delete(", ".create(", ".batch(", ".bulkWriter("]) {
+    assert.ok(!src("scout-server.ts").includes(write), `scout-server.ts must not call ${write}`)
+  }
+  // The decision is pure: it imports types, and the console's own pure functions, only.
+  const imports = src("scout.ts").split("\n").filter((l) => l.startsWith("import "))
+  for (const l of imports) assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"'), `scout.ts imports only types and ./review: ${l}`)
 })
 
 test("the cron: daily in vercel.json, so the watchdog watches it, and its route records under skill-scout", () => {

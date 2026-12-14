@@ -20,6 +20,7 @@ import {
   Play,
   Power,
   RefreshCw,
+  Telescope,
   X,
 } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
@@ -52,6 +53,18 @@ interface Console {
 const SKILL = "434-intake-qualification"
 const ASK_SKILL = "admin-ask"
 const POLI_SKILL = "chief-of-staff"
+const SCOUT_SKILL = "skill-scout"
+
+/** The skill scout's pass as the Agents page reads it (lib/agent/scout-server.ts scoutView): counts and codes, no words. */
+interface ScoutView {
+  mode: Mode
+  note: "off" | "proof" | "draft-not-built"
+  line: string
+  at?: string
+  counts?: { propose: number; waiting: number; gathering: number; held: number }
+  candidates: { skill: string; status: "propose" | "waiting" | "gathering" | "held"; triggers: { kind: string; code: string; count: number; windowDays: number }[]; missing: string[]; runs: number; owner: string | null }[]
+  truncated?: boolean
+}
 /** The Ask panel runs on Haiku, so its exam does too (lib/ask/limits.ts). */
 const ASK_EXAM_MODEL = ASK_MODEL
 const EXAM_STATE = { running: "Running", done: "Done", failed: "Failed", "timed-out": "Timed out" } as const
@@ -122,6 +135,27 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
     }
   }, [])
 
+  const [scout, setScout] = useState<ScoutView | null>(null)
+  const [scoutError, setScoutError] = useState<string | null>(null)
+  const [scoutBusy, setScoutBusy] = useState(false)
+  const loadScout = useCallback(async () => {
+    setScoutBusy(true)
+    try {
+      const res = await fetch("/api/admin/agent/scout", { cache: "no-store" })
+      const body = await res.json()
+      if (!res.ok) throw new Error(body.error ?? "The skill scout could not run")
+      setScout(body)
+      setScoutError(null)
+    } catch (e) {
+      setScoutError(e instanceof Error ? e.message : "The skill scout could not run")
+    } finally {
+      setScoutBusy(false)
+    }
+  }, [])
+  useEffect(() => {
+    void loadScout()
+  }, [loadScout])
+
   const load = useCallback(async () => {
     try {
       const res = await fetch("/api/admin/review", { cache: "no-store" })
@@ -156,6 +190,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
     if (r.ok) say("success", done)
     else say("error", String(r.body.error ?? "The switch could not be changed"))
     await load()
+    if ("scoutMode" in change || change.action) void loadScout()
   }
 
   async function runPoli() {
@@ -253,6 +288,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
             <ControlsBar data={data} busy={busy} onControls={controls} onPin={() => pinLatest()} onExam={runExam} />
             <AskBar data={data} busy={busy} onControls={controls} onPin={() => pinLatest(ASK_SKILL)} onExam={(m) => runExam(m, "admin-ask")} />
             <PoliBar data={data} busy={busy} onControls={controls} onRun={() => void runPoli()} onPin={() => void pinLatest(POLI_SKILL)} onUnpin={() => void unpinPoli()} />
+            <ScoutBar data={data} scout={scout} error={scoutError} busy={busy || scoutBusy} onControls={controls} onRun={() => void loadScout()} />
 
             <ConsoleView data={data} exams={examReports} onLoadExams={loadExams} onOpenExam={(r) => setExam(examView(r))} />
           </>
@@ -444,6 +480,87 @@ function PoliBar({ data, busy, onControls, onRun, onPin, onUnpin }: { data: Cons
           <Play className="w-3.5 h-3.5" /> Run now
         </button>
       </div>
+    </div>
+  )
+}
+
+const SCOUT_STATUS = { propose: "Would propose", waiting: "Waits for room", gathering: "Keep gathering evidence", held: "Held" } as const
+const MISSING = { executions: "runs", failures: "failures", tests: "tests", safeguards: "a safeguard", owner: "an owner" } as Record<string, string>
+
+/** One trigger in plain words: what crossed the line, how many times, in how many days. */
+function triggerText(t: ScoutView["candidates"][number]["triggers"][number]): string {
+  if (t.kind === "reason") {
+    const [decision, code] = t.code.split(":")
+    return `${decision === "approved" && code === "edited" ? "Edited, then approved" : `Rejected for ${code}`} ${t.count}× in ${t.windowDays} days`
+  }
+  if (t.kind === "exam") return `${t.count} exam case${t.count === 1 ? "" : "s"} fail on the pinned version`
+  return `Failed, ${t.code}, ${t.count}× in ${t.windowDays} days`
+}
+
+/**
+ * The skill scout's row (V1 item 5, slice 1): its mode, what it would propose, and Run now. Rules only, no model call;
+ * it never changes a skill and, in this slice, writes nothing in any mode. Off at merge. Draft is not built yet: its
+ * writes (the Scout row in To do, the Today line) come with slice 2, and Draft waits for Polí's cut-over.
+ */
+function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Console; scout: ScoutView | null; error: string | null; busy: boolean; onControls: (c: Record<string, unknown>, done: string) => void; onRun: () => void }) {
+  const mode = data.controls.skills[SCOUT_SKILL] ?? "off"
+  const running = scout?.mode ?? "off"
+  const counts = scout?.counts
+  return (
+    <div className="mb-4 rounded-xl border border-neutral-200 bg-white px-4 py-3">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center">
+        <div className="flex items-center gap-2 lg:w-56">
+          <Telescope className="w-4 h-4 text-neutral-500" />
+          <div>
+            <div className="text-sm font-medium">Skill scout</div>
+            <div className="text-xs text-neutral-500">{data.controls.stopped ? "Off while agents are stopped" : running === mode ? "Daily, rules only" : "Off on this deployment"}</div>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 flex-1">
+          <div role="radiogroup" aria-label="Skill scout mode" className="flex gap-1 rounded-lg border border-neutral-200 p-0.5">
+            {(["off", "proof", "draft"] as const).map((m) => (
+              <button key={m} role="radio" aria-checked={mode === m} disabled={busy || m === "draft"} onClick={() => onControls({ scoutMode: m }, `The skill scout is now ${m}.`)} title={m === "off" ? "The scout reads nothing" : m === "proof" ? "The scout reports here what it would propose, and writes nothing" : "Not built yet: Draft comes after Polí's cut-over"} className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-40 ${mode === m ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}>
+                {m}
+              </button>
+            ))}
+          </div>
+          <span className="text-xs text-neutral-500">Reads the log and says which skill needs work, with its evidence; never changes a skill, calls a model or sends.</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {counts ? (
+            <span className="text-xs text-neutral-700 tabular-nums" title={scout?.at ? `Read ${when(scout.at)}. Nothing was written.` : undefined}>
+              <span className="font-medium text-neutral-900">Would propose {counts.propose}</span>
+              {counts.waiting ? ` · ${counts.waiting} waiting` : ""} · {counts.gathering} gathering evidence{counts.held ? ` · ${counts.held} held` : ""}
+            </span>
+          ) : (
+            <span className="text-xs text-neutral-500">{error ?? (scout ? "Off: nothing read" : "Reading…")}</span>
+          )}
+          <button disabled={busy || running === "off"} onClick={onRun} className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40">
+            <Play className="w-3.5 h-3.5" /> Run now
+          </button>
+        </div>
+      </div>
+      {counts && error && <p className="mt-2 text-xs text-red-700">{error}</p>}
+      {scout?.truncated && <p className="mt-2 text-xs text-neutral-500">A read reached its limit, so the counts may be low.</p>}
+      {!!scout?.candidates.length && (
+        <details className="mt-3 border-t border-neutral-100 pt-2">
+          <summary className="cursor-pointer text-xs font-medium text-neutral-700">What it found ({scout.candidates.length})</summary>
+          <ul className="mt-2 divide-y divide-neutral-100">
+            {scout.candidates.map((c) => (
+              <li key={c.skill} className="flex flex-col gap-1 py-2 sm:flex-row sm:items-start sm:gap-3">
+                <div className="flex items-center gap-2 sm:w-64 min-w-0">
+                  <span className="truncate font-mono text-xs text-neutral-900">{c.skill}</span>
+                  <Pill tone={c.status === "propose" ? "amber" : "neutral"}>{SCOUT_STATUS[c.status]}</Pill>
+                </div>
+                <div className="flex-1 text-xs text-neutral-600">
+                  {c.triggers.map(triggerText).join("; ")}. {c.runs} run{c.runs === 1 ? "" : "s"} in 28 days{c.owner ? `; owner ${c.owner}` : ""}.
+                  {c.missing.length ? <span className="text-neutral-500"> Missing: {c.missing.map((m) => MISSING[m] ?? m).join(", ")}.</span> : null}
+                </div>
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
     </div>
   )
 }

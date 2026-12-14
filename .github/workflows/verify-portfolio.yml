@@ -198,6 +198,9 @@ jobs:
       - run: tsx --test lib/__tests__/today.test.ts
       # Polí slice 1 (2026-11-21): the rule pass on the sweep, its founder-owned tasks and ledger entries, no duplicates.
       - run: tsx --test lib/__tests__/poli.test.ts
+      # The skill scout, slice 1 (V1 item 5, 2026-12-14): each threshold, the evidence, the cap, the hold, the six initial
+      # priorities, the switch, the daily cron, and that the pass writes nothing and calls no model.
+      - run: tsx --test lib/__tests__/skill-scout.test.ts
       # To do = one work area (2026-12-08): Mine lists every open task assigned to the viewer, whoever opened it, once.
       - run: tsx --test lib/__tests__/todo-mine.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
