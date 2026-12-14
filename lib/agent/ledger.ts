@@ -179,6 +179,8 @@ export const GENESIS = "genesis"
 const ID = /^[A-Za-z0-9][A-Za-z0-9_.:~-]{0,199}$/
 const HEX64 = /^[a-f0-9]{64}$/
 const ACTOR = /^(system|founder|skill:[a-z0-9-]{1,64}|member:[A-Za-z0-9_-]{1,64})$/
+/** Whether a string is in the ledger's actor form, so other records can stamp who wrote them in the same words. */
+export const isLedgerActor = (s: string): boolean => ACTOR.test(s)
 const CODE = /^[a-z0-9][a-z0-9-]{1,39}$/
 const REF_KEYS = ["activity", "approval", "run", "message", "decision", "event", "record"] as const
 const HASH_KEYS = ["input", "draft", "approval", "sent"] as const
