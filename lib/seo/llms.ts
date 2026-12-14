@@ -26,7 +26,7 @@ const SITE = "https://www.434media.com"
 
 // Master 8.1: "Marcos Resendez is the founder of 434 MEDIA".
 const FACTS = [
-  `- Headquarters: 816 Camaron St., Suite 1.11, San Antonio, TX 78212`,
+  `- Headquarters: 8533 Fairhaven St., Ste 2D, San Antonio, TX 78229`,
   `- Contact: build@434media.com, or ${SITE}/contact to start a production`,
   `- Founder: Marcos Resendez`,
   `- Motto: ${BRAND_RECORDS.mottoPlain}`,
