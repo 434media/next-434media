@@ -124,6 +124,11 @@ export function checkTaskPut(body: unknown): TaskPut {
   if (Object.prototype.hasOwnProperty.call(body, "comments")) {
     throw new TaskPutRefused("comments cannot be saved whole; send one comment operation: comment.add, comment.edit or comment.delete")
   }
+  for (const k of Object.keys(body)) {
+    // Firestore's update() reads "a.b" as a path into a map, which would reach a system field or a next_owner stamp
+    // past every check below. A task save names whole fields only.
+    if (k.includes(".") || k.startsWith("__")) throw new TaskPutRefused(`${k} is not a task field; a save names whole fields`)
+  }
   for (const k of TASK_SYSTEM_FIELDS) {
     if (Object.prototype.hasOwnProperty.call(body, k)) throw new TaskPutRefused(`${k} is set by the system, not by a task save`)
   }
@@ -147,6 +152,22 @@ const sameEmail = (a: unknown, b: string) =>
  * survives, a note added since included. Returns the new array and the added or edited comment. Throws TaskPutRefused:
  * 404 when the comment is not there, 403 when it is someone else's. Other comments are kept exactly as stored.
  */
+/**
+ * The comments a new task is created with, each written as the session's own: only the text and mentions are taken
+ * from the browser, so nobody can create a comment in someone else's name (the author alone edits or deletes it).
+ * Entries without text are dropped.
+ */
+export function firstComments(raw: unknown, author: CommentAuthor, ctx: { now: string; newId: () => string }): TaskComment[] {
+  if (!Array.isArray(raw)) return []
+  let list: TaskComment[] = []
+  for (const c of raw.slice(0, 50)) {
+    if (!isObject(c) || typeof c.content !== "string" || !c.content.trim()) continue
+    const op: CommentOp = { op: "add", content: commentText(c.content, "comments[].content"), mentions: cleanMentions(Array.isArray(c.mentions) ? c.mentions : undefined) }
+    list = applyCommentOp(list, op, author, ctx).comments
+  }
+  return list
+}
+
 export function applyCommentOp(
   stored: unknown,
   op: CommentOp,

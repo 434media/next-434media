@@ -58,7 +58,7 @@ export interface NextOwner {
   agent?: string
   name?: string
   person_id?: string
-  /** True when the linked Person was private when it was set: only the founder sees who it is. */
+  /** True when the linked Person was not visible to every staff member when it was set: only the founder sees who it is. */
   person_private?: boolean
   set_by: string
   set_at: string
@@ -190,7 +190,8 @@ export const agentLabel = (id: string): string => AGENT_LABELS[id] ?? id
  * The words for who acts next, or null when the owner does (no pill). A linked private Person is named only to the
  * founder; anyone else sees "Someone outside 434".
  */
-export function nextOwnerLabel(n: NextOwner | undefined | null, viewer: { founder?: boolean } = {}): string | null {
+export function nextOwnerLabel(raw: unknown, viewer: { founder?: boolean } = {}): string | null {
+  const n = normalizeNextOwner(raw)
   if (!n) return null
   if (n.kind === "agent") return n.agent ? agentLabel(n.agent) : null
   if (n.kind === "person") {
@@ -201,7 +202,9 @@ export function nextOwnerLabel(n: NextOwner | undefined | null, viewer: { founde
 }
 
 /** A stored value as a viewer may see it: a private Person's name and id are removed for anyone but the founder. */
-export function nextOwnerForViewer(n: NextOwner | undefined | null, viewer: { founder?: boolean } = {}): NextOwner | undefined {
+export function nextOwnerForViewer(raw: unknown, viewer: { founder?: boolean } = {}): NextOwner | undefined {
+  // Read back first, so only the keys its kind carries ever leave the server, whatever is stored.
+  const n = normalizeNextOwner(raw)
   if (!n) return undefined
   if (n.kind === "person" && n.person_private && viewer.founder !== true) {
     const { person_id: _p, ...rest } = n

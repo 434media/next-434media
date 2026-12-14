@@ -205,7 +205,7 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
   const [controls, byRef, ...reads] = await Promise.all([
     deps.controls(),
     // One task is read by its reference too, so a closed one beyond the list's cap is still found.
-    want ? deps.tasksWhere("ref", want, 3) : Promise.resolve([]),
+    want && offered ? deps.tasksWhere("ref", want, 3) : Promise.resolve([]),
     deps.tasksWhere("assigned_to", caller.assignee, TASK_READ_CAP + 1),
     ...sources.map((src) => deps.tasksWhere("source", src, TASK_READ_CAP + 1)),
   ])
@@ -214,15 +214,17 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
   const founder = caller.actor === "founder"
   const deferred = deferredCount(listed, caller.assignee, sources, f)
   let page: OpenTaskPage
-  if (ref) {
+  if (ref && offered) {
+    // The one-row read (any status, the whole description, the notes) comes with the 1.11.0 floor, like the tools that
+    // act on it; below it a ref reads one open row exactly as before.
     const one = [...new Map([...byRef, ...listed].map((d) => [d.id, d])).values()]
-      .filter(({ data }) => want !== null && data.ref === want && isListedFor(data, caller.assignee, sources) && (offered || OPEN(data.status)) && (!f || matchesNextOwner(data, f)))
+      .filter(({ data }) => want !== null && data.ref === want && isListedFor(data, caller.assignee, sources) && (!f || matchesNextOwner(data, f)))
       .map(({ id, data }) => taskDetailRow(id, data, { founder }))
     page = { total_open: one.length, returned: one.length, left_out: 0, tasks: one }
     const closed = one.filter((t) => t.status === "completed" || t.status === "deferred")
     if (closed.length) page.notice = `${closed.map((t) => `${t.ref ?? t.id} is ${t.status}`).join("; ")}: not open, read here whole.`
   } else {
-    page = openTaskPage(openTaskRows(listed, caller.assignee, undefined, sources, { founder, filter: f }), cursor || undefined, readCapped, f)
+    page = openTaskPage(openTaskRows(listed, caller.assignee, ref || undefined, sources, { founder, filter: f }), cursor || undefined, readCapped, f)
   }
   await withOpportunityRefs(deps, page.tasks)
   const { tasks, ...counts } = page

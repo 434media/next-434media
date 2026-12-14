@@ -1134,10 +1134,10 @@ test("update_task: a new description needs the hash of the text read whole; oppo
   const linked = await updateConnectorTask(d(), ME, upd("TSK-1", { opportunity: "OPP-1045" }))
   assert.deepEqual(linked.changes.map((c) => c.field), ["opportunity_id", "client_id", "client_name"])
   assert.equal(task(db, "t1").opportunity_id, "c1")
-  assert.equal(task(db, "t1").client_id, null)
+  assert.equal(task(db, "t1").client_id, undefined)
   assert.deepEqual((await listMyOpenTasks(taskDeps(db), ME)).tasks[0].opportunity, { id: "c1", ref: "OPP-1045" })
   await updateConnectorTask(d(), ME, upd("TSK-1", { opportunity: "" }))
-  assert.equal(task(db, "t1").opportunity_id, null)
+  assert.equal(task(db, "t1").opportunity_id, undefined)
 
   await updateConnectorTask(d(), ME, upd("TSK-1", { web_links: ["https://github.com/434media/x", "https://github.com/434media/x"], brand: TASK_BRANDS[0] }))
   assert.deepEqual(task(db, "t1").web_links, ["https://github.com/434media/x"])
@@ -1271,6 +1271,12 @@ test("my_open_tasks with a ref reads the task whole, whatever its status: full d
   // Not another person's task, and below the floor only an open one, as before.
   assert.equal((await listMyOpenTasks(taskDeps(db), ME, "TSK-2")).total_open, 0)
   assert.equal((await listMyOpenTasks(workDeps(db), ME, "TSK-1")).total_open, 0)
+  // Below the floor an open row read by ref has the list's shape: no whole description, hash or notes.
+  db.col("crm_tasks").set("t3", { ref: "TSK-3", title: "Open", assigned_to: ME.assignee, status: "not_started", description })
+  const old = (await listMyOpenTasks(workDeps(db), ME, "TSK-3")).tasks[0] as unknown as Record<string, unknown>
+  assert.equal(old.ref, "TSK-3")
+  assert.ok(!("description_hash" in old) && !("notes" in old))
+  assert.ok(String(old.description).length < 3000)
 })
 
 test("create_task from the floor: next_owner (stamped), web_links and assistant; the older writes keep the assistant", async () => {
@@ -1331,3 +1337,11 @@ test("lib/next-owner.ts, pure: check, stamp, same, and what a viewer sees of a p
   assert.equal(normalizeNextOwner({ kind: "agent" }), undefined)
   assert.equal(normalizeNextOwner("build-coordinator"), undefined)
 })
+
+test("mergeDoc replaces each named field whole, so a new next_owner keeps none of the old one's keys", () => {
+  // Firestore's `merge: true` merges a map key by key: a private Person's name and id would outlive a new agent value.
+  const src = readFileSync("lib/agent/ledger-server.ts", "utf8")
+  assert.match(src, /t\.set\(db\.collection\(collection\)\.doc\(id\), data, \{ mergeFields: Object\.keys\(data\)/)
+  assert.doesNotMatch(src, /merge: true \}\)/)
+})
+

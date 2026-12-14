@@ -7,6 +7,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { TASK_OWNER_FIELDS, TASK_SYSTEM_FIELDS } from "../admin-roles"
 import {
+  firstComments,
   COMMENT_MAX,
   SaveStepFailed,
   TaskPutRefused,
@@ -19,7 +20,7 @@ import {
   type CommentOp,
   type SaveDeps,
 } from "../task-comments"
-import { NextOwnerRefused, checkNextOwnerInput } from "../next-owner"
+import { NextOwnerRefused, checkNextOwnerInput, nextOwnerForViewer, nextOwnerLabel } from "../next-owner"
 import type { TaskComment } from "../../types/crm-types"
 
 const MARCOS = { name: "Marcos Resendez", email: "marcos@example.test" }
@@ -273,3 +274,35 @@ test("a failed first write is not a step failure: nothing was saved, and the ste
   await assert.rejects(runFieldSave(planFieldSave({ title: "x", status: "completed" }, "not_started"), s.deps), (e: unknown) => !(e instanceof SaveStepFailed))
   assert.deepEqual(s.calls, ["update"])
 })
+
+test("a field save names whole fields: a dotted path into a system field or a next_owner stamp is refused", () => {
+  for (const k of ["next_owner.person_private", "next_owner.set_by", "sent.at", "security.severity", "title.x", "__name__"]) {
+    assert.throws(() => checkTaskPut({ id: "t1", [k]: "x" }), (e: unknown) => e instanceof TaskPutRefused && e.status === 400 && e.message.includes(k), k)
+  }
+})
+
+test("a new task's first comments are written as the session's own, whatever author the browser sent", () => {
+  let n = 0
+  const out = firstComments(
+    [{ id: "x", content: " Hello ", author_email: AUDREY.email, author_name: "Audrey", created_at: T0, mentions: ["AUDREY@example.test", "nope"] }, { content: "  " }, "junk"],
+    MARCOS,
+    { now: T1, newId: () => `c${++n}` },
+  )
+  assert.equal(out.length, 1)
+  assert.equal(out[0].author_email, MARCOS.email)
+  assert.equal(out[0].id, "c1")
+  assert.equal(out[0].created_at, T1)
+  assert.equal(out[0].content, "Hello")
+  assert.deepEqual(out[0].mentions, [AUDREY.email])
+  assert.deepEqual(firstComments(undefined, MARCOS, { now: T1, newId: () => "c" }), [])
+})
+
+test("a stored next_owner leaves the server with only the keys its kind carries", () => {
+  // A value merged badly in the past (an agent still carrying a private Person's name) shows as the agent alone.
+  const stored = { kind: "agent", agent: "chief-of-staff", name: "Private Name", person_id: "p1", person_private: true, set_by: "founder", set_at: T0 }
+  const shown = nextOwnerForViewer(stored, {})
+  assert.deepEqual(shown, { kind: "agent", agent: "chief-of-staff", set_by: "founder", set_at: T0 })
+  assert.equal(nextOwnerLabel(stored, {}), "Polí")
+  assert.equal(nextOwnerForViewer({ kind: "nope", set_by: "founder", set_at: T0 }, {}), undefined)
+})
+

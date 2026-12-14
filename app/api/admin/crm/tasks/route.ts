@@ -16,7 +16,7 @@ import {
   deleteMasterListItem,
   isTaskMigrationCompleted,
 } from "@/lib/firestore-crm"
-import { SaveStepFailed, TaskPutRefused, applyCommentOp, checkTaskPut, planFieldSave, runFieldSave, taskForViewer } from "@/lib/task-comments"
+import { SaveStepFailed, TaskPutRefused, applyCommentOp, checkTaskPut, firstComments, planFieldSave, runFieldSave, taskForViewer } from "@/lib/task-comments"
 import { NextOwnerRefused, normalizeNextOwner, sameNextOwner } from "@/lib/next-owner"
 import { resolveNextOwner } from "@/lib/next-owner-server"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
@@ -32,6 +32,11 @@ async function requireAdmin() {
     return { error: "Forbidden: Admin access required", status: 403 as const }
   }
   return { session }
+}
+
+/** The session as a comment's author: the only author a comment written through this route can have. */
+function commentAuthorOf(session: User) {
+  return { name: session.name, email: session.email, ...(session.picture ? { avatar: session.picture } : {}) }
 }
 
 /** Whether the viewer is the founder: only the founder sees who a private Person is on a task's next owner. */
@@ -112,12 +117,13 @@ export async function POST(request: NextRequest) {
       tags: body.tags || [],
       web_links: body.web_links || [],
       attachments: body.attachments || [],
-      comments: body.comments || [],
+      comments: firstComments(body.comments, commentAuthorOf(authResult.session), { now: new Date().toISOString(), newId: randomUUID }),
       tagged_users: body.tagged_users || [],
     })
 
     return NextResponse.json({ success: true, task: taskForViewer(task, await isFounderViewer(authResult.session)), id: task.id }, { status: 201 })
   } catch (error) {
+    if (error instanceof TaskPutRefused) return NextResponse.json({ error: error.message }, { status: error.status })
     console.error("Error creating task:", error)
     return NextResponse.json({ error: "Failed to create task" }, { status: 500 })
   }
@@ -140,7 +146,7 @@ export async function PUT(request: NextRequest) {
       // Applied to the stored comments in a transaction, so a note added since the drawer loaded survives. The author
       // is the session; only they may edit or delete their comment.
       const op = put.op
-      const author = { name: session.name, email: session.email, ...(session.picture ? { avatar: session.picture } : {}) }
+      const author = commentAuthorOf(session)
       const now = new Date().toISOString()
       const done = await changeUnifiedTaskComments(put.id, (stored) => applyCommentOp(stored, op, author, { now, newId: randomUUID }))
       if (!done) return NextResponse.json({ error: "Task not found" }, { status: 404 })
@@ -191,6 +197,10 @@ export async function PUT(request: NextRequest) {
     if (!migrated) {
       const masterListItem = await getMasterListItemById(id)
       if (masterListItem) {
+        // The legacy list has no next owner; refuse rather than answer as if it were saved.
+        if (Object.prototype.hasOwnProperty.call(updates, "next_owner")) {
+          return NextResponse.json({ error: "Who acts next can be set only after the task migration" }, { status: 400 })
+        }
         const masterListUpdates = mapToMasterListUpdates(updates)
         await updateMasterListItem(id, masterListUpdates)
         return NextResponse.json({

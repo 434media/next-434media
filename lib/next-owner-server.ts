@@ -28,13 +28,16 @@ export async function readNextOwnerRules(): Promise<NextOwnerRules> {
 }
 
 /**
- * Whether the linked Person is private, after checking the setter may see it. A Person that does not exist and one the
- * setter may not see get the same refusal, so the refusal says nothing about a private record.
+ * Whether the linked Person must be hidden from other viewers, after checking the setter may see it. Any Person not
+ * visible to every staff member (restricted or private) counts: a task can be read by people who may not open that
+ * record, so only the founder is shown who it is. That over-hides a restricted Person from full admins, which fails
+ * safe. A Person that does not exist and one the setter may not see get the same refusal, so the refusal says nothing
+ * about a hidden record.
  */
 export async function linkedPersonPrivate(personId: string, viewer: VisibilityViewer): Promise<boolean> {
   const person = await getPerson(personId).catch(() => null)
   if (!person || !canSee(person, viewer)) throw new NextOwnerRefused("next_owner.person_id names no People record you can see")
-  return effectiveVisibility(person) === "private"
+  return effectiveVisibility(person) !== "business"
 }
 
 export interface ResolveNextOwnerInput {
