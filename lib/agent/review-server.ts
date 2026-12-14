@@ -24,6 +24,7 @@ import { DISMISSED_SENDERS_COLLECTION, senderDomain } from "./solicitation"
 import { DISMISS_REASON_CODE, REASON_CODES, WEEK_MS, arrivalActivityId, costSummary, groupReasons, handoffWaits, reviewItem, runSummary, sortQueue, type ReviewItem, type StoredApproval } from "./review"
 import { costSince, todayBrief } from "./today"
 import { POLI_SKILL } from "./poli"
+import { SCOUT_SKILL } from "./scout"
 import type { Activity, Organization } from "../../types/core-model"
 import type { Viewer } from "../core-model/read"
 
@@ -485,10 +486,11 @@ export async function readStoredControls(): Promise<AgentControls> {
   return parseControls((await (await controlsRef()).get()).data())
 }
 
-/** Sets intake's mode and its send flag, Polí's mode, the Ask panel's on/off, and resumes after a stop. A stop goes through `stopAgents`. */
-export async function setControls(change: { intakeMode?: SkillMode; intakeSends?: boolean; ask?: boolean; poliMode?: SkillMode; resume?: boolean }, now = new Date().toISOString()): Promise<AgentControls> {
+/** Sets intake's mode and its send flag, Polí's and the skill scout's modes, the Ask panel's on/off, and resumes after a stop. A stop goes through `stopAgents`. */
+export async function setControls(change: { intakeMode?: SkillMode; intakeSends?: boolean; ask?: boolean; poliMode?: SkillMode; scoutMode?: SkillMode; resume?: boolean }, now = new Date().toISOString()): Promise<AgentControls> {
   if (change.intakeMode !== undefined && !(SKILL_MODES as readonly string[]).includes(change.intakeMode)) throw new Error("Unknown mode")
   if (change.poliMode !== undefined && !(SKILL_MODES as readonly string[]).includes(change.poliMode)) throw new Error("Unknown mode")
+  if (change.scoutMode !== undefined && !(SKILL_MODES as readonly string[]).includes(change.scoutMode)) throw new Error("Unknown mode")
   const ref = await controlsRef()
   const { getDb } = await import("../firebase-admin")
   await getDb().runTransaction(async (t) => {
@@ -497,6 +499,7 @@ export async function setControls(change: { intakeMode?: SkillMode; intakeSends?
     const sends = { ...((cur?.sends as Record<string, unknown>) ?? {}) }
     if (change.intakeMode !== undefined) skills[INTAKE_SKILL] = change.intakeMode
     if (change.poliMode !== undefined) skills[POLI_SKILL] = change.poliMode
+    if (change.scoutMode !== undefined) skills[SCOUT_SKILL] = change.scoutMode
     if (change.intakeSends !== undefined) sends.intake_reply = change.intakeSends
     // A document that never existed starts stopped (fails closed); only an explicit resume clears it.
     const stopped = change.resume ? false : typeof cur?.stopped === "boolean" ? cur.stopped : true

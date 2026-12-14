@@ -24,10 +24,14 @@ export const CRM_TASKS = "crm_tasks"
 /** The most open tasks one pass reads; more is reported, never silently cut. */
 export const POLI_READ_LIMIT = 2000
 
-/** Polí's mode now. Never cached. */
-export async function readPoliMode(env: Record<string, string | undefined> = process.env, readStored?: () => Promise<unknown>): Promise<PoliMode> {
+/**
+ * A rules-only skill's mode here: Polí's and the skill scout's (lib/agent/scout-server.ts). Never cached. Production
+ * reads the kill switch; a staging preview reads staging's (neither skill sends, and staging holds made-up data only);
+ * anything else is off.
+ */
+export async function readRuleSkillMode(skill: string, env: Record<string, string | undefined> = process.env, readStored?: () => Promise<unknown>): Promise<PoliMode> {
   const de = deployEnv(env)
-  if (de === "production") return skillMode(await readAgentControls(readStored, env), POLI_SKILL)
+  if (de === "production") return skillMode(await readAgentControls(readStored, env), skill)
   const check = checkAuthProject(env)
   if (de !== "preview" || !check.ok || check.projectId === null) return "off"
   try {
@@ -37,10 +41,15 @@ export async function readPoliMode(env: Record<string, string | undefined> = pro
         const { getDb } = await import("../firebase-admin")
         return (await getDb().collection(AGENT_CONTROLS_DOC.collection).doc(AGENT_CONTROLS_DOC.id).get()).data()
       })
-    return skillMode(parseControls(await read()), POLI_SKILL)
+    return skillMode(parseControls(await read()), skill)
   } catch {
     return "off"
   }
+}
+
+/** Polí's mode now. Never cached. */
+export async function readPoliMode(env: Record<string, string | undefined> = process.env, readStored?: () => Promise<unknown>): Promise<PoliMode> {
+  return readRuleSkillMode(POLI_SKILL, env, readStored)
 }
 
 /** A Firestore Timestamp, a Date, a number or a string, as ISO; null when unreadable. */

@@ -13,6 +13,8 @@ export const maxDuration = 60
  * POST { intakeMode?: "off" | "proof" | "draft", intakeSends?: boolean } → sets intake's mode and its send flag.
  * POST { ask: boolean } → turns the Ask panel on or off (lib/ask/). Off at merge; a stop turns it off too.
  * POST { poliMode?: "off" | "proof" | "draft" } → sets Polí's rule pass (lib/agent/poli.ts). Off at merge.
+ * POST { scoutMode?: "off" | "proof" } → sets the skill scout (lib/agent/scout.ts; V1 item 5). Off at merge. Draft is
+ *                                      refused until its writes are built (slice 2) and Polí's cut-over has passed.
  */
 export async function GET() {
   const auth = await requireFounder("GET /api/admin/agent/controls")
@@ -24,7 +26,7 @@ export async function GET() {
 export async function POST(req: Request) {
   const auth = await requireFounder("POST /api/admin/agent/controls")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
-  let body: { action?: unknown; intakeMode?: unknown; intakeSends?: unknown; ask?: unknown; poliMode?: unknown }
+  let body: { action?: unknown; intakeMode?: unknown; intakeSends?: unknown; ask?: unknown; poliMode?: unknown; scoutMode?: unknown }
   try {
     body = await req.json()
   } catch {
@@ -37,12 +39,14 @@ export async function POST(req: Request) {
       console.warn(`[POST /api/admin/agent/controls] STOP: ${out.cancelled.length} cancelled, ${out.reconcile.length} to reconcile`)
       return NextResponse.json({ stopped: true, ...out, controls: await server.readStoredControls() })
     }
-    const change: { intakeMode?: "off" | "proof" | "draft"; intakeSends?: boolean; ask?: boolean; poliMode?: "off" | "proof" | "draft"; resume?: boolean } = {}
+    const change: { intakeMode?: "off" | "proof" | "draft"; intakeSends?: boolean; ask?: boolean; poliMode?: "off" | "proof" | "draft"; scoutMode?: "off" | "proof"; resume?: boolean } = {}
     if (body.action === "resume") change.resume = true
     if (body.intakeMode === "off" || body.intakeMode === "proof" || body.intakeMode === "draft") change.intakeMode = body.intakeMode
     if (typeof body.intakeSends === "boolean") change.intakeSends = body.intakeSends
     if (typeof body.ask === "boolean") change.ask = body.ask
     if (body.poliMode === "off" || body.poliMode === "proof" || body.poliMode === "draft") change.poliMode = body.poliMode
+    if (body.scoutMode === "draft") return NextResponse.json({ error: "The skill scout's Draft is not built yet; Proof reports what it would propose" }, { status: 400 })
+    if (body.scoutMode === "off" || body.scoutMode === "proof") change.scoutMode = body.scoutMode
     if (!Object.keys(change).length) return NextResponse.json({ error: "Nothing to change" }, { status: 400 })
     return NextResponse.json({ controls: await server.setControls(change) })
   } catch (e) {

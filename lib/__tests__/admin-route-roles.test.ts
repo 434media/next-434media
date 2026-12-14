@@ -407,7 +407,7 @@ const OUTSIDE: Record<string, Outside> = {
   "cron/ga4-snapshot GET": CRON, "cron/google-contacts-sync GET": CRON, "cron/instagram-snapshot GET": CRON,
   "cron/lead-followup-digest GET": CRON, "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
   "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON, "cron/stale-opportunity-alert GET": CRON,
-  "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
+  "cron/skill-scout GET": CRON, "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
   "contact-form POST": HUMAN, "lead-with-ops/feedback POST": HUMAN, "newsletter POST": HUMAN,
   "public/contact-form POST": HUMAN, "public/email-signup POST": HUMAN, "public/painpoint-intake POST": HUMAN,
   "sdoh-impact-report POST": HUMAN, "sdoh-newsletter POST": HUMAN, "thefeed-newsletter POST": HUMAN,
