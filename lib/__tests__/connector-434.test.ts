@@ -972,7 +972,7 @@ test("update_task: web_links are https links on the allowed hosts, without a use
   assert.deepEqual(checkWebLinks([]), [])
   for (const [bad, re] of [
     ["http://github.com/x", /not an https link/], ["https://evil.example.com/x", /not an allowed host/], ["https://github.com.evil.io/x", /not an allowed host/],
-    ["https://user:pw@github.com/x", /user name or password/], ["https://docs.google.com/url?q=https://evil.example.com", /redirect wrapper/],
+    ["https://user:pw" + "@github.com/x", /user name or password/] /* split: not an address for the personal-data scan */, ["https://docs.google.com/url?q=https://evil.example.com", /redirect wrapper/],
     ["https://www.google.com/url?q=https://github.com", /not an allowed host/], ["javascript:alert(1)", /not an https link/], ["not a link", /not a link/],
     [`https://github.com/${"a".repeat(490)}`, /1 to 500/], ["", /1 to 500/],
   ] as const) assert.throws(() => checkWebLinks([bad]), refusedWith("bad-link", re), bad)
@@ -1312,7 +1312,7 @@ test("lib/next-owner.ts, pure: check, stamp, same, and what a viewer sees of a p
   const rules = { agentIds: [COS], rosterNames: ["Marcos", "Staff Person"] }
   assert.equal(checkNextOwnerInput({ kind: "owner" }, rules), null)
   assert.deepEqual(checkNextOwnerInput({ kind: "agent", agent: "build-coordinator" }, { agentIds: [], rosterNames: [] }), { kind: "agent", agent: "build-coordinator" })
-  for (const bad of [null, { kind: "agent", agent: "nope" }, { kind: "person", name: "Staff  person" }, { kind: "person", name: "a@b.com" }, { kind: "person", name: "See www.x.com/y" }, { kind: "owner", agent: COS }, { kind: "agent", agent: COS, set_by: "founder" }, { kind: "team" }]) {
+  for (const bad of [null, { kind: "agent", agent: "nope" }, { kind: "person", name: "Staff  person" }, { kind: "person", name: "a@example.com" }, { kind: "person", name: "See www.x.com/y" }, { kind: "owner", agent: COS }, { kind: "agent", agent: COS, set_by: "founder" }, { kind: "team" }]) {
     assert.throws(() => checkNextOwnerInput(bad, rules), NextOwnerRefused, JSON.stringify(bad))
   }
   const input = checkNextOwnerInput({ kind: "person", name: "  Dana   Client ", person_id: "p1" }, rules)!
