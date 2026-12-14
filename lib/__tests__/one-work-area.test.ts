@@ -5,7 +5,8 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { decideApproval, editDraft, closeArrivalAfterSend } from "../agent/review-server"
+import { decideApproval, editDraft, closeArrivalAfterSend, readPoliRows, type TasksCollection } from "../agent/review-server"
+import { POLI_READ_LIMIT } from "../agent/poli-server"
 import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS, sendApprovedEmail } from "../agent/send-email"
 import { createTask, step } from "../agent/ledger-server"
 import { newTask } from "../agent/ledger"
@@ -281,4 +282,78 @@ test("waiting on you: a personal phone arrival reaches the founder only", () => 
   }
   const founderRows = waitingRows([], inboxItems(filterViewFor(view, { role: "full_admin", founder: true })))
   assert.ok(founderRows.some((r) => r.kind === "arrival" && r.item.activity.id === phone.id))
+})
+
+// ── To do's Polí and security rows (founder, 2026-12-14, "Approve") ─────────────────────────────────────────────────
+// Asked "Approve fixing To do's Waiting list so open Polí and security rows stop dropping off?", the founder answered
+// "Approve". readPoliRows read 200 Polí and security rows and 100 drafted tasks with no status filter, then dropped
+// the closed ones: once about 200 closed security rows existed, open ones could fall off "Waiting on you" unseen.
+
+type Doc = { id: string; data: Record<string, unknown> }
+/** An in-memory crm_tasks with Firestore's rules for the filters To do uses: `!=` and `not-in` skip a missing field, and
+ * results come in document-id order (an inequality first orders by its field). */
+function memoryTasks(docs: Doc[], opts: { fail?: boolean } = {}): TasksCollection & { reads: number } {
+  const get = (d: Record<string, unknown>, path: string) => path.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), d)
+  const coll = {
+    reads: 0,
+    where(field: string, op: "==" | "!=" | "in" | "not-in", value: unknown) {
+      const match = (d: Doc) => {
+        const v = get(d.data, field)
+        if (op === "==") return v === value
+        if (op === "in") return (value as unknown[]).includes(v)
+        if (v === undefined || v === null) return false
+        return op === "!=" ? v !== value : !(value as unknown[]).includes(v)
+      }
+      const byId = (a: Doc, b: Doc) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+      const order = op === "!=" || op === "not-in" ? (a: Doc, b: Doc) => String(get(a.data, field)).localeCompare(String(get(b.data, field))) || byId(a, b) : byId
+      return {
+        limit: (n: number) => ({
+          get: async () => {
+            if (opts.fail) throw new Error("unavailable")
+            const out = docs.filter(match).sort(order).slice(0, n)
+            coll.reads += out.length
+            return { size: out.length, docs: out.map((d) => ({ id: d.id, data: () => d.data })) }
+          },
+        }),
+      }
+    },
+  }
+  return coll
+}
+
+const row = (id: string, data: Record<string, unknown>): Doc => ({ id, data: { title: id, created_at: "2026-12-01T00:00:00.000Z", ...data } })
+
+test("To do: every open Polí and security row and every open drafted task shows, however many closed rows there are", async () => {
+  const docs: Doc[] = []
+  // Closed rows sort first by id, as the real ids may: 250 closed security rows and 120 closed tasks with a saved draft.
+  for (let i = 0; i < 250; i++) docs.push(row(`a-sec-${String(i).padStart(3, "0")}`, { source: "security-check", status: "completed" }))
+  for (let i = 0; i < 120; i++) docs.push(row(`a-drf-${String(i).padStart(3, "0")}`, { source: "connector", status: "completed", reply_draft: { by: "founder", body: "x" } }))
+  for (let i = 0; i < 3; i++) docs.push(row(`a-def-${i}`, { source: "poli", status: "deferred" }))
+  // The open rows To do must show.
+  for (let i = 0; i < 30; i++) docs.push(row(`z-sec-${String(i).padStart(2, "0")}`, { source: "security-check", status: "not_started", description: "Finding. Row: x" }))
+  for (let i = 0; i < 5; i++) docs.push(row(`z-poli-${i}`, { source: "poli", status: i % 2 ? "in_progress" : "not_started" }))
+  docs.push(row("z-drf-1", { source: "connector", status: "not_started", reply_draft: { by: "founder", subject: "Re", body: "Draft", saved_at: "2026-12-01T00:00:00.000Z", hash: "h" } }))
+  docs.push(row("z-drf-2", { source: "airtable", status: "to_do", reply_draft: { by: "founder", subject: "Re", body: "Draft", saved_at: "2026-12-01T00:00:00.000Z", hash: "h" } }))
+  // Open, but not To do's: another person's task, and a draft someone else saved.
+  docs.push(row("z-other", { source: "airtable", status: "not_started", assigned_to: "Staff Person" }))
+  docs.push(row("z-staff-draft", { source: "connector", status: "not_started", reply_draft: { by: "member:staff01", body: "x" } }))
+
+  const { rows, notice } = await readPoliRows(memoryTasks(docs))
+  const ids = rows.map((r) => r.id).sort()
+  const expected = [...Array.from({ length: 30 }, (_, i) => `z-sec-${String(i).padStart(2, "0")}`), ...Array.from({ length: 5 }, (_, i) => `z-poli-${i}`), "z-drf-1", "z-drf-2"].sort()
+  assert.deepEqual(ids, expected, "every open row, and only those")
+  assert.equal(notice, undefined, "nothing was cut, so nothing is said")
+  assert.ok(rows.filter((r) => r.id.startsWith("z-sec")).every((r) => r.path === "security"))
+  assert.ok(rows.filter((r) => r.id.startsWith("z-drf")).every((r) => r.draft))
+})
+
+test("To do: a read that reaches its limit, or fails, says so instead of dropping rows silently", async () => {
+  const docs: Doc[] = []
+  for (let i = 0; i <= POLI_READ_LIMIT; i++) docs.push(row(`open-${String(i).padStart(5, "0")}`, { source: i % 2 ? "poli" : "airtable", status: "not_started" }))
+  const capped = await readPoliRows(memoryTasks(docs))
+  assert.match(String(capped.notice), new RegExp(`first ${POLI_READ_LIMIT.toLocaleString("en-US")} open tasks`))
+  assert.match(String(capped.notice), /Tasks page/)
+  const failed = await readPoliRows(memoryTasks([], { fail: true }))
+  assert.deepEqual(failed.rows, [])
+  assert.match(String(failed.notice), /could not be read/)
 })
