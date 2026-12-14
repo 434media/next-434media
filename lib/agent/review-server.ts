@@ -313,7 +313,7 @@ export interface WaitingItem extends ReviewItem {
  * hand-off names a next owner in words only, and the task registry records none, so nothing is routed to anyone else
  * yet: per-person routing follows the connector's per-person permissions.
  */
-export async function readWaiting(viewer: Viewer, now = new Date().toISOString()): Promise<{ now: string; items: WaitingItem[]; holds: HeldArrival[]; poli: PoliRow[] }> {
+export async function readWaiting(viewer: Viewer, now = new Date().toISOString()): Promise<{ now: string; items: WaitingItem[]; holds: HeldArrival[]; poli: PoliRow[]; poliNotice?: string }> {
   const { getDb } = await import("../firebase-admin")
   const { getVisibleCoreView } = await import("../core-model/read")
   const d = getDb()
@@ -327,6 +327,7 @@ export async function readWaiting(viewer: Viewer, now = new Date().toISOString()
     }),
     readPoliRows(),
   ])
+  const { rows: poliRows, notice: poliNotice } = poli
   const approvals = approvalsSnap.docs.map((x) => x.data() as StoredApproval)
   const taskIds = [...new Set(approvals.map((a) => a.taskId))]
   const tasks = new Map<string, AgentTask>()
@@ -359,7 +360,7 @@ export async function readWaiting(viewer: Viewer, now = new Date().toISOString()
     .map((x) => x.data() as IntakeHold)
     .filter((h) => { const act = activities.get(h.activityId); return act && !act.triaged })
     .map((h): HeldArrival => ({ activityId: h.activityId, why: h.why, summary: h.summary, at: h.at }))
-  return { now, items, holds, poli }
+  return { now, items, holds, poli: poliRows, ...(poliNotice ? { poliNotice } : {}) }
 }
 
 /** A founder-owned task Polí's rule pass raised and still open, as To do shows it (V1 item 4, Polí slice 1). */
@@ -384,24 +385,30 @@ export interface PoliRow {
  * Polí's open tasks, and the security check's overdue-finding rows (Security Policy 4.5; security build step 9),
  * oldest first, and any open task the founder's assistant saved a reply draft on through the 434 connector (Polí slice 2).
  * They live in `crm_tasks` (`source: "poli"` or `"security-check"`, or a `reply_draft`) and open on the Tasks page; To
- * do is a view over them, never a store. A read error leaves them out: they still show on the Tasks page.
+ * do is a view over them, never a store.
+ *
+ * Open rows are filtered in the query, before any limit (founder, 2026-12-14, "Approve", to "Approve fixing To do's
+ * Waiting list so open Polí and security rows stop dropping off?"). The old reads took 200 Polí and security rows and
+ * 100 drafted tasks with no status filter and dropped the closed ones afterwards, so closed rows could crowd open ones
+ * out. Now one read takes the open tasks, in the shape Polí's own pass reads them (lib/agent/poli-server.ts
+ * readOpenTasks): `status != "completed"`, one inequality on one field, which Firestore serves from its automatic index,
+ * so no composite index is needed. Every task carries a status (each path that creates one sets it). To do's rows are
+ * picked from that set. A read that reaches POLI_READ_LIMIT, or fails, returns a `notice` To do shows: never silent.
  */
-async function readPoliRows(): Promise<PoliRow[]> {
+export async function readPoliRows(collection?: TasksCollection): Promise<{ rows: PoliRow[]; notice?: string }> {
   try {
-    const [{ getDb }, { taskView, toIso }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("../firebase-admin"), import("./poli-server"), import("./poli")])
-    const tasks = getDb().collection("crm_tasks")
-    const [snap, drafted] = await Promise.all([
-      tasks.where("source", "in", [POLI_SOURCE, SECURITY_SOURCE]).limit(200).get(),
-      // Tasks the founder's assistant saved a reply draft on (save_draft, Polí slice 2), whatever their source.
-      tasks.where("reply_draft.by", "==", "founder").limit(100).get().catch((e: unknown) => {
-        console.error("[agent:waiting] saved drafts could not be read:", e instanceof Error ? e.message : e)
-        return null
-      }),
-    ])
-    const docs = new Map([...snap.docs, ...(drafted?.docs ?? [])].map((d) => [d.id, d]))
-    return [...docs.values()]
+    const [{ taskView, toIso, POLI_READ_LIMIT }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("./poli-server"), import("./poli")])
+    const tasks = collection ?? (await import("../firebase-admin")).getDb().collection("crm_tasks")
+    // One more than the limit, so reaching it is known rather than guessed.
+    const snap = await tasks.where("status", "!=", "completed").limit(POLI_READ_LIMIT + 1).get()
+    const capped = snap.docs.length > POLI_READ_LIMIT
+    // To do's: Polí's and the security check's rows, and any task the founder's assistant saved a reply draft on
+    // (save_draft, Polí slice 2), whatever its source.
+    const mine = (d: Record<string, unknown>) =>
+      d.source === POLI_SOURCE || d.source === SECURITY_SOURCE || (!!d.reply_draft && typeof d.reply_draft === "object" && (d.reply_draft as { by?: unknown }).by === "founder")
+    const rows = snap.docs
       .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
-      .filter(({ v }) => v.status !== "completed" && v.status !== "deferred")
+      .filter(({ d, v }) => v.status !== "completed" && v.status !== "deferred" && mine(d))
       .map(({ d, v }): PoliRow => {
         const poli = (d.poli ?? {}) as Record<string, unknown>
         const desc = typeof d.description === "string" ? d.description : ""
@@ -414,10 +421,18 @@ async function readPoliRows(): Promise<PoliRow[]> {
         return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path, ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at), ...(draft ? { draft } : {}) }
       })
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
+    if (!capped) return { rows }
+    console.error(`[agent:waiting] the open-task read reached its limit of ${POLI_READ_LIMIT}; some of To do's rows may be missing`)
+    return { rows, notice: `To do read the first ${POLI_READ_LIMIT.toLocaleString("en-US")} open tasks, so some of Polí's, the security check's or your drafted rows may be missing here. The Tasks page lists them all.` }
   } catch (e) {
     console.error("[agent:waiting] Polí's tasks could not be read:", e instanceof Error ? e.message : e)
-    return []
+    return { rows: [], notice: "Polí's and the security check's rows could not be read just now, so none show here. The Tasks page lists them; reload to try again." }
   }
+}
+
+/** The part of a Firestore collection readPoliRows uses; the tests pass an in-memory one. */
+export interface TasksCollection {
+  where(field: string, op: "==" | "!=" | "in" | "not-in", value: unknown): { limit(n: number): { get(): Promise<{ size: number; docs: { id: string; data(): Record<string, unknown> }[] }> } }
 }
 
 /** An arrival the pre-check held with no draft, as To do marks it. */

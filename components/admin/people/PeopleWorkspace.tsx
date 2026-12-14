@@ -132,6 +132,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [holds, setHolds] = useState<Map<string, HeldArrival>>(new Map())
   // Polí's open tasks (founder only; V1 item 4, Polí slice 1): To do rows that open on the Tasks page.
   const [poliRows, setPoliRows] = useState<PoliRow[]>([])
+  const [poliNotice, setPoliNotice] = useState<string | undefined>(undefined)
   // Mine on To do: every open task assigned to the viewer, whoever opened it (founder, 2026-12-08). null until read.
   const [assigned, setAssigned] = useState<AssignedTaskRow[] | null>(null)
   const [confirmingDismiss, setConfirmingDismiss] = useState<string | null>(null)
@@ -200,6 +201,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       setDrafts(body.items ?? [])
       setHolds(new Map(((body.holds ?? []) as HeldArrival[]).map((h) => [h.activityId, h])))
       setPoliRows((body.poli ?? []) as PoliRow[])
+      setPoliNotice(typeof body.poliNotice === "string" ? body.poliNotice : undefined)
     } catch (e) {
       setDrafts([])
       setToast({ type: "error", message: (e as Error).message })
@@ -529,6 +531,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             sourceLabel={(item) => `${SOURCE_LABEL[item.activity.source] ?? item.activity.source}${item.activity.channel ? ` · ${item.activity.channel}` : ""}`}
             holds={holds}
             poli={poliRows}
+            poliNotice={poliNotice}
             tasks={mineTasks}
             {...(founder ? { onDismissSolicitation: (item: InboxItem) => void dismissSolicitation(item) } : {})}
             dismissing={busy}
