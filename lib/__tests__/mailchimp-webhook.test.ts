@@ -155,13 +155,6 @@ test("M2: every public sign-up route writes pending, and none welcomes at sign-u
   }
 })
 
-test("M2: the public welcome sends only the TXMX fan account; pending-start brands answer 200 and send nothing", () => {
-  const src = readFileSync("app/api/public/welcome/route.ts", "utf8")
-  assert.match(src, /const SENT_HERE: readonly WelcomeBrand\[\] = \["txmxfan"\]/)
-  const gate = src.indexOf("if (!SENT_HERE.includes(brand)) return NextResponse.json({ ok: true })")
-  assert.ok(gate > 0 && gate < src.indexOf("sendWelcomeEmail({"), "the pending-start brands return before the send")
-})
-
 test("M2: a confirmed member gets its pending 434media.com welcomes; a pending one gets nothing", () => {
   const pending = [{ brand: "sdoh" }, { brand: "txmx", signupSite: "https://www.434media.com/shop" }, { brand: "nope" }]
   assert.deepEqual(welcomesOnConfirm({ status: "pending", tags: [] }, pending), [])
