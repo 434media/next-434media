@@ -176,10 +176,15 @@ export async function readScoutRows(): Promise<{ rows: ScoutRowView[]; truncated
   return { rows, truncated: snap.size >= SCOUT_READ_LIMITS.rows }
 }
 
-/** The scout's Today line, read when To do opens. None when it cannot be read: Today never fails for it. */
-export async function readScoutToday(now: string): Promise<TodayLine | null> {
+/**
+ * The scout's Today line, read when To do opens. Only in Draft, the one mode that writes rows: in Proof and Off the
+ * Agents page row is the scout's one surface, so they read no rows here. None with no open row, and none when it cannot
+ * be read: Today never fails for it.
+ */
+export async function readScoutToday(now: string, deps: { mode?: () => Promise<SkillMode>; rows?: () => Promise<ScoutRowView[]> } = {}): Promise<TodayLine | null> {
   try {
-    return scoutTodayLine((await readScoutRows()).rows, now)
+    if ((await (deps.mode ?? (() => readScoutMode()))()) !== "draft") return null
+    return scoutTodayLine(await (deps.rows ?? (async () => (await readScoutRows()).rows))(), now)
   } catch (e) {
     console.error("[skill-scout] Today's line could not be read:", e instanceof Error ? e.message : e)
     return null

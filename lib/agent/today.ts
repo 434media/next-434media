@@ -8,9 +8,9 @@
  *  - **Polí:** the decisions Polí's rule pass raised and still open, any held back, and when the last true-up wrote
  *    tasks (Polí slice 1, lib/agent/poli.ts; the plan's decisions 2 and 7). It never counts against "All clear";
  *  - **Model cost:** the last 24 hours, the last 7 days, and the top task (the Agents page's records);
- *  - **Skill scout:** its proposals still open on To do, new or waiting on his decision, and any he approved that wait
- *    for their build-sequence line (V1 item 5, slice 2; lib/agent/scout.ts scoutTodayLine). Last, so nothing can add
- *    a sixth line. A pass that changes nothing adds no line.
+ *  - **Skill scout** (Draft only): its proposals still open on To do, new or waiting on his decision, and any he
+ *    approved that wait for their build-sequence line (V1 item 5, slice 2; lib/agent/scout.ts scoutTodayLine). Last,
+ *    so nothing can add a sixth line. A pass that changes nothing adds no line.
  *
  * "A daily brief is a query, not a memory": computed when the page opens, never stored. A line with nothing to say is
  * left out; when nothing is late or failed, the card says "All clear". Guardrail: no new collection, job, email or

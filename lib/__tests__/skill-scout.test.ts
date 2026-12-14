@@ -18,7 +18,7 @@ import { parseControls, skillMode } from "../agent/controls"
 import { jobOf, parseCron } from "../cron-watchdog"
 import { STAGING_PROJECT_ID } from "../preview-auth"
 import { FAILURE_REPEATS, HELD_SKILLS, LOG_WINDOW_DAYS, MAX_OPEN_PROPOSALS, SCOUT_SKILL, ScoutRefused, checkScoutDecision, planScout, proposalId, scoutDrawerView, scoutLine, scoutRowView, scoutTaskRecord, scoutTodayLine, skillOf, type ScoutInput, type ScoutRowView } from "../agent/scout"
-import { decideProposal, readScoutMode, runScoutPass } from "../agent/scout-server"
+import { decideProposal, readScoutMode, readScoutToday, runScoutPass } from "../agent/scout-server"
 import { SCOUT_SOURCE, planPass, routeTask, type PoliTaskView } from "../agent/poli"
 import { taskView } from "../agent/poli-server"
 import { todayBrief, type TodayLine } from "../agent/today"
@@ -504,6 +504,19 @@ test("the drawer: each trigger in words with its cited records; his words clippe
   assert.deepEqual(v.triggers[0].reasons.map((x) => x.id), approvals.map((a) => a.id))
   assert.ok(v.triggers[0].reasons[0].words.length <= 281 && v.triggers[0].reasons[0].words.endsWith("…"))
   assert.ok(!JSON.stringify(v).includes("stray"))
+})
+
+test("Today: the line only in Draft; Proof and Off read no rows and add nothing", async () => {
+  let reads = 0
+  const rows = async () => {
+    reads++
+    return [row({ id: "scout-a", raisedAt: ago(0.5) })]
+  }
+  assert.equal(await readScoutToday(NOW, { mode: async () => "proof", rows }), null)
+  assert.equal(await readScoutToday(NOW, { mode: async () => "off", rows }), null)
+  assert.equal(reads, 0)
+  assert.equal((await readScoutToday(NOW, { mode: async () => "draft", rows }))?.detail, "1 new proposal: improve 434-intake-qualification")
+  assert.equal(await readScoutToday(NOW, { mode: async () => { throw new Error("unreadable") }, rows }), null)
 })
 
 test("Today: the scout's line, last; none with no open row; new, waiting and approved in words", () => {
