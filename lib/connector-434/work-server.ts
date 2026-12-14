@@ -36,8 +36,8 @@ import type { AgentDb } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
 import {
   CLOSE_OBJECTIVE, CREATE_OBJECTIVE, NOTE_OBJECTIVE, SLACK_VIA, checkNote, noteComment, noteRefusal, provenance, type AddNoteInput, type Via, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
-  draftRefusal, messageKey, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour,
-  type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskRow, type SaveDraftInput,
+  draftRefusal, messageKey, openTaskPage, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour, TASK_READ_CAP,
+  type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskPage, type SaveDraftInput,
 } from "./work"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
@@ -113,19 +113,32 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
   return { task, entries: [e1, e2, e3] }
 }
 
+/** What my_open_tasks returns: `can_send`, one page of the caller's open tasks and how it stands against all of them. */
+export type MyOpenTasks = { can_send: boolean; read_capped?: true } & OpenTaskPage
+
 /**
- * my_open_tasks: the caller's own open tasks (for the founder, also his To do's Polí and security rows), and `can_send`: whether their assistant may send now. Read it immediately
+ * my_open_tasks: the caller's own open tasks (for the founder, also his To do's Polí and security rows), a page at a time
+ * (`cursor` is the last page's `next_cursor`), and `can_send`: whether their assistant may send now. Read it immediately
  * before every send; false while Stop all is on or `chief-of-staff` is off.
+ *
+ * Every open row is reachable and none is cut silently (founder, 2026-12-14: "Yes, if fix ships first"). Each read takes
+ * up to TASK_READ_CAP tasks, closed ones included (the store filters only by assignee or source); one that reaches the
+ * cap is reported as `read_capped` with a notice, rather than dropping rows as the old limits of 500 and 200 could.
  */
-export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string): Promise<{ can_send: boolean; tasks: OpenTaskRow[] }> {
+export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string, cursor?: string): Promise<MyOpenTasks> {
   // The founder's To do also holds Polí's and the security check's rows, which carry no assignee: read them by source.
   const sources = caller.actor === "founder" ? FOUNDER_TODO_SOURCES : []
-  const [controls, assigned, ...bySource] = await Promise.all([
+  const [controls, ...reads] = await Promise.all([
     deps.controls(),
-    deps.tasksWhere("assigned_to", caller.assignee, 500),
-    ...sources.map((src) => deps.tasksWhere("source", src, 200)),
+    deps.tasksWhere("assigned_to", caller.assignee, TASK_READ_CAP + 1),
+    ...sources.map((src) => deps.tasksWhere("source", src, TASK_READ_CAP + 1)),
   ])
-  return { can_send: canSend(controls), tasks: openTaskRows([...assigned, ...bySource.flat()], caller.assignee, ref, sources) }
+  const readCapped = reads.some((r) => r.length > TASK_READ_CAP)
+  const rows = openTaskRows(reads.flat(), caller.assignee, ref, sources)
+  const page = openTaskPage(rows, cursor || undefined, readCapped)
+  const { tasks, ...counts } = page
+  // The counts and any notice come before the rows, so an assistant reads them first.
+  return { can_send: canSend(controls), ...(readCapped ? { read_capped: true as const } : {}), ...counts, tasks }
 }
 
 /** create_task: one task assigned to the caller. Returns its reference and id. */

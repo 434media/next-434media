@@ -61,8 +61,16 @@ export type Via = typeof SLACK_VIA
  * full admin) can close anyone's"). Everyone else closes only their own. The role is the admin gate's, read on every call.
  */
 export const CLOSE_ANY_ROLES: readonly string[] = ["crm_super_admin", "full_admin"]
-/** At most this many of the caller's open tasks are listed. */
-export const OPEN_TASKS_LIMIT = 100
+/**
+ * my_open_tasks answers in pages (founder, 2026-12-14: "Yes, if fix ships first"). It used to keep the first 100 rows,
+ * earliest due first, and drop the rest with no sign: the week-2 Monday check missed 17. A page holds at most this many
+ * rows, and at most OPEN_TASKS_PAGE_CHARS of them as JSON (always at least one), so a page with long notes stays under
+ * the size an assistant takes in one result (Claude Code warns past 10,000 tokens and stops at 25,000 by default).
+ */
+export const OPEN_TASKS_PAGE_ROWS = 50
+export const OPEN_TASKS_PAGE_CHARS = 36_000
+/** The most CRM tasks one of my_open_tasks' reads takes. A read that reaches it says so (`read_capped`), never silently. */
+export const TASK_READ_CAP = 2000
 /** A saved draft keeps at most this many earlier versions. */
 export const DRAFT_REVISIONS_KEPT = 5
 
@@ -247,6 +255,43 @@ export function draftRefusal(task: Record<string, unknown> | null, assignee: str
   return null
 }
 
+/** The most a note may hold (add_task_note). */
+export const NOTE_MAX = 2000
+/** The most of a latest note my_open_tasks returns: a whole note with its "Progress: " or "Result: " prefix. */
+export const LATEST_NOTE_MAX = NOTE_MAX + 20
+
+/**
+ * A task's latest note, as my_open_tasks returns it: the newest comment on the task with any text, whether written with
+ * add_task_note, Slack's `note` or the admin. A held-by or progress note lives there, not in the description, which no
+ * connector tool changes (founder, 2026-12-14, "Approved"). `author` is the name the comment carries; no address leaves.
+ */
+export interface LatestNote {
+  text: string
+  author: string | null
+  at: string | null
+}
+
+/**
+ * The newest of a task's comments that has text: the latest `created_at`, and of comments with none (or equal ones), the
+ * one stored last. Read from the task document itself, so listing tasks reads nothing more. Null when there is none.
+ */
+export function latestNoteOf(comments: unknown): LatestNote | null {
+  if (!Array.isArray(comments)) return null
+  let best: { note: LatestNote; time: number } | null = null
+  for (const c of comments) {
+    if (!c || typeof c !== "object") continue
+    const { content, author_name, created_at } = c as Record<string, unknown>
+    const text = typeof content === "string" ? content.trim() : ""
+    if (!text) continue
+    const parsed = typeof created_at === "string" ? Date.parse(created_at) : NaN
+    const time = Number.isFinite(parsed) ? parsed : -Infinity
+    if (best && time < best.time) continue
+    const author = typeof author_name === "string" && author_name.trim() ? author_name.trim() : null
+    best = { note: { text: text.slice(0, LATEST_NOTE_MAX), author, at: Number.isFinite(parsed) ? (created_at as string) : null }, time }
+  }
+  return best?.note ?? null
+}
+
 /** One of the caller's open tasks, as my_open_tasks returns it. */
 export interface OpenTaskRow {
   ref: string | null
@@ -258,6 +303,8 @@ export interface OpenTaskRow {
   due_date: string | null
   source: string | null
   has_draft: boolean
+  /** The task's latest note, or null (added 2026-12-14; every earlier field is unchanged). */
+  latest_note: LatestNote | null
 }
 
 /**
@@ -266,9 +313,87 @@ export interface OpenTaskRow {
  */
 export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
 
+/** A row's place in the list: dated rows first, earliest due first, then undated; then by reference, then by id. */
+type RowKey = [number, string, string, string]
+const rowKey = (r: OpenTaskRow): RowKey => [r.due_date ? 0 : 1, r.due_date ?? "", r.ref ?? "", r.id]
+const cmp = (a: string | number, b: string | number) => (a < b ? -1 : a > b ? 1 : 0)
+const compareKeys = (a: RowKey, b: RowKey) => cmp(a[0], b[0]) || cmp(a[1], b[1]) || cmp(a[2], b[2]) || cmp(a[3], b[3])
+
 /**
- * The caller's open tasks, oldest due first: rows assigned to them, and for the founder (`founderSources`) also the
- * rows whose source makes them his. A `ref` narrows to one. Each row once.
+ * The cursor my_open_tasks hands back for the next page: the place of the last row returned, opaque to the caller (MCP
+ * pagination: "an opaque cursor-based approach, instead of numbered pages"). A place, not a count, so a row closed or
+ * added between pages never makes the next page skip or repeat one.
+ */
+export function encodeCursor(key: RowKey): string {
+  return Buffer.from(JSON.stringify({ v: 1, after: key })).toString("base64url")
+}
+
+export function decodeCursor(cursor: string): RowKey {
+  const bad = () => new WorkRefused("cursor is not one my_open_tasks returned. Call my_open_tasks without a cursor to start from the first page.", "bad-input")
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(Buffer.from(cursor, "base64url").toString("utf8"))
+  } catch {
+    throw bad()
+  }
+  const after = (parsed as { v?: unknown; after?: unknown } | null)?.after
+  if ((parsed as { v?: unknown } | null)?.v !== 1 || !Array.isArray(after) || after.length !== 4 || (after[0] !== 0 && after[0] !== 1) || !after.slice(1).every((s) => typeof s === "string")) throw bad()
+  return after as RowKey
+}
+
+/** One page of my_open_tasks: the rows, and how they stand against all of the caller's open rows. */
+export interface OpenTaskPage {
+  /** All of the caller's open tasks (or, with a ref, those matching it). */
+  total_open: number
+  /** The rows this response holds. */
+  returned: number
+  /** Open rows this response does not hold: total_open - returned. */
+  left_out: number
+  /** Present only when more rows come after this page: pass it back as `cursor` (MCP pagination's nextCursor). */
+  next_cursor?: string
+  /** A plain sentence, present whenever left_out is not 0 or the read was capped. */
+  notice?: string
+  tasks: OpenTaskRow[]
+}
+
+/**
+ * The page of `rows` (all of the caller's open rows, in order) that starts after `cursor`, or the first page. A page
+ * stops at OPEN_TASKS_PAGE_ROWS rows or OPEN_TASKS_PAGE_CHARS of JSON, whichever comes first, and holds at least one row.
+ */
+export function openTaskPage(rows: OpenTaskRow[], cursor?: string, readCapped = false): OpenTaskPage {
+  const after = cursor ? decodeCursor(cursor) : null
+  const start = after ? rows.findIndex((r) => compareKeys(rowKey(r), after) > 0) : 0
+  const from = start < 0 ? rows.length : start
+  const tasks: OpenTaskRow[] = []
+  let chars = 2
+  for (const r of rows.slice(from)) {
+    const size = JSON.stringify(r).length + 1
+    if (tasks.length && (tasks.length >= OPEN_TASKS_PAGE_ROWS || chars + size > OPEN_TASKS_PAGE_CHARS)) break
+    tasks.push(r)
+    chars += size
+  }
+  const before = from, later = rows.length - from - tasks.length
+  const page: OpenTaskPage = { total_open: rows.length, returned: tasks.length, left_out: rows.length - tasks.length, tasks }
+  if (later > 0) page.next_cursor = encodeCursor(rowKey(tasks[tasks.length - 1]))
+  const said: string[] = []
+  if (page.left_out > 0) {
+    const span = tasks.length ? ` (rows ${before + 1} to ${before + tasks.length}, earliest due first, undated last)` : ""
+    said.push(`This response holds ${tasks.length} of your ${rows.length} open tasks${span}.`)
+    said.push(later > 0
+      ? `${later} more come after these: call my_open_tasks again with cursor set to next_cursor, and repeat until there is no next_cursor.`
+      : "These are the last.")
+    if (before > 0) said.push(`The first ${before} came on earlier pages.`)
+    said.push("Read every page before writing a brief or saying what is open.")
+  }
+  if (readCapped) said.push(`The CRM read stopped at ${TASK_READ_CAP} tasks, so open tasks may be missing from every page: say so to the person, and tell the founder.`)
+  if (said.length) page.notice = said.join(" ")
+  return page
+}
+
+/**
+ * The caller's open tasks, all of them, earliest due first and undated last: rows assigned to them, and for the founder
+ * (`founderSources`) also the rows whose source makes them his. A `ref` narrows to one. Each row once. Paged by
+ * openTaskPage; nothing is cut here.
  */
 export function openTaskRows(docs: { id: string; data: Record<string, unknown> }[], assignee: string, ref?: string, founderSources: readonly string[] = []): OpenTaskRow[] {
   const want = ref ? parseRef(ref)?.ref ?? "\u0000" : null
@@ -288,9 +413,9 @@ export function openTaskRows(docs: { id: string; data: Record<string, unknown> }
       due_date: s(data.due_date),
       source: s(data.source),
       has_draft: !!(data.reply_draft && typeof data.reply_draft === "object"),
+      latest_note: latestNoteOf(data.comments),
     }))
-    .sort((x, y) => (x.due_date ?? "9999").localeCompare(y.due_date ?? "9999") || (x.ref ?? "").localeCompare(y.ref ?? ""))
-    .slice(0, OPEN_TASKS_LIMIT)
+    .sort((x, y) => compareKeys(rowKey(x), rowKey(y)))
 }
 
 /** How many connector writes this actor made in the hour before `now`, from their ledger tasks. */
@@ -517,7 +642,7 @@ export function checkNote(i: AddNoteInput, via?: Via): CheckedNote {
   if (!r || r.type !== "TSK") throw new WorkRefused("ref is a task reference, e.g. TSK-142.", "bad-input")
   const kind = i.kind === undefined || i.kind === "" ? "progress" : i.kind
   if (!(NOTE_KINDS as readonly string[]).includes(kind)) throw new WorkRefused(`kind is one of ${NOTE_KINDS.join(", ")}.`, "bad-input")
-  const note = text(i.note, "note", 2000, { min: 3 })
+  const note = text(i.note, "note", NOTE_MAX, { min: 3 })
   return { ref: r.ref, note, kind: kind as NoteKind, skillVersion: skillVersionOf(i.skill_version, via), hash: sha256(note) }
 }
 

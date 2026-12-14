@@ -258,6 +258,11 @@ test("tasks: listed only in a DM; in a channel the outcome only", async () => {
   assert.doesNotMatch(posts[1].text, /TSK-2/)
   assert.equal(posts[1].threadTs, "1765000000.000100")
   assert.equal(taskLines([]), "You have no open tasks.")
+  // The connector returns a page; Slack counts from the whole list, so "more" is never short (founder, 2026-12-14).
+  const page = Array.from({ length: 50 }, (_, i) => ({ ref: `TSK-${i + 1}`, title: `Row ${i + 1}`, due_date: null }))
+  const listed = taskLines(page, 130)
+  assert.match(listed, /^Your open tasks \(130\):/)
+  assert.match(listed, /…and 105 more in To do\.$/)
 })
 
 test("new: one task with the event as its item key and the Slack provenance; done closes it", async () => {

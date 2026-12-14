@@ -269,8 +269,14 @@ function serverFor(p: Person) {
       if (tool.name === CONTEXT_TOOL.name) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
       } else if (tool.name === "my_open_tasks") {
-        server.registerTool(tool.name, { ...meta, inputSchema: z.object({ ref: z.string().optional().describe("One task's reference, e.g. TSK-142.") }) },
-          async ({ ref }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(published), w, ref), (r) => ({ count: r.tasks.length, can_send: r.can_send })))
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            ref: z.string().optional().describe("One task's reference, e.g. TSK-142."),
+            cursor: z.string().optional().describe("The next_cursor the last call returned, for the next page. Leave it out for the first page."),
+          }),
+        }, async ({ ref, cursor }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(published), w, ref, cursor),
+          (r) => ({ count: r.returned, total_open: r.total_open, paged: !!cursor, more: !!r.next_cursor, can_send: r.can_send, ...(r.read_capped ? { read_capped: true } : {}) })))
       } else if (tool.name === "create_task") {
         server.registerTool(tool.name, {
           ...meta,

@@ -156,11 +156,14 @@ async function receive(eventId: string, e: SlackEventFields, botUserId: string |
 }
 
 /** One line per task, for a DM. */
-export function taskLines(tasks: { ref: string | null; title: string; due_date: string | null }[]): string {
+/** The person's open tasks as a Slack reply. `total` is all of them (my_open_tasks' total_open); `tasks` may be a page. */
+export function taskLines(tasks: { ref: string | null; title: string; due_date: string | null }[], total = tasks.length): string {
   if (!tasks.length) return "You have no open tasks."
-  const lines = tasks.slice(0, SLACK_LIST_LIMIT).map((t) => `• ${t.ref ?? "(no ref)"} · ${t.title}${t.due_date ? ` · due ${t.due_date}` : ""}`)
-  const more = tasks.length > SLACK_LIST_LIMIT ? `\n…and ${tasks.length - SLACK_LIST_LIMIT} more in To do.` : ""
-  return `Your open tasks (${tasks.length}):\n${lines.join("\n")}${more}`
+  const shown = tasks.slice(0, SLACK_LIST_LIMIT)
+  const lines = shown.map((t) => `• ${t.ref ?? "(no ref)"} · ${t.title}${t.due_date ? ` · due ${t.due_date}` : ""}`)
+  const rest = Math.max(total, tasks.length) - shown.length
+  const more = rest > 0 ? `\n…and ${rest} more in To do.` : ""
+  return `Your open tasks (${Math.max(total, tasks.length)}):\n${lines.join("\n")}${more}`
 }
 
 const CODE_OF: Record<SlackCommand["cmd"], string> = { tasks: "slack-tasks", new: "slack-new", note: "slack-note", done: "slack-done", help: "slack-help", unknown: "slack-unknown" }
@@ -202,8 +205,8 @@ async function respond(e: SlackEventFields, eventId: string, deps: SlackDeps): P
           return { reply: DM_ONLY, code: "dm-only", actor: w.actor }
         }
         const r = await listMyOpenTasks(await deps.workDeps(), w)
-        logCall(tool, who, { count: r.tasks.length })
-        return { reply: taskLines(r.tasks), code: CODE_OF.tasks, actor: w.actor }
+        logCall(tool, who, { count: r.tasks.length, total_open: r.total_open })
+        return { reply: taskLines(r.tasks, r.total_open), code: CODE_OF.tasks, actor: w.actor }
       }
       case "new": {
         const r = await createConnectorTask(await deps.workDeps(), w, { title: command.title, due_date: command.due, skill_version: SLACK_VIA, source_key: `slack:${eventId}` })
