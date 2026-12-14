@@ -16,6 +16,7 @@ import { CopyDraftButtons, SavedReplyDraft } from "@/components/admin/review/Sav
 import type { SavedDraftView } from "@/lib/connector-434/draft-view"
 import { OUTCOME_LABEL, Pill, STATUS_LABEL, when, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
+import { ScoutDrawer, ScoutRow } from "@/components/admin/people/ScoutProposal"
 import type { InboxItem } from "@/types/core-model"
 
 function duration(ms: number | null): string {
@@ -129,7 +130,7 @@ export function WaitingOnYou({
               r.kind === "draft" ? (
                 <DraftRow key={r.key} item={r.draft} arrival={r.item} onOpen={onOpen} />
               ) : r.kind === "task" ? (
-                <TaskRow key={r.key} row={r.task} />
+                r.task.source === "skill-scout" ? <ScoutRow key={r.key} row={r.task} /> : <TaskRow key={r.key} row={r.task} />
               ) : r.kind === "poli" ? (
                 r.poli.security ? <SecurityRow key={r.key} row={r.poli} security={r.poli.security} /> : r.poli.draft ? <DraftTaskRow key={r.key} row={r.poli} draft={r.poli.draft} onOpen={setOpenDraft} /> : <PoliTaskRow key={r.key} row={r.poli} />
               ) : (
@@ -177,6 +178,7 @@ export function WaitingOnYou({
         </ul>
       )}
       <SavedDraftDrawer row={openDraft} onClose={() => setOpenDraft(null)} />
+      <ScoutDrawer />
     </div>
   )
 }

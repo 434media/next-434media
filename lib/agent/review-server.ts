@@ -531,6 +531,7 @@ export async function readConsole(now = new Date().toISOString()) {
   const d = getDb()
   const watch = readWatch(new Date(now))
   const poli = import("./poli-server").then(({ readPoliToday }) => readPoliToday(now))
+  const scoutToday = import("./scout-server").then(({ readScoutToday }) => readScoutToday(now))
   const month = readAskMonth(now)
   const months = import("../spend-caps-server").then(({ monthStatus }) => Promise.all([monthStatus("engine-exam", now), monthStatus("intake", now)]))
   const [approvalsSnap, tasksSnap, ledgerSnap, costsSnap, controls, pin, askPin, poliPin] = await Promise.all([
@@ -567,7 +568,7 @@ export async function readConsole(now = new Date().toISOString()) {
     waits: handoffWaits(entries),
     costs: costTotals,
     poli: await poliState(poli),
-    today: todayBrief({ now, ...(await watch), runs, costs: costTotals, cost24hUsd: costSince(costs, now), poli: await poliLine(poli, now) }),
+    today: todayBrief({ now, ...(await watch), runs, costs: costTotals, cost24hUsd: costSince(costs, now), poli: await poliLine(poli, now), scout: await scoutToday }),
   }
 }
 

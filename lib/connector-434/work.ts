@@ -31,7 +31,7 @@
  */
 import { createHash } from "node:crypto"
 import { parseRef } from "../record-refs"
-import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SECURITY_SOURCE } from "../agent/poli"
+import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SCOUT_SOURCE, SECURITY_SOURCE } from "../agent/poli"
 import { BRANDS } from "../../components/crm/types"
 
 /** The skill whose grant offers the working tools. */
@@ -308,10 +308,11 @@ export interface OpenTaskRow {
 }
 
 /**
- * The founder's To do rows that carry no assignee: Polí's and the security check's (lib/agent/review-server.ts
- * readPoliRows reads them by source). They are his, so my_open_tasks lists them for him and for no one else.
+ * The founder's To do rows by source, whatever their assignee: Polí's and the security check's (lib/agent/review-server.ts
+ * readPoliRows reads them by source), and the skill scout's proposals (lib/agent/scout.ts), which wait on his decision.
+ * They are his, so my_open_tasks lists them for him and for no one else.
  */
-export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
+export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE, SCOUT_SOURCE]
 
 /** A row's place in the list: dated rows first, earliest due first, then undated; then by reference, then by id. */
 type RowKey = [number, string, string, string]
