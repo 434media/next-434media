@@ -113,6 +113,9 @@ jobs:
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
       - run: tsx --test lib/__tests__/unsubscribe-token.test.ts
+      # The unsubscribe link's opt-out reaches Mailchimp, and the hourly push retries one that did not; no module hides
+      # Node's `process` (the 2026-06-02 to 2026-12-15 gap).
+      - run: tsx --test lib/__tests__/mailchimp-opt-out.test.ts
 
       # The sign-up welcome (SP-7): unsubscribe link and postal address in every brand's message, and the server-side
       # shape check on every sign-up route. Offline.
@@ -203,6 +206,9 @@ jobs:
       - run: tsx --test lib/__tests__/skill-scout.test.ts
       # To do = one work area (2026-12-08): Mine lists every open task assigned to the viewer, whoever opened it, once.
       - run: tsx --test lib/__tests__/todo-mine.test.ts
+      # To do hand-off fix (2026-12-14): on the admin task PUT a drawer comment never erases a note, only its author edits
+      # or deletes it, system-owned fields are refused, and a save that completes or reopens keeps its other fields.
+      - run: tsx --test lib/__tests__/task-comments.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
       - run: tsx --test lib/__tests__/one-work-area.test.ts
       # A repeat inquiry from the same person reaches the inbox; only a double submit (same message within a minute) collapses (2026-11-17).
@@ -223,9 +229,13 @@ jobs:
       - run: tsx --test lib/__tests__/pilot-migration.test.ts
       # The Ask panel, slice 1 (2026-11-18): tools per person, money and send refusals, Undo, the hash-bound Confirm, a turn.
       - run: tsx --test lib/__tests__/ask-panel.test.ts
+      # TSK-115 (2026-12-15): no agent path closes an open security-check row (close_task, log_sent_email, Slack's done,
+      # the Ask panel's edit and Undo), on the first read and inside the transaction; ordinary rows close as before.
+      - run: tsx --test lib/__tests__/security-row-close.test.ts
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts
+      - run: tsx --test lib/__tests__/task-migration-flag.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
       # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent

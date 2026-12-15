@@ -7,7 +7,8 @@ import { assignedTaskRows, type AssignedTaskRow } from "./waiting"
 const READ_LIMIT = 500
 
 /** The viewer's open tasks, by their roster name and their email. Empty before the unified-tasks migration. */
-export async function readAssignedTasks(email: string, now = new Date()): Promise<{ assignee: string | null; tasks: AssignedTaskRow[] }> {
+/** `viewer.founder` decides whether a private Person named as a next owner is shown by name (lib/next-owner.ts). */
+export async function readAssignedTasks(email: string, now = new Date(), viewer: { founder?: boolean } = {}): Promise<{ assignee: string | null; tasks: AssignedTaskRow[] }> {
   const [{ getDb }, { readRosterEntry }, { isTaskMigrationCompleted }, { toIso }] = await Promise.all([
     import("../firebase-admin"),
     import("../connector-434/permissions"),
@@ -22,5 +23,5 @@ export async function readAssignedTasks(email: string, now = new Date()): Promis
   const snap = await getDb().collection("crm_tasks").where("assigned_to", "in", keys).limit(READ_LIMIT).get()
   const docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown>, createdAt: toIso(d.data().created_at) }))
   const today = now.toLocaleDateString("en-CA", { timeZone: "America/Chicago" })
-  return { assignee: name || null, tasks: assignedTaskRows(docs, { name, email }, new Set(), today) }
+  return { assignee: name || null, tasks: assignedTaskRows(docs, { name, email }, new Set(), today, { founder: viewer.founder === true }) }
 }

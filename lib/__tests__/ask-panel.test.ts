@@ -13,7 +13,7 @@ import { checkFields, newTask, verifyChain } from "../agent/ledger"
 import { createTask } from "../agent/ledger-server"
 import { refusal } from "../engine/tool-policy"
 import { ASK_DECLARATIONS, OPPORTUNITY_STAGE_LABEL, UNDO_WINDOW_MS, askActor, askPermitted, askSelectionOf, classifyAsk, proposalHash, renderAskPrompt, stageMoveProblem, boundedHistory } from "../ask/policy"
-import { AskRefused, TASKS_COLLECTION, applyTaskEdit, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
+import { ASK_TASK_FIELDS, AskRefused, TASKS_COLLECTION, applyTaskEdit, checkTaskPatch, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
 import { parseSendCard, sendFromCard, type SendCardDeps } from "../ask/send"
 import { step } from "../agent/ledger-server"
 import { confirmStageChange, parseConfirm, type ConfirmDeps } from "../ask/confirm"
@@ -572,4 +572,15 @@ test("M8: the Ask tool passes who is asking, and the session's full-admin answer
   const turn = turnSetup({ steps: [{ tool: "update_task", input: { task_id: "task9", assigned_to: "Member" } }, { text: "Done." }] })
   await runAskTurn({ question: "Give me Barb's deck task", history: [] }, { ...MEMBER, name: "Member" }, turn.deps)
   assert.equal(turn.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
+})
+
+test("Ask's task edit keeps its three fields: the connector's wider list is not Ask's, and a connector edit id is not Ask's to undo", async () => {
+  assert.deepEqual(ASK_TASK_FIELDS, ["due_date", "status", "assigned_to"])
+  assert.deepEqual(checkTaskPatch({ due_date: "2026-12-05", status: "blocked", assigned_to: " Staff Person " }), { due_date: "2026-12-05", status: "blocked", assigned_to: "Staff Person" })
+  for (const k of ["priority", "title", "description", "web_links", "next_owner", "opportunity_id", "brand"]) {
+    assert.throws(() => checkTaskPatch({ [k]: "x" } as never), (e: unknown) => e instanceof AskRefused && e.message === `${k} cannot be changed here.`, k)
+  }
+  assert.throws(() => checkTaskPatch({}), /Nothing to change: a due date, a status or an assignee\./)
+  const db = new MemoryAgentDb()
+  await assert.rejects(undoTaskEdit({ db, activityId: "connector-edit-t1-1796061600000-e1", by: "founder@434media.com", founder: true, actor: "founder", now: "2026-12-14T18:00:00.000Z" }), (e: unknown) => e instanceof AskRefused && e.status === 404)
 })

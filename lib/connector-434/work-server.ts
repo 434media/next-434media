@@ -13,11 +13,23 @@
  *  - close_task (founder, 2026-12-01): the task completed, its note kept as a comment by the closer, a `closed` mark;
  *    `task_created`, `run_started`, `edit_applied` (refs.record = the task, reason `task-closed`, or
  *    `task-closed-for-other` when an admin closes someone else's; hashes.input = the note's hash), then `done`.
+ *    Never an open security-check row (TSK-115): close_task, log_sent_email and an undo refuse it, `security-row`, on
+ *    the first read and again inside the transaction. The security check or the founder in the drawer closes it.
  *  - log_email (founder, 2026-12-01): an email sent with no task, stored like log_sent_email's, then `task_created`,
  *    `run_started`, `sent` (refs.activity = the message record, hashes.sent), then `done`. A repeat changes nothing.
  *  - add_task_note (Polí slice 4; founder, 2026-12-05): a progress or result note on a task the caller owns or is
  *    assigned, kept as their comment; `task_created`, `run_started`, `edit_applied` (refs.record = the task, reason
  *    `task-noted`, hashes.input = the note's hash), then `done`.
+ *  - update_task (To do hand-off fix; the founder's "Approve", 2026-12-14): the task's changed fields, a `record_edit`
+ *    Activity with each field before and after (lib/ask/edits.ts planTaskEdit, as the Ask panel's edit), its `save`
+ *    triage, and any note as the caller's comment; `task_created`, `run_started`, `edit_applied` (refs.activity = the
+ *    Activity, refs.record = the task, hashes.input = the changes' hash, reason `task-edit` or `task-reopened`), then
+ *    `done`. All of it in one transaction, on the caller's own task, every rule read again inside it.
+ *  - hand_task_to_teammate (the founder alone, on his quoted words): `assigned_to` and no `next_owner`, the Activity
+ *    with the quote, a comment saying so; the same entries, reason `task-handed`.
+ *  - undo_task_edit: within two minutes, by its maker or the founder, once, never over a later change: the fields back
+ *    and `edit_undone` on the edit's own ledger task (lib/ask/edits.ts undoTaskEdit). Not stopped by Stop all or Chief
+ *    of Staff off: putting a change back is always allowed (review M5); the version check and the hourly limit apply.
  * No new ledger kind or collection.
  *
  * Slack (Polí slice 4, decision D2): a caller built by the Slack route carries `via: "slack-command"`, and its writes pass
@@ -33,12 +45,21 @@
  */
 import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
 import type { AgentDb } from "../agent/ledger-server"
-import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, refCounterDocId } from "../record-refs"
+import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, parseRef, refCounterDocId } from "../record-refs"
 import {
   CLOSE_OBJECTIVE, CREATE_OBJECTIVE, NOTE_OBJECTIVE, SLACK_VIA, checkNote, noteComment, noteRefusal, provenance, type AddNoteInput, type Via, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskPage, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour, TASK_READ_CAP,
   type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskPage, type SaveDraftInput,
+  CONNECTOR_TASK_FIELDS, CREATE_TASK_TOOL_INPUTS, HAND_OBJECTIVE, HAND_TASK_FIELDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkHandOff, checkNextOwnerFilter, checkUndo, checkUpdate, deferredCount,
+  OPEN, descriptionHashOf, handComment, handRefusal, isListedFor, matchesNextOwner, taskDetailRow, taskToolsOffered, updateNoteComment, updateRefusal, usesTaskToolInputs,
+  type HandOffInput, type NextOwnerFilter, type OpenTaskRow, type TaskDetailRow, type UndoEditInput, type UpdateTaskInput,
 } from "./work"
+import { CRM_COLLECTIONS } from "../../types/crm-types"
+import { AskRefused, connectorEditTaskId, editActivity, editActivityId, editVisibility, isConnectorEditId, planTaskEdit, undoTaskEdit, type Change, type TaskEditPlan, type TaskPatch } from "../ask/edits"
+import { UNDO_WINDOW_MS } from "../ask/policy"
+import { contentHash } from "../send-approval"
+import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
+import type { VisibilityViewer } from "../core-model/visibility"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
 import { assistantReplyMessage } from "../core-model/message-paths"
@@ -59,6 +80,10 @@ export interface WorkCaller {
   admin?: boolean
   /** Set only by the Slack route: the caller is a verified Slack member running a fixed command (decision D2). */
   via?: Via
+  /** Their admin role, for what they may see of a linked Person (lib/core-model/visibility.ts). Set by the MCP route. */
+  role?: string
+  /** The client the token proves (`claude`, `chatgpt`), stamped beside what the assistant claims. Set by the MCP route. */
+  client?: string
 }
 
 export interface WorkDeps {
@@ -78,21 +103,51 @@ export interface WorkDeps {
    * read. Every write is refused unless its skill_version equals it (fails closed).
    */
   publishedVersion: () => Promise<string | null>
+  /**
+   * The reads the task tools need (lib/next-owner-server.ts and the CRM). Each is optional so a caller that offers none
+   * of them (Slack) builds no more than before; a task tool whose read is missing refuses rather than guess.
+   */
+  /** Agent ids a next owner may name: the catalog's active skills and the reserved ids. */
+  agentIds?: () => Promise<string[]>
+  /** The rules a next_owner is checked against: agent ids and the active roster's names. */
+  nextOwnerRules?: () => Promise<NextOwnerRules>
+  /** Whether a linked Person is private, after checking the setter may see it; throws NextOwnerRefused otherwise. */
+  personPrivate?: (personId: string, viewer: VisibilityViewer) => Promise<boolean>
+  /** The record an OPP reference names (crm_clients), or null. Whether it is an opportunity is read in the transaction. */
+  opportunityByRef?: (ref: string) => Promise<{ id: string } | null>
+  /** The OPP references of these records, by id, for my_open_tasks' rows. */
+  opportunityRefs?: (ids: string[]) => Promise<Record<string, string>>
+  /** The names of the roster's active members (crm_team_members), for a hand-off. */
+  rosterNames?: () => Promise<string[]>
 }
 
 /** Whether the caller is the founder, whose drafts and sends carry his sign-off. */
 const isFounder = (caller: WorkCaller) => caller.actor === "founder"
 
-async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string): Promise<string> {
+/** Refused below TASK_TOOLS_FLOOR: the tool or input is not offered under an SOP that does not document it (review H3). */
+const notOffered = (published: string | null) =>
+  new WorkRefused(`That tool or input comes with Chief of Staff ${TASK_TOOLS_FLOOR}; the published version is ${published ?? "unreadable"}. Nothing was written.`, "not-offered")
+
+/**
+ * Every write's checks, in order: the version (or Slack's provenance), the floor for the task tools and their inputs,
+ * the switch (Stop all, Chief of Staff off) unless `obeySwitch` is false (an Undo), and the hourly limit.
+ */
+async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string, opts: { floor?: boolean; obeySwitch?: boolean } = {}): Promise<string> {
   if (skillVersion === SLACK_VIA) {
     // Only the Slack route's caller may write under the Slack provenance; skillVersionOf never returns it otherwise.
     if (caller.via !== SLACK_VIA) throw new WorkRefused("That provenance is for Slack commands only. Nothing was written.", "sop-not-loaded")
+    // Slack has no SOP version to hold a floor against, so it gets none of the task tools or their inputs.
+    if (opts.floor) throw notOffered(null)
   } else {
-    const stale = versionRefusal(skillVersion, await deps.publishedVersion().catch(() => null))
+    const published = await deps.publishedVersion().catch(() => null)
+    const stale = versionRefusal(skillVersion, published)
     if (stale) throw stale
+    if (opts.floor && !taskToolsOffered(published)) throw notOffered(published)
   }
-  const off = workAllowed(await deps.controls())
-  if (off) throw off
+  if (opts.obeySwitch !== false) {
+    const off = workAllowed(await deps.controls())
+    if (off) throw off
+  }
   const now = deps.now()
   const since = new Date(Date.parse(now) - 60 * 60 * 1000).toISOString()
   if (writesInLastHour(await deps.recentTasks(since), caller.actor, now) >= WRITES_PER_HOUR) {
@@ -113,8 +168,15 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
   return { task, entries: [e1, e2, e3] }
 }
 
-/** What my_open_tasks returns: `can_send`, one page of the caller's open tasks and how it stands against all of them. */
-export type MyOpenTasks = { can_send: boolean; read_capped?: true } & OpenTaskPage
+/**
+ * What my_open_tasks returns: `can_send`, one page of the caller's open tasks and how it stands against all of them, and
+ * `deferred`: how many of their tasks are deferred, so a deferral is never silent (review H2). With a ref, the one task
+ * read whole (TaskDetailRow).
+ */
+export type MyOpenTasks = { can_send: boolean; read_capped?: true; deferred: number } & Omit<OpenTaskPage, "tasks"> & { tasks: (OpenTaskRow | TaskDetailRow)[] }
+
+/** The caller as the next-owner rules see them: the founder alone reads a private Person's name. */
+const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (caller.role ?? null) as VisibilityViewer["role"], founder: caller.actor === "founder" })
 
 /**
  * my_open_tasks: the caller's own open tasks (for the founder, also his To do's Polí and security rows), a page at a time
@@ -124,27 +186,67 @@ export type MyOpenTasks = { can_send: boolean; read_capped?: true } & OpenTaskPa
  * Every open row is reachable and none is cut silently (founder, 2026-12-14: "Yes, if fix ships first"). Each read takes
  * up to TASK_READ_CAP tasks, closed ones included (the store filters only by assignee or source); one that reaches the
  * cap is reported as `read_capped` with a notice, rather than dropping rows as the old limits of 500 and 200 could.
+ *
+ * `filter` (from TASK_TOOLS_FLOOR): only the rows whose next owner matches, counted as their own list, with a cursor
+ * that carries it (the coordinator's queue). A `ref` reads that one task whole, whatever its status (plan 2d).
  */
-export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string, cursor?: string): Promise<MyOpenTasks> {
+export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string, cursor?: string, filter?: unknown): Promise<MyOpenTasks> {
+  let f: NextOwnerFilter | null = null
+  // The filter, and reading a closed or deferred task by ref, come with the floor: an SOP below it never meets them.
+  // Slack has no SOP version and reads neither, so it never reads the published version here.
+  const floor = (filter !== undefined && filter !== null) || !!ref
+  const published = floor && caller.via !== SLACK_VIA ? await deps.publishedVersion().catch(() => null) : null
+  const offered = taskToolsOffered(published)
+  if (filter !== undefined && filter !== null) {
+    if (!offered) throw notOffered(published)
+    f = checkNextOwnerFilter(filter, deps.agentIds ? await deps.agentIds().catch(() => []) : [])
+  }
   // The founder's To do also holds Polí's and the security check's rows, which carry no assignee: read them by source.
   const sources = caller.actor === "founder" ? FOUNDER_TODO_SOURCES : []
-  const [controls, ...reads] = await Promise.all([
+  const want = ref ? parseRef(ref)?.ref ?? null : null
+  const [controls, byRef, ...reads] = await Promise.all([
     deps.controls(),
+    // One task is read by its reference too, so a closed one beyond the list's cap is still found.
+    want && offered ? deps.tasksWhere("ref", want, 3) : Promise.resolve([]),
     deps.tasksWhere("assigned_to", caller.assignee, TASK_READ_CAP + 1),
     ...sources.map((src) => deps.tasksWhere("source", src, TASK_READ_CAP + 1)),
   ])
   const readCapped = reads.some((r) => r.length > TASK_READ_CAP)
-  const rows = openTaskRows(reads.flat(), caller.assignee, ref, sources)
-  const page = openTaskPage(rows, cursor || undefined, readCapped)
+  const listed = reads.flat()
+  const founder = caller.actor === "founder"
+  const deferred = deferredCount(listed, caller.assignee, sources, f)
+  let page: OpenTaskPage
+  if (ref && offered) {
+    // The one-row read (any status, the whole description, the notes) comes with the 1.11.0 floor, like the tools that
+    // act on it; below it a ref reads one open row exactly as before.
+    const one = [...new Map([...byRef, ...listed].map((d) => [d.id, d])).values()]
+      .filter(({ data }) => want !== null && data.ref === want && isListedFor(data, caller.assignee, sources) && (!f || matchesNextOwner(data, f)))
+      .map(({ id, data }) => taskDetailRow(id, data, { founder }))
+    page = { total_open: one.length, returned: one.length, left_out: 0, tasks: one }
+    const closed = one.filter((t) => t.status === "completed" || t.status === "deferred")
+    if (closed.length) page.notice = `${closed.map((t) => `${t.ref ?? t.id} is ${t.status}`).join("; ")}: not open, read here whole.`
+  } else {
+    page = openTaskPage(openTaskRows(listed, caller.assignee, ref || undefined, sources, { founder, filter: f }), cursor || undefined, readCapped, f)
+  }
+  await withOpportunityRefs(deps, page.tasks)
   const { tasks, ...counts } = page
   // The counts and any notice come before the rows, so an assistant reads them first.
-  return { can_send: canSend(controls), ...(readCapped ? { read_capped: true as const } : {}), ...counts, tasks }
+  return { can_send: canSend(controls), ...(readCapped ? { read_capped: true as const } : {}), ...counts, deferred, tasks }
+}
+
+/** The OPP reference of each row's linked opportunity, read once per page. A failed read leaves them null. */
+async function withOpportunityRefs(deps: WorkDeps, rows: OpenTaskRow[]): Promise<void> {
+  const ids = [...new Set(rows.flatMap((r) => (r.opportunity ? [r.opportunity.id] : [])))]
+  if (!ids.length || !deps.opportunityRefs) return
+  const refs = await deps.opportunityRefs(ids).catch(() => ({} as Record<string, string>))
+  for (const r of rows) if (r.opportunity) r.opportunity.ref = refs[r.opportunity.id] ?? null
 }
 
 /** create_task: one task assigned to the caller. Returns its reference and id. */
 export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CreateTaskInput): Promise<{ ref: string; id: string }> {
   const c = checkCreate(input, caller.actor, caller.via)
-  const now = await gate(deps, caller, c.skillVersion)
+  const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, CREATE_TASK_TOOL_INPUTS) })
+  const nextOwner = c.nextOwner !== undefined ? await nextOwnerOf(deps, caller, c.nextOwner, now, c.assistant) : null
   if (c.sourceKeyHash) {
     const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => data.status !== "completed" && data.status !== "deferred")
     if (open.length) {
@@ -159,7 +261,7 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
     const n = nextNumberFrom(counter)
     const ref = formatRef("TSK", n)
     const { task, entries } = ledgerTask(`connector-${id}`, CREATE_OBJECTIVE, "create-task", record, caller, now, { kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: "task-created" })
-    tx.createDoc(CRM_TASKS, id, connectorTaskRecord(c, caller, ref, now))
+    tx.createDoc(CRM_TASKS, id, connectorTaskRecord(c, caller, ref, now, nextOwner))
     tx.mergeDoc(REF_COUNTER_COLLECTION, refCounterDocId("TSK"), { next: n + 1, updated_at: now })
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
@@ -170,7 +272,7 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
 /** save_draft: a reply draft on one of the caller's own open tasks. Returns the task's reference and the draft's hash. */
 export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, input: SaveDraftInput): Promise<{ ref: string; saved: true; hash: string }> {
   const d = checkDraft(input)
-  const now = await gate(deps, caller, d.skillVersion)
+  const now = await gate(deps, caller, d.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   // The founder's sign-off and no wrapped links (lib/connector-434/draft-rules.ts): a draft that breaks either is refused.
   const problem = draftRuleProblem(d.body, isFounder(caller))
   if (problem) throw new WorkRefused(problem, "draft-rules")
@@ -201,7 +303,7 @@ export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, inp
 export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: LogSentInput): Promise<{ ref: string; recorded: true; activity: string; completed: boolean; repeat: boolean; flags: DraftFlag[] }> {
   const now0 = deps.now()
   const c = checkSent(input, now0)
-  const now = await gate(deps, caller, c.skillVersion)
+  const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   // The mail has gone: a rule it broke is recorded, not refused.
   const flags = draftFlags(c.text, isFounder(caller))
   const found = await deps.tasksWhere("ref", c.ref, 2)
@@ -239,7 +341,7 @@ const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, a
  */
 export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, input: CloseTaskInput): Promise<{ ref: string; closed: true; for_other: boolean }> {
   const c = checkClose(input, caller.via)
-  const now = await gate(deps, caller, c.skillVersion)
+  const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
@@ -257,7 +359,7 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
       kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: forOther ? "task-closed-for-other" : "task-closed", hashes: { input: c.hash },
     })
     const comments = Array.isArray(current!.comments) ? current!.comments : []
-    const closed: ClosedMark = { at: now, by: caller.actor, for_other: forOther, note_hash: c.hash, ...provenance(c.skillVersion) }
+    const closed: ClosedMark = { at: now, by: caller.actor, for_other: forOther, note_hash: c.hash, ...provenance(c.skillVersion), ...(c.assistant ? { assistant: c.assistant } : {}) }
     tx.mergeDoc(CRM_TASKS, id, {
       status: "completed",
       completed_date: now,
@@ -276,7 +378,7 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
  */
 export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: AddNoteInput): Promise<{ ref: string; noted: true; kind: string }> {
   const c = checkNote(input, caller.via)
-  const now = await gate(deps, caller, c.skillVersion)
+  const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller)
@@ -306,7 +408,7 @@ export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: Add
  */
 export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEmailInput): Promise<{ recorded: true; activity: string; repeat: boolean; flags: DraftFlag[] }> {
   const c = checkLogEmail(input, deps.now())
-  const now = await gate(deps, caller, c.skillVersion)
+  const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   const flags = draftFlags(c.text, isFounder(caller))
   const recorded = await deps.recordMessage(assistantReplyMessage({ from: caller.email, to: c.to, cc: c.cc, subject: c.subject, text: c.text, messageId: c.messageId, at: c.sentAt, sentBy: caller.actor }))
   if (!recorded.recorded) throw new WorkRefused("The email was sent but could not be stored on the CRM. Nothing changed; call log_email again.", "record-failed")
@@ -322,12 +424,259 @@ export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEma
   })
 }
 
+// ── The task tools (To do hand-off fix; the founder's "Approve", 2026-12-14) ─────────────────────────────────────
+
+/** The task tools are not offered in Slack (plan 2b): a Slack caller is refused before anything is read. */
+function notInSlack(caller: WorkCaller): void {
+  if (caller.via === SLACK_VIA) throw new WorkRefused("That tool is not offered in Slack. Nothing was written.", "not-in-slack")
+}
+
+/** The client a stamp may name: the one the token proves, when it is a known one. */
+const clientOf = (caller: WorkCaller) => ((NEXT_OWNER_CLIENTS as readonly string[]).includes(caller.client ?? "") ? caller.client : undefined)
+
+/**
+ * A caller's next_owner, checked (lib/next-owner.ts: an agent is a catalog skill or a reserved id; a person is never a
+ * teammate; a linked Person must be one the caller may see) and stamped with who set it: the ledger actor, the assistant
+ * it claims and the client the token proves. Null: the owner acts next (no field).
+ */
+async function nextOwnerOf(deps: WorkDeps, caller: WorkCaller, raw: unknown, now: string, assistant?: string): Promise<NextOwner | null> {
+  // null is the owner, as { kind: "owner" } is.
+  if (raw === null) return null
+  let rules: NextOwnerRules
+  try {
+    if (!deps.nextOwnerRules) throw new Error("no rules")
+    rules = await deps.nextOwnerRules()
+  } catch {
+    throw new WorkRefused("The skill catalog or the roster could not be read, so next_owner cannot be checked. Nothing was written.", "next-owner-unavailable")
+  }
+  try {
+    const input = checkNextOwnerInput(raw, rules)
+    if (!input) return null
+    let personPrivate = false
+    if (input.person_id) {
+      if (!deps.personPrivate) throw new NextOwnerRefused("next_owner.person_id names no People record you can see")
+      personPrivate = await deps.personPrivate(input.person_id, viewerOf(caller))
+    }
+    return stampNextOwner(input, { actor: caller.actor, at: now, assistant, client: clientOf(caller), personPrivate })
+  } catch (e) {
+    if (e instanceof NextOwnerRefused) throw new WorkRefused(`${e.message}. Nothing was written.`, "bad-next-owner")
+    throw e
+  }
+}
+
+/** An edit refused by lib/ask/edits.ts, in the connector's words and codes. */
+function asWorkRefused(e: AskRefused): WorkRefused {
+  const m = e.message
+  // A security-check row's refusal keeps its own code wherever it is decided (TSK-115).
+  const code = /security-check row/.test(m) ? "security-row" : e.status === 403 ? "not-yours" : e.status === 404 ? "not-found" : e.status === 409
+    ? /already has/.test(m) ? "unchanged" : /Too late/.test(m) ? "too-late" : /already undone/.test(m) ? "already-undone" : /changed since/.test(m) ? "changed-since" : "conflict"
+    : "bad-input"
+  const after = code === "too-late" ? " After the window, put the value back with update_task: each change's before is in its result." : ""
+  return new WorkRefused(`${m}${after} Nothing was written.`, code)
+}
+
+/** One change as the caller may see it: a private Person in a next_owner is named only to the founder. */
+const changeFor = (c: Change, founder: boolean) => {
+  const view = (v: unknown) => (c.field === "next_owner" && v && typeof v === "object" ? nextOwnerForViewer(v as NextOwner, { founder }) ?? null : v ?? null)
+  return { field: c.field, before: view(c.before), after: view(c.after) }
+}
+
+export interface EditResult {
+  ref: string
+  /** Pass to undo_task_edit within two minutes to put it back. */
+  edit_id: string
+  undo_until: string
+  /** Each changed field, before and after. After the window, update_task puts a before back as a new change. */
+  changes: { field: string; before: unknown; after: unknown }[]
+}
+
+/**
+ * update_task: change the caller's own task through the allow-list (lib/connector-434/work.ts checkUpdate). One
+ * transaction: the task's changed fields, any note as the caller's comment, the `record_edit` Activity with each field
+ * before and after, its `save` triage, and the edit's own ledger task. Every rule is read again inside it.
+ */
+export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, input: UpdateTaskInput): Promise<EditResult & { reopened: boolean; noted: boolean }> {
+  notInSlack(caller)
+  const c = checkUpdate(input, deps.now())
+  const now = await gate(deps, caller, c.skillVersion, { floor: true })
+  const found = await deps.tasksWhere("ref", c.ref, 2)
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
+  const who = closerOf(caller)
+  const first = updateRefusal(found[0]?.data ?? null, c, who)
+  if (first) throw first
+  const id = found[0].id
+  // Checked and stamped before the transaction: the catalog, the roster and the Person are read once, here.
+  const nextOwner = c.next_owner !== undefined ? await nextOwnerOf(deps, caller, c.next_owner, now, c.assistant) : undefined
+  let opportunityId: string | null | undefined
+  if (c.opportunity === "") opportunityId = null
+  else if (c.opportunity) {
+    const opp = deps.opportunityByRef ? await deps.opportunityByRef(c.opportunity) : null
+    if (!opp) throw new WorkRefused(`No opportunity has the reference ${c.opportunity}. Nothing was written.`, "not-an-opportunity")
+    opportunityId = opp.id
+  }
+  const ledgerId = connectorEditTaskId(id, "edit", Date.parse(now))
+  const activityId = editActivityId(ledgerId, 1)
+  const record = `${CRM_TASKS}:${id}`
+  return deps.db.run(async (tx) => {
+    // Read again inside the transaction: the task may have been closed, reassigned or rewritten since.
+    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    const opp = opportunityId ? await tx.getDoc<Record<string, unknown>>(CRM_COLLECTIONS.CLIENT_RECORDS, opportunityId) : null
+    if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
+    const again = updateRefusal(current, c, who)
+    if (again) throw again
+    // The opportunity link names a record that is an opportunity (Ask's resolveRef checks the same; review M4).
+    if (opportunityId && opp?.is_opportunity !== true) throw new WorkRefused(`${c.opportunity} is not an opportunity. Nothing was written.`, "not-an-opportunity")
+    // A description is replaced only by a caller who read the text stored now (review M8).
+    if (c.description !== undefined && c.descriptionHash !== descriptionHashOf(current!)) {
+      throw new WorkRefused("The description changed since you read it, or description_hash is not the one my_open_tasks returned with ref. Read the task again with ref and give its description_hash. Nothing was written.", "stale-description")
+    }
+    const patch: TaskPatch = {
+      ...(c.due_date !== undefined ? { due_date: c.due_date } : {}),
+      ...(c.status !== undefined ? { status: c.status } : {}),
+      ...(c.priority !== undefined ? { priority: c.priority } : {}),
+      ...(c.title !== undefined ? { title: c.title } : {}),
+      ...(c.description !== undefined ? { description: c.description } : {}),
+      ...(c.web_links !== undefined ? { web_links: c.web_links } : {}),
+      ...(c.brand !== undefined ? { brand: c.brand } : {}),
+      // Linking an opportunity clears a client link, as the drawer's "Link to" does; "" removes the opportunity only.
+      ...(opportunityId !== undefined ? { opportunity_id: opportunityId, ...(opportunityId ? { client_id: null, client_name: null } : {}) } : {}),
+      // The same next owner given again keeps its stamp: who set it, and when, is not changed by a repeat.
+      ...(nextOwner !== undefined && !sameNextOwner(nextOwner, normalizeNextOwner(current!.next_owner)) ? { next_owner: nextOwner } : {}),
+    }
+    if (!Object.keys(patch).length) throw new WorkRefused("The task already has those values. Nothing was written.", "unchanged")
+    let plan: TaskEditPlan
+    try {
+      plan = planTaskEdit(id, current, patch, { fields: CONNECTOR_TASK_FIELDS, now, mayEdit: (cur) => isOwnTask(cur, who), notAllowed: "That task is not yours: update_task changes only your own tasks." })
+    } catch (e) {
+      if (e instanceof AskRefused) throw asWorkRefused(e)
+      throw e
+    }
+    const reopened = current!.status === "completed"
+    const reason = reopened ? "task-reopened" : "task-edit"
+    // Only what changed is written, so a field the call repeated is never touched.
+    const write: Record<string, unknown> = Object.fromEntries(plan.changes.map((x) => [x.field, x.after]))
+    const noteId = c.note ? `${ledgerId}-note` : undefined
+    if (c.note) {
+      const what = reopened ? "reopened" : c.status === "deferred" && current!.status !== "deferred" ? "deferred" : "progress"
+      write.comments = [...(Array.isArray(current!.comments) ? current!.comments : []), updateNoteComment(c.note, what, { name: caller.assignee, email: caller.email }, noteId!, now, c.assistant)]
+    }
+    const { task, entries } = ledgerTask(ledgerId, UPDATE_OBJECTIVE, "update-task", record, caller, now, {
+      kind: "edit_applied", actor: caller.actor, refs: { activity: activityId, record }, hashes: { input: contentHash(plan.changes) }, reasonCode: reason,
+    })
+    tx.mergeDoc(CRM_TASKS, id, write, { touchUpdatedAt: true })
+    tx.createDoc(CRM_COLLECTIONS.ACTIVITIES, activityId, editActivity({
+      title: plan.title, changes: plan.changes, by: caller.email, at: now, taskId: id, turnTaskId: ledgerId,
+      summary: `Task edited from the connector: ${plan.changes.map((x) => x.field).join(", ")}`,
+      connector: { by: caller.actor, ...provenance(c.skillVersion), assistant: c.assistant, ...(clientOf(caller) ? { client: clientOf(caller) } : {}), reason, ...(noteId ? { note: noteId } : {}) },
+      visibility: editVisibility(plan.changes),
+    }))
+    tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, activityId, { decision: "save", by: caller.email, at: now, activity_id: activityId })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return {
+      ref: c.ref, edit_id: activityId, undo_until: new Date(Date.parse(now) + UNDO_WINDOW_MS).toISOString(),
+      changes: plan.changes.map((x) => changeFor(x, caller.actor === "founder")), reopened, noted: !!c.note,
+    }
+  })
+}
+
+/**
+ * undo_task_edit: put back one of the connector's own edits (update_task or a hand-off), within two minutes, by its
+ * maker or the founder, once, and never over a field changed since (lib/ask/edits.ts undoTaskEdit). Takes only the
+ * connector's edit ids; Ask's Undo takes only Ask's (review M5). Not stopped by Stop all or Chief of Staff off; the
+ * version check, the floor and the hourly limit apply.
+ */
+export async function undoConnectorTaskEdit(deps: WorkDeps, caller: WorkCaller, input: UndoEditInput): Promise<{ ref: string | null; undone: true; edit_id: string; fields: string[] }> {
+  notInSlack(caller)
+  const c = checkUndo(input, isConnectorEditId)
+  const now = await gate(deps, caller, c.skillVersion, { floor: true, obeySwitch: false })
+  try {
+    const out = await undoTaskEdit({
+      db: deps.db, activityId: c.editId, by: caller.email, byName: caller.assignee, founder: caller.actor === "founder", actor: caller.actor, now, source: "connector",
+      connector: { by: caller.actor, ...provenance(c.skillVersion), assistant: c.assistant, ...(clientOf(caller) ? { client: clientOf(caller) } : {}) },
+    })
+    return { ref: out.ref, undone: true, edit_id: c.editId, fields: out.fields }
+  } catch (e) {
+    if (e instanceof AskRefused) throw asWorkRefused(e)
+    throw e
+  }
+}
+
+/**
+ * hand_task_to_teammate: the founder alone, on his words in the same conversation, quoted exactly. One of his own open
+ * rows (never a Polí or security row) goes to exactly one active member of the roster, by name, not himself; the new
+ * owner acts next, so next_owner is removed. Logged with the quote and undoable for two minutes. What it proves,
+ * honestly: nothing shows on the server that he typed the words; the quote is an audit record and a visible comment
+ * (plan 2c).
+ */
+export async function handTaskToTeammate(deps: WorkDeps, caller: WorkCaller, input: HandOffInput): Promise<EditResult & { to: string }> {
+  notInSlack(caller)
+  if (caller.actor !== "founder") throw new WorkRefused("Only the founder hands a row to a teammate. Nothing was written.", "founder-only")
+  const c = checkHandOff(input)
+  const now = await gate(deps, caller, c.skillVersion, { floor: true })
+  let names: string[]
+  try {
+    if (!deps.rosterNames) throw new Error("no roster")
+    names = await deps.rosterNames()
+  } catch {
+    throw new WorkRefused("The roster could not be read, so the teammate cannot be checked. Nothing was written.", "roster-unavailable")
+  }
+  // Case and spacing ignored; the roster's own spelling is what is stored.
+  const matches = [...new Set(names.filter((n) => nameKey(n) === nameKey(c.to)))]
+  if (matches.length !== 1) {
+    throw new WorkRefused(matches.length ? `More than one active teammate is named ${c.to}. Nothing was written; tell the founder.` : `No active teammate is named ${c.to}. Give their name as the roster has it. Nothing was written.`, matches.length ? "ambiguous" : "not-on-roster")
+  }
+  const to = matches[0]
+  if (nameKey(to) === nameKey(caller.assignee)) throw new WorkRefused("That is the founder himself: the row is already his. Nothing was written.", "self")
+  const found = await deps.tasksWhere("ref", c.ref, 2)
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
+  const who = closerOf(caller)
+  const first = handRefusal(found[0]?.data ?? null, who)
+  if (first) throw first
+  const id = found[0].id
+  const ledgerId = connectorEditTaskId(id, "hand", Date.parse(now))
+  const activityId = editActivityId(ledgerId, 1)
+  const record = `${CRM_TASKS}:${id}`
+  return deps.db.run(async (tx) => {
+    const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
+    if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
+    const again = handRefusal(current, who)
+    if (again) throw again
+    let plan: TaskEditPlan
+    try {
+      plan = planTaskEdit(id, current, { assigned_to: to, next_owner: null }, { fields: HAND_TASK_FIELDS, now, mayEdit: (cur) => isOwnTask(cur, who), notAllowed: "That task is not yours to hand on." })
+    } catch (e) {
+      if (e instanceof AskRefused) throw asWorkRefused(e)
+      throw e
+    }
+    const write: Record<string, unknown> = Object.fromEntries(plan.changes.map((x) => [x.field, x.after]))
+    const noteId = `${ledgerId}-note`
+    write.comments = [...(Array.isArray(current!.comments) ? current!.comments : []), handComment(to, c.approval, { name: caller.assignee, email: caller.email }, noteId, now, c.assistant)]
+    const { task, entries } = ledgerTask(ledgerId, HAND_OBJECTIVE, "hand-task", record, caller, now, {
+      kind: "edit_applied", actor: caller.actor, refs: { activity: activityId, record }, hashes: { input: contentHash(plan.changes) }, reasonCode: "task-handed",
+    })
+    tx.mergeDoc(CRM_TASKS, id, write, { touchUpdatedAt: true })
+    tx.createDoc(CRM_COLLECTIONS.ACTIVITIES, activityId, editActivity({
+      title: plan.title, changes: plan.changes, by: caller.email, at: now, taskId: id, turnTaskId: ledgerId,
+      summary: `Task handed to ${to} from the connector, on the founder's quoted approval`,
+      connector: { by: caller.actor, ...provenance(c.skillVersion), assistant: c.assistant, ...(clientOf(caller) ? { client: clientOf(caller) } : {}), reason: "task-handed", note: noteId, founder_approval: c.approval },
+      visibility: editVisibility(plan.changes),
+    }))
+    tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, activityId, { decision: "save", by: caller.email, at: now, activity_id: activityId })
+    for (const e of entries) tx.appendEntry(e)
+    tx.putTask(task)
+    return { ref: c.ref, to, edit_id: activityId, undo_until: new Date(Date.parse(now) + UNDO_WINDOW_MS).toISOString(), changes: plan.changes.map((x) => changeFor(x, true)) }
+  })
+}
+
 /** The live store and switch. `publishedVersion` is the connector's served Chief of Staff version (app/api/434/mcp/route.ts). */
 export async function liveWorkDeps(publishedVersion: () => Promise<string | null>): Promise<WorkDeps> {
-  const [{ getDb }, { firestoreAgentDb }, { readAgentControls }, { AGENT_TASKS_COLLECTION }, { recordMessage }] = await Promise.all([
+  const [{ getDb }, { firestoreAgentDb }, { readAgentControls }, { AGENT_TASKS_COLLECTION }, { recordMessage }, nextOwnerServer, { readCatalog }, { agentIdsFrom }] = await Promise.all([
     import("../firebase-admin"), import("../agent/ledger-server"), import("../agent/controls"), import("../agent/ledger"), import("../core-model/messages-server"),
+    import("../next-owner-server"), import("./dispatch"), import("../next-owner"),
   ])
   const db = getDb()
+  const clients = db.collection(CRM_COLLECTIONS.CLIENT_RECORDS)
   return {
     db: firestoreAgentDb(),
     now: () => new Date().toISOString(),
@@ -337,5 +686,18 @@ export async function liveWorkDeps(publishedVersion: () => Promise<string | null
     tasksWhere: async (field, value, limit) => (await db.collection(CRM_TASKS).where(field, "==", value).limit(limit).get()).docs.map((x) => ({ id: x.id, data: x.data() })),
     recordMessage: (m) => recordMessage(m),
     publishedVersion,
+    agentIds: async () => agentIdsFrom(await readCatalog()),
+    nextOwnerRules: () => nextOwnerServer.readNextOwnerRules(),
+    personPrivate: (personId, viewer) => nextOwnerServer.linkedPersonPrivate(personId, viewer),
+    // The record an OPP reference names; whether it is an opportunity is read again in the transaction.
+    opportunityByRef: async (ref) => {
+      const doc = (await clients.where("ref", "==", ref).limit(1).get()).docs[0]
+      return doc ? { id: doc.id } : null
+    },
+    opportunityRefs: async (ids) => {
+      const snaps = await db.getAll(...ids.slice(0, 100).map((id) => clients.doc(id)))
+      return Object.fromEntries(snaps.flatMap((x) => (x.exists && typeof x.data()?.ref === "string" ? [[x.id, x.data()!.ref as string]] : [])))
+    },
+    rosterNames: () => nextOwnerServer.readActiveRosterNames(),
   }
 }
