@@ -10,19 +10,24 @@
  *    `CONNECTOR_434_CALLERS` (one allow-list: removing someone there stops them everywhere), then the same roster gate
  *    the MCP sign-in runs (lib/auth.ts authorizeAdminSignIn: active role, not deactivated, one record), then the same
  *    task identity. All before any work.
- *  - `logCall`: the call log, by tool, role and client (`claude`, `chatgpt`, `slack`), never what was said.
+ *  - `logCall`: the call log, by tool, role, client (`claude`, `chatgpt`, `slack`) and assistant, never what was said.
  */
 import { authorizeAdminSignIn } from "../auth"
 import { founderEmails } from "../founder-guard"
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "./permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "./skills"
 import { CLOSE_ANY_ROLES, SLACK_VIA } from "./work"
+import { ASSISTANT_IDS } from "../next-owner"
 import type { Caller434 } from "./tools"
 import type { WorkCaller } from "./work-server"
 
-/** One line per call: the tool, the caller's role and client, and the result's codes. Never the text. */
-export function logCall(tool: string, caller: Pick<Caller434, "role" | "client">, extra: Record<string, unknown> = {}) {
-  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...(caller.client ? { client: caller.client } : {}), ...extra }))
+/**
+ * One line per call: the tool, the caller's role and client, the assistant the call says it is (a known skill id only,
+ * so the log never carries text a caller made up), and the result's codes. Never the text.
+ */
+export function logCall(tool: string, caller: Pick<Caller434, "role" | "client">, extra: Record<string, unknown> = {}, assistant?: unknown) {
+  const said = typeof assistant === "string" && (ASSISTANT_IDS as readonly string[]).includes(assistant) ? { assistant } : {}
+  console.info("[connector-434] call", JSON.stringify({ tool, role: caller.role, ...(caller.client ? { client: caller.client } : {}), ...said, ...extra }))
 }
 
 /** The catalog, read through the read-only GitHub App and kept five minutes; unreadable means no skills (fails closed). */

@@ -47,6 +47,8 @@ export interface PoliRow {
   security?: { finding: string; severity: string; due: string; link: string; overdue: boolean }
   /** A reply draft his assistant saved on the task through the 434 connector (Polí slice 2). Copied, never sent here. */
   draft?: SavedDraftView
+  /** Who acts next, in words, from the server; null or absent when the owner does. */
+  nextOwner?: string | null
 }
 
 export function WaitingOnYou({
@@ -189,6 +191,17 @@ const STATUS_WORDS: Record<string, string> = {
   to_do: "To do",
   in_progress: "In progress",
   ready_for_review: "Ready for review",
+  blocked: "Blocked",
+  deferred: "Deferred",
+}
+
+/**
+ * Who acts next, after the row's status (Display Standard §3.14, Provisional): neutral, shown only when someone other
+ * than the row's owner moves it next. A row with no pill waits on its owner. A long name is cut, with the full words on hover.
+ */
+function NextPill({ label }: { label?: string | null }) {
+  if (!label) return null
+  return <Pill title={`Next: ${label}`}><span className="max-w-xs truncate">Next: {label}</span></Pill>
 }
 
 /** "Dec 8" from YYYY-MM-DD, read as a calendar day, not a UTC instant. */
@@ -213,6 +226,7 @@ function TaskRow({ row }: { row: AssignedTaskRow }) {
             <Pill><ListChecks className="w-2.5 h-2.5" /> Task</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
             {row.status !== "not_started" && STATUS_WORDS[row.status] && <Pill>{STATUS_WORDS[row.status]}</Pill>}
+            <NextPill label={row.nextOwner} />
           </div>
           {row.detail && <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>}
         </div>
@@ -242,6 +256,7 @@ function PoliTaskRow({ row }: { row: PoliRow }) {
             <span className="text-sm font-medium text-neutral-900">{row.title}</span>
             <Pill tone="dark"><ClipboardList className="w-2.5 h-2.5" /> Polí</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
+            <NextPill label={row.nextOwner} />
           </div>
           <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>
         </div>
@@ -267,6 +282,7 @@ function DraftTaskRow({ row, draft, onOpen }: { row: PoliRow; draft: SavedDraftV
             <span className="text-sm font-medium text-neutral-900">{row.title}</span>
             <Pill tone="dark"><FileText className="w-2.5 h-2.5" /> Draft ready</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
+            <NextPill label={row.nextOwner} />
           </div>
           <p className="mt-0.5 truncate text-xs text-neutral-500">{draft.subject ? `${draft.subject} · ` : ""}{draft.body.split("\n").find((l) => l.trim()) ?? ""}</p>
         </div>
@@ -331,6 +347,7 @@ function SecurityRow({ row, security }: { row: PoliRow; security: NonNullable<Po
             <span className="text-sm font-medium text-neutral-900">{row.title}</span>
             <Pill tone={tone}><AlertTriangle className="w-2.5 h-2.5" /> {security.overdue ? "Security · overdue" : "Security"}</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
+            <NextPill label={row.nextOwner} />
           </div>
           <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>
         </div>

@@ -7,6 +7,8 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
+import { founderDecision, founderEmails } from "@/lib/founder-guard"
+import { nextOwnerForViewer } from "@/lib/next-owner"
 import type { OpportunityStage } from "@/types/crm-types"
 
 // Check admin access
@@ -59,11 +61,14 @@ export async function GET() {
         return [] as T[]
       })
     const clients = await orEmpty(getClients({ fresh: true }))
-    const [opportunities, salesReps, allTasks] = await Promise.all([
+    const [opportunities, salesReps, storedTasks] = await Promise.all([
       orEmpty(getOpportunities()),
       orEmpty(getSalesReps({ fresh: true })),
       orEmpty(getAllTasks()),
     ])
+    // A private Person named as a task's next owner is shown by name to the founder only (lib/next-owner.ts).
+    const founder = founderDecision(authResult.session, founderEmails()).allowed
+    const allTasks = storedTasks.map((t) => (t.next_owner ? { ...t, next_owner: nextOwnerForViewer(t.next_owner, { founder }) } : t))
     const warning = readErrors.some(isQuotaError)
       ? "Firebase quota exceeded. Data may be incomplete. Please wait a few minutes and refresh."
       : readErrors.length > 0
