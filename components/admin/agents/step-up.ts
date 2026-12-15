@@ -3,6 +3,8 @@
 // file only answers. Nothing here holds a secret: the passkey's private key never leaves his device.
 
 const ROUTE = "/api/admin/agent/step-up"
+/** Announced on the page when a confirmation opens a window, so the Touch ID row shows it (StepUpBar). */
+export const STEP_UP_EVENT = "founder-step-up"
 
 export type StepUpResult = { ok: true } | { ok: false; error: string }
 
@@ -23,8 +25,22 @@ async function post(body: Record<string, unknown>): Promise<{ ok: boolean; statu
   return { ok: res.ok, status: res.status, body: (await res.json().catch(() => ({}))) as Record<string, unknown> }
 }
 
-const cancelled = (e: unknown) =>
-  e instanceof DOMException && (e.name === "NotAllowedError" || e.name === "AbortError") ? "Touch ID was cancelled or timed out" : "This browser could not use a passkey here"
+/**
+ * What to tell him when the browser's passkey call fails, with the browser's own reason, so a failure can be told
+ * apart: cancelled, timed out, the page not in focus, or a browser that cannot use passkeys here.
+ */
+export function passkeyError(e: unknown): string {
+  const name = e instanceof Error || e instanceof DOMException ? e.name : ""
+  const why = e instanceof Error || e instanceof DOMException ? e.message.trim().replace(/\.$/, "") : ""
+  const detail = why ? ` (${why})` : name ? ` (${name})` : ""
+  if (name === "NotAllowedError" || name === "AbortError")
+    return `Touch ID did not finish${detail}. Click Confirm now in the Touch ID row, then try again.`
+  if (name === "InvalidStateError") return `This device already has a passkey for this page${detail}.`
+  return `This browser could not use a passkey here${detail}. Try Chrome or Safari.`
+}
+
+/** The answer a retried request gets when Touch ID was accepted but the request still came back asking for it. */
+export const NOT_KEPT = "Touch ID was accepted, but the request still came back unconfirmed. Reload the page and try again; if it repeats, tell the build coordinator."
 
 /** Asks for Touch ID with a passkey registered on this host, and opens a ten-minute window for this session. */
 export async function confirmWithPasskey(): Promise<StepUpResult> {
@@ -44,7 +60,7 @@ export async function confirmWithPasskey(): Promise<StepUpResult> {
       },
     })) as PublicKeyCredential | null
   } catch (e) {
-    return { ok: false, error: cancelled(e) }
+    return { ok: false, error: passkeyError(e) }
   }
   if (!cred) return { ok: false, error: "No passkey was chosen" }
   const r = cred.response as AuthenticatorAssertionResponse
@@ -56,7 +72,9 @@ export async function confirmWithPasskey(): Promise<StepUpResult> {
     authenticatorData: toB64u(r.authenticatorData),
     signature: toB64u(r.signature),
   })
-  return done.ok ? { ok: true } : { ok: false, error: String(done.body.error ?? "Touch ID was not accepted") }
+  if (!done.ok) return { ok: false, error: String(done.body.error ?? "Touch ID was not accepted") }
+  window.dispatchEvent(new CustomEvent(STEP_UP_EVENT))
+  return { ok: true }
 }
 
 /** Registers a passkey on this device for this host. After the first, it asks for Touch ID with an existing one first. */
@@ -94,7 +112,7 @@ export async function registerPasskey(name: string): Promise<StepUpResult> {
       },
     })) as PublicKeyCredential | null
   } catch (e) {
-    return { ok: false, error: cancelled(e) }
+    return { ok: false, error: passkeyError(e) }
   }
   if (!cred) return { ok: false, error: "No passkey was made" }
   const r = cred.response as AuthenticatorAttestationResponse
@@ -126,5 +144,8 @@ export async function withStepUp(run: () => Promise<Response>): Promise<Response
   if (body?.stepUp !== "required") return res
   const confirmed = await confirmWithPasskey()
   if (!confirmed.ok) return new Response(JSON.stringify({ error: confirmed.error }), { status: 403, headers: { "content-type": "application/json" } })
-  return run()
+  const again = await run()
+  if (again.status !== 403) return again
+  const still = (await again.clone().json().catch(() => null)) as { stepUp?: unknown } | null
+  return still?.stepUp === "required" ? new Response(JSON.stringify({ error: NOT_KEPT }), { status: 403, headers: { "content-type": "application/json" } }) : again
 }

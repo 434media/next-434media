@@ -18,6 +18,7 @@ import {
   controlsChangeLoosens,
   finishAssertion,
   finishRegistration,
+  registrationNeedsStepUp,
   sessionKey,
   type Challenge,
   type ControlsView,
@@ -27,6 +28,7 @@ import {
   type StepUpStore,
   type StoredPasskey,
 } from "../founder-step-up"
+import { NOT_KEPT, STEP_UP_EVENT, passkeyError, withStepUp } from "../../components/admin/agents/step-up"
 
 const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest()
 const RP: RelyingParty = { origin: "https://admin.example.test", rpId: "admin.example.test" }
@@ -216,6 +218,19 @@ test("refused: a missing, forged or expired cookie, or one from another session"
   refused(await checkStepUp(store, r.token, ctx({ email: "someone@example.test" })), "step-up for another person")
 })
 
+test("a window opened by Touch ID holds for every check in the same session until it runs out (the #422 preview test)", async () => {
+  // On 2026-12-15 the window opened at 20:27:44 and was honoured at 20:28:13; the request at 20:31:17 arrived with no
+  // window id at all ("no step-up"). The server side holds at each of those offsets; what failed was the browser.
+  const { store, device } = await registered()
+  const r = await assertWith(store, (ch) => device.assert(ch))
+  assert.ok(r.ok)
+  for (const s of [1, 29, 88, 213, 599]) assert.ok((await checkStepUp(store, r.token, ctx({ now: later(s * 1000) }))).ok, `holds at ${s}s`)
+  refused(await checkStepUp(store, undefined, ctx({ now: later(213_000) })), "no step-up")
+  refused(await checkStepUp(store, r.token, ctx({ now: later(STEP_UP_WINDOW_MS) })), "step-up expired")
+  const route = readFileSync(join(__dirname, "..", "..", "app", "api", "admin", "agent", "step-up", "route.ts"), "utf8")
+  assert.match(route, /\{ active: false, reason: live\.reason \}/, "the Touch ID state says why a window is not open")
+})
+
 test("a session key needs the signed expiry: a session without one cannot step up", () => {
   assert.equal(sessionKey(FOUNDER, null), null)
   assert.notEqual(SESSION_A, SESSION_B, "each sign-in binds its own step-ups")
@@ -241,6 +256,28 @@ test("registration: a passkey on any host blocks a first passkey on another host
   const c = await beginChallenge(store, "register", ctx())
   const input = { ...device.register(c.challenge), clientDataJSON: device.clientData("webauthn.create", c.challenge, elsewhere.origin), authenticatorData: device.authData({ rpId: elsewhere.rpId, attested: true }) }
   refused(await finishRegistration(store, c.challengeId, input, elsewhere, { ...ctx(), steppedUp: false }), "a passkey exists: confirm with it first")
+})
+
+test("registration on a preview: only a passkey on the same host counts, since every push serves a new host", async () => {
+  const { store } = await registered()
+  const nextPush: RelyingParty = { origin: "https://next-push.example.test", rpId: "next-push.example.test" }
+  const device = new Authenticator()
+  const c = await beginChallenge(store, "register", ctx())
+  const input = { ...device.register(c.challenge), clientDataJSON: device.clientData("webauthn.create", c.challenge, nextPush.origin), authenticatorData: device.authData({ rpId: nextPush.rpId, attested: true }) }
+  assert.ok((await finishRegistration(store, c.challengeId, input, nextPush, { ...ctx(), steppedUp: false, preview: true })).ok)
+  // A second passkey on that same preview host still needs a live step-up.
+  const again = new Authenticator()
+  const c2 = await beginChallenge(store, "register", ctx())
+  const input2 = { ...again.register(c2.challenge), clientDataJSON: again.clientData("webauthn.create", c2.challenge, nextPush.origin), authenticatorData: again.authData({ rpId: nextPush.rpId, attested: true }) }
+  refused(await finishRegistration(store, c2.challengeId, input2, nextPush, { ...ctx(), steppedUp: false, preview: true }), "a passkey exists: confirm with it first")
+  // Production counts every host; a preview only its own.
+  const keys = [{ rpId: "admin.example.test" }]
+  assert.equal(registrationNeedsStepUp(keys, "other.example.test", false), true)
+  assert.equal(registrationNeedsStepUp(keys, "other.example.test", true), false)
+  assert.equal(registrationNeedsStepUp(keys, "admin.example.test", true), true)
+  assert.equal(registrationNeedsStepUp([], "admin.example.test", false), false)
+  const route = readFileSync(join(__dirname, "..", "..", "app", "api", "admin", "agent", "step-up", "route.ts"), "utf8")
+  assert.match(route, /const preview = process\.env\.VERCEL_ENV === "preview"/, "only an explicit Vercel preview relaxes it")
 })
 
 test("registration is refused without user verification, with a mismatched credential id, or a key that does not match its algorithm", async () => {
@@ -286,4 +323,96 @@ test("STEP_UP holds every action, and sends sit on one line of their own (Q2: ta
   const lines = src.split("\n").filter((l) => /^\s*"send",/.test(l))
   assert.equal(lines.length, 1)
   assert.doesNotMatch(lines[0], /"(agents-loosen|skill-pin|exam-spend|quickbooks-connect)"/)
+})
+
+// ── The browser half (components/admin/agents/step-up.ts), with the browser's globals stood in for ──────────────────
+
+function fakeBrowser(o: { get?: () => Promise<unknown> } = {}) {
+  const steps: string[] = []
+  const announced: string[] = []
+  const win = Object.assign(new EventTarget(), { PublicKeyCredential: function PublicKeyCredential() {} })
+  win.addEventListener(STEP_UP_EVENT, () => announced.push(STEP_UP_EVENT))
+  const buf = (n: number) => new Uint8Array(n).buffer
+  const cred = { rawId: buf(32), response: { clientDataJSON: buf(10), authenticatorData: buf(37), signature: buf(64) } }
+  const g = globalThis as Record<string, unknown>
+  const saved = { window: g.window, fetch: g.fetch, navigator: Object.getOwnPropertyDescriptor(globalThis, "navigator") }
+  g.window = win
+  Object.defineProperty(globalThis, "navigator", { value: { credentials: { get: o.get ?? (async () => cred) } }, configurable: true, writable: true })
+  g.fetch = async (_url: string, init?: { body?: string }) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { step?: string }
+    steps.push(String(body.step))
+    if (body.step === "begin") return Response.json({ challengeId: "c".repeat(43), challenge: b64u(randomBytes(32)), rpId: RP.rpId, credentialIds: [b64u(randomBytes(16))] })
+    return Response.json({ ok: true })
+  }
+  const restore = () => {
+    g.window = saved.window
+    g.fetch = saved.fetch
+    if (saved.navigator) Object.defineProperty(globalThis, "navigator", saved.navigator)
+    else delete g.navigator
+  }
+  return { steps, announced, restore }
+}
+const needed = () => Response.json({ error: "Confirm with Touch ID first", stepUp: "required" }, { status: 403 })
+const answers = (...rs: (() => Response)[]) => {
+  let i = 0
+  return async () => rs[Math.min(i++, rs.length - 1)]()
+}
+
+test("withStepUp: asks once, announces the window to the Touch ID row, and retries", async () => {
+  const b = fakeBrowser()
+  try {
+    const res = await withStepUp(answers(needed, () => Response.json({ ok: true })))
+    assert.equal(res.status, 200)
+    assert.deepEqual(b.steps, ["begin", "assert"])
+    assert.deepEqual(b.announced, [STEP_UP_EVENT])
+    const plain = fakeBrowser()
+    try {
+      assert.equal((await withStepUp(answers(() => Response.json({ error: "Forbidden" }, { status: 403 })))).status, 403)
+      assert.deepEqual(plain.steps, [], "a 403 that does not ask for Touch ID is returned as it is")
+    } finally {
+      plain.restore()
+    }
+  } finally {
+    b.restore()
+  }
+})
+
+test("withStepUp: Touch ID accepted but the retry still unconfirmed says so, instead of asking again", async () => {
+  const b = fakeBrowser()
+  try {
+    const res = await withStepUp(answers(needed, needed))
+    assert.equal(res.status, 403)
+    assert.deepEqual(await res.json(), { error: NOT_KEPT })
+    assert.deepEqual(b.steps, ["begin", "assert"], "one Touch ID, not a loop")
+  } finally {
+    b.restore()
+  }
+})
+
+test("withStepUp: a Touch ID the browser does not finish stops before the verify step and gives the browser's reason (20:31)", async () => {
+  const b = fakeBrowser({ get: async () => { throw new DOMException("The document is not focused.", "NotAllowedError") } })
+  try {
+    const res = await withStepUp(answers(needed))
+    assert.equal(res.status, 403)
+    const { error } = (await res.json()) as { error: string }
+    assert.equal(error, "Touch ID did not finish (The document is not focused). Click Confirm now in the Touch ID row, then try again.")
+    assert.deepEqual(b.steps, ["begin"], "no verify request, as the preview logs showed")
+    assert.deepEqual(b.announced, [])
+  } finally {
+    b.restore()
+  }
+})
+
+test("passkeyError names the browser's reason for each kind of failure", () => {
+  assert.equal(passkeyError(new DOMException("", "AbortError")), "Touch ID did not finish (AbortError). Click Confirm now in the Touch ID row, then try again.")
+  assert.equal(passkeyError(new DOMException("The authenticator was previously registered.", "InvalidStateError")), "This device already has a passkey for this page (The authenticator was previously registered).")
+  assert.equal(passkeyError(new TypeError("PublicKeyCredential is not a constructor")), "This browser could not use a passkey here (PublicKeyCredential is not a constructor). Try Chrome or Safari.")
+  assert.equal(passkeyError("odd"), "This browser could not use a passkey here. Try Chrome or Safari.")
+})
+
+test("the Touch ID row names a passkey in the page (no window.prompt) and refreshes on any confirmation", () => {
+  const src = readFileSync(join(__dirname, "..", "..", "components", "admin", "agents", "StepUpBar.tsx"), "utf8")
+  assert.doesNotMatch(src, /\bprompt\s*\(/, "window.prompt throws in Electron and some embedded browsers")
+  assert.match(src, /aria-label="Name this passkey"/)
+  assert.match(src, /addEventListener\(STEP_UP_EVENT/)
 })

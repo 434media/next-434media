@@ -18,7 +18,9 @@ import type { SkillMode } from "./agent/controls"
  * - A passkey is bound to the host it was made on (its rpId). One made on a preview does not work on 434media.com.
  * - Registration: the first passkey needs only the founder session, and only while none exists. Each later one needs a
  *   live step-up from an existing passkey. Attestation is "none": the first registration trusts the founder session, so
- *   he registers on production right after merge, and the Agents page lists every passkey with its date.
+ *   he registers on production right after merge, and the Agents page lists every passkey with its date. On production a
+ *   passkey on any host counts; on a preview (staging data, a new host on every push) only one on the same host does
+ *   (registrationNeedsStepUp).
  *
  * This file is pure (crypto and decisions); lib/founder-step-up-server.ts holds Firestore, the cookie and the guard.
  */
@@ -305,18 +307,28 @@ export async function finishAssertion(store: StepUpStore, challengeId: string, i
   return { ok: true, token, expiresAt }
 }
 
+/**
+ * Whether adding a passkey on `rpId` needs a live step-up first. On production, yes once he has a passkey on any host,
+ * so a copied session cookie cannot register a "first" passkey on another host serving production and step up there. A
+ * preview signs in to the staging project and every push serves a new host, so there only a passkey on this host counts:
+ * otherwise his first preview passkey would lock every later preview. `preview` is true only on a Vercel preview.
+ */
+export function registrationNeedsStepUp(existing: readonly Pick<StoredPasskey, "rpId">[], rpId: string, preview: boolean): boolean {
+  return preview ? existing.some((k) => k.rpId === rpId) : existing.length > 0
+}
+
 /** A new passkey: the first needs only the founder session; each later one needs a live step-up (`steppedUp`). */
 export async function finishRegistration(
   store: StepUpStore,
   challengeId: string,
   input: RegistrationInput & { name: string },
   rp: RelyingParty,
-  ctx: FounderContext & { steppedUp: boolean },
+  ctx: FounderContext & { steppedUp: boolean; preview?: boolean },
 ): Promise<{ ok: true; passkey: StoredPasskey } | Refusal> {
   const taken = await takeOwnChallenge(store, challengeId, "register", ctx)
   if (!taken.ok) return taken
   const existing = await store.listPasskeys(ctx.email.toLowerCase())
-  if (existing.length > 0 && !ctx.steppedUp) return { ok: false, reason: "a passkey exists: confirm with it first" }
+  if (registrationNeedsStepUp(existing, rp.rpId, ctx.preview === true) && !ctx.steppedUp) return { ok: false, reason: "a passkey exists: confirm with it first" }
   if (await store.getPasskey(input.credentialId)) return { ok: false, reason: "passkey already registered" }
   const v = verifyRegistration(input, taken.c.challenge, rp)
   if (!v.ok) return v

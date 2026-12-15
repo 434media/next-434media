@@ -6,12 +6,12 @@
 
 import { useCallback, useEffect, useState } from "react"
 import { Fingerprint } from "lucide-react"
-import { confirmWithPasskey, registerPasskey } from "./step-up"
+import { STEP_UP_EVENT, confirmWithPasskey, registerPasskey } from "./step-up"
 
 type Status = {
   host: string
   passkeys: { name: string; host: string; createdAt: string; lastUsedAt: string | null }[]
-  stepUp: { active: boolean; expiresAt?: string }
+  stepUp: { active: boolean; expiresAt?: string; reason?: string }
 }
 
 const day = (iso: string | null) => (iso ? new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : "never")
@@ -21,6 +21,9 @@ export function StepUpBar({ onSay }: { onSay: (type: "success" | "error", messag
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // Naming a new passkey happens in the page: window.prompt is not available in every browser (Electron has none).
+  const [naming, setNaming] = useState(false)
+  const [name, setName] = useState("MacBook Air")
 
   const load = useCallback(async () => {
     const res = await fetch("/api/admin/agent/step-up", { cache: "no-store" })
@@ -33,7 +36,19 @@ export function StepUpBar({ onSay }: { onSay: (type: "success" | "error", messag
 
   useEffect(() => {
     void load()
+    // A confirmation made anywhere on the page (a switch, a pin, a send) shows here at once.
+    const onStepUp = () => void load()
+    window.addEventListener(STEP_UP_EVENT, onStepUp)
+    return () => window.removeEventListener(STEP_UP_EVENT, onStepUp)
   }, [load])
+
+  // When the window runs out, the row says so without a reload.
+  const until = status?.stepUp.active ? status.stepUp.expiresAt : undefined
+  useEffect(() => {
+    if (!until) return
+    const t = window.setTimeout(() => void load(), Math.max(0, Date.parse(until) - Date.now()) + 1000)
+    return () => window.clearTimeout(t)
+  }, [until, load])
 
   async function act(run: () => Promise<{ ok: true } | { ok: false; error: string }>, done: string) {
     setBusy(true)
@@ -77,16 +92,43 @@ export function StepUpBar({ onSay }: { onSay: (type: "success" | "error", messag
         >
           Confirm now
         </button>
-        <button
-          disabled={busy || !status}
-          onClick={() => {
-            const name = window.prompt("Name this passkey, for example MacBook Air", "MacBook Air")
-            if (name !== null) void act(() => registerPasskey(name), "Passkey added on this device.")
-          }}
-          className="rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
-        >
-          Add a passkey
-        </button>
+        {naming ? (
+          <form
+            className="flex gap-2"
+            onSubmit={(e) => {
+              e.preventDefault()
+              setNaming(false)
+              void act(() => registerPasskey(name.trim() || "Passkey"), "Passkey added on this device.")
+            }}
+          >
+            <input
+              autoFocus
+              aria-label="Name this passkey"
+              value={name}
+              maxLength={60}
+              onChange={(e) => setName(e.target.value)}
+              className="w-40 rounded-md border border-neutral-200 px-2 py-1 text-xs text-neutral-900"
+            />
+            <button
+              type="submit"
+              disabled={busy}
+              className="rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
+            >
+              Create
+            </button>
+            <button type="button" onClick={() => setNaming(false)} className="px-1.5 py-1.5 text-xs text-neutral-500 hover:text-neutral-700">
+              Cancel
+            </button>
+          </form>
+        ) : (
+          <button
+            disabled={busy || !status}
+            onClick={() => setNaming(true)}
+            className="rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
+          >
+            Add a passkey
+          </button>
+        )}
       </div>
     </div>
   )
