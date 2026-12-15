@@ -19,6 +19,7 @@ import assert from "node:assert/strict"
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative, sep } from "node:path"
 import { ADMIN_PAGE_ROLES, adminPageRoles, canOpenAdminPage, changesAny, ownsRecord } from "../admin-roles"
+import { STEP_UP, type StepUpAction } from "../founder-step-up"
 
 const ROOT = join(__dirname, "..", "..")
 const API_ROOT = join(ROOT, "app", "api")
@@ -281,7 +282,8 @@ test("changesAny ignores an owner field sent back unchanged", () => {
  */
 const FOUNDER_ONLY = [
   "agent/controls GET", "agent/controls POST", "agent/poli POST", "agent/scout GET", "agent/skills/pin DELETE",
-  "agent/skills/pin GET", "agent/skills/pin POST", "ask/send POST", "engine/exam GET", "engine/exam POST",
+  "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
+  "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST", "refs/backfill-plan GET", "review GET",
   "review/[id] PATCH", "review/[id] POST", "review/[id]/send POST", "review/dismiss POST", "review/waiting GET",
@@ -292,6 +294,37 @@ test("the founder-only handlers are exactly FOUNDER_ONLY, and each awaits requir
   assert.deepEqual(calling, [...FOUNDER_ONLY].sort(), "a founder-only handler was added or widened: update FOUNDER_ONLY")
   const byKey = new Map(ALL.map((h) => [h.key, h]))
   for (const key of FOUNDER_ONLY) assert.match(byKey.get(key)?.body ?? "", /\bawait\s+requireFounder\(/, key)
+})
+
+/**
+ * TSK-114 (H8). The founder step-up: each handler that loosens, spends, sends or connects money also calls
+ * requireFounderStepUp with its action (lib/founder-step-up.ts STEP_UP), and no other handler does. A stop and every
+ * tightening on the Agents switch are decided before the step-up, so a safety stop never waits on Touch ID.
+ */
+const STEP_UP_ROUTES: Record<string, string> = {
+  "agent/controls POST": "agents-loosen",
+  "agent/skills/pin POST": "skill-pin",
+  "agent/skills/pin DELETE": "skill-pin",
+  "engine/exam POST": "exam-spend",
+  "finance/quickbooks/connect GET": "quickbooks-connect",
+  "review/[id] POST": "send",
+  "review/[id]/send POST": "send",
+  "ask/send POST": "send",
+}
+
+test("the step-up handlers are exactly STEP_UP_ROUTES, each with its action, and Stop all comes before it", () => {
+  const calling = ALL.filter((h) => h.body !== null && /\brequireFounderStepUp\s*\(/.test(h.body)).map((h) => h.key).sort()
+  assert.deepEqual(calling, Object.keys(STEP_UP_ROUTES).sort(), "a step-up handler was added or removed: update STEP_UP_ROUTES")
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const [key, action] of Object.entries(STEP_UP_ROUTES)) {
+    assert.ok(byKey.get(key)?.body?.includes(`await requireFounderStepUp("${action}"`), `${key} steps up for ${action}`)
+    assert.ok(STEP_UP.has(action as StepUpAction), `${action} is in STEP_UP`)
+  }
+  const controls = byKey.get("agent/controls POST")!.body!
+  assert.ok(controls.indexOf('body.action === "stop"') < controls.indexOf("requireFounderStepUp("), "Stop all is decided before the step-up")
+  assert.match(controls, /controlsChangeLoosens\(before, change\)/, "only a loosening change steps up")
+  const review = byKey.get("review/[id] POST")!.body!
+  assert.match(review, /if \(decision === "approved"\) \{\s*const step = await requireFounderStepUp\("send"/, "a rejection stays one click")
 })
 
 /**

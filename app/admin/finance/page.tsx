@@ -21,6 +21,8 @@ const NOTICES: Record<string, string> = {
   expired: "That connection attempt expired or was started elsewhere. Connect again.",
   failed: "QuickBooks did not accept the connection. Connect again.",
   not_configured: "QuickBooks keys are not set for this deployment.",
+  step_up: "Connecting QuickBooks needs Touch ID. Press Connect again and confirm on this device.",
+  step_up_unavailable: "The Touch ID check could not be read, so QuickBooks was not connected. Try again shortly.",
 }
 
 export default async function FinancePage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {

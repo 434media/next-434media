@@ -651,6 +651,14 @@ export const CRM_COLLECTIONS = {
   COMPANY_LOOKUPS: "crm_company_lookups",
   /** The company lookup's daily count, one doc per UTC day, reserved in a transaction against the daily cap. */
   COMPANY_LOOKUP_DAYS: "crm_company_lookup_days",
+  /**
+   * The founder step-up (TSK-114, H8; lib/founder-step-up-server.ts). Server-only: the founder's passkeys (public keys
+   * and sign counts, no secret), single-use two-minute challenges, and ten-minute step-up records keyed by a hash of
+   * the cookie's id and bound to the session.
+   */
+  FOUNDER_PASSKEYS: "founder_passkeys",
+  FOUNDER_STEP_UP_CHALLENGES: "founder_step_up_challenges",
+  FOUNDER_STEP_UPS: "founder_step_ups",
 } as const
 
 // ============================================
