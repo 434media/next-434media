@@ -44,11 +44,26 @@ function walk(dir: string): string[] {
   })
 }
 
+/** Whether a file opens with the "use server" directive, after any leading comments. A scan, not a regex: linear time. */
+function opensWithUseServer(src: string): boolean {
+  let s = src.trimStart()
+  for (;;) {
+    if (s.startsWith("//")) {
+      const end = s.indexOf("\n")
+      if (end < 0) return false
+      s = s.slice(end + 1).trimStart()
+    } else if (s.startsWith("/*")) {
+      const end = s.indexOf("*/", 2)
+      if (end < 0) return false
+      s = s.slice(end + 2).trimStart()
+    } else break
+  }
+  return s.startsWith('"use server"') || s.startsWith("'use server'")
+}
+
 /** Server actions anywhere under app/ and lib/: a file that opens with "use server". */
 function serverActions(): string[] {
-  return [...walk(join(ROOT, "app")), ...walk(join(ROOT, "lib"))].filter((p) =>
-    /^\s*(?:\/\/[^\n]*\n|\/\*[\s\S]*?\*\/\s*)*["']use server["']/.test(readFileSync(p, "utf8")),
-  )
+  return [...walk(join(ROOT, "app")), ...walk(join(ROOT, "lib"))].filter((p) => opensWithUseServer(readFileSync(p, "utf8")))
 }
 
 function inScope(): string[] {
@@ -93,6 +108,13 @@ test("the patterns see a filtered read and an unfiltered one", () => {
   const dynamic = `const { getPerson } = await import("../firestore-people")\nconst p = await getPerson(id)\nif (!canSee(p, viewer)) return`
   assert.ok(importsUnfiltered(dynamic) && VIEWER_HELPER.test(dynamic))
   assert.ok(!importsUnfiltered(`import { getPerson } from "@/lib/firestore-crm"`))
+})
+
+test("the server-action scan reads the directive after leading comments, and nothing else", () => {
+  assert.ok(opensWithUseServer(`// a note\n/* a block\n */\n"use server"\nexport async function x() {}`))
+  assert.ok(opensWithUseServer(`'use server'`))
+  assert.ok(!opensWithUseServer(`import x from "y"\n"use server"`))
+  assert.ok(!opensWithUseServer(`/* never closed "use server"`))
 })
 
 test("adding a person whose email is on file names them only to a viewer who may see them, restricted included", () => {
