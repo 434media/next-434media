@@ -28,6 +28,7 @@ import { SECURITY_CLOSE_REFUSAL, SECURITY_ROW_CLOSERS, closesSecurityRow } from 
 import { step, type AgentDb } from "../agent/ledger-server"
 import { canonicalJson, contentHash } from "../send-approval"
 import { normalizeNextOwner, type NextOwner } from "../next-owner"
+import { createdHisRow, maySeeTask, type TaskViewer } from "../founder-rows"
 import { UNDO_WINDOW_MS } from "./policy"
 
 export const TASKS_COLLECTION = "crm_tasks"
@@ -212,6 +213,8 @@ export interface TaskEditInput {
   fullAdmin?: boolean
   /** The ledger's actor ("founder" or "member:<id>"). */
   actor: string
+  /** Who is editing, for whether they may see the task: a founder's row is not there for anyone else (TSK-113). */
+  viewer: TaskViewer
   now: string
 }
 
@@ -232,11 +235,14 @@ export async function applyTaskEdit(i: TaskEditInput): Promise<AppliedEdit> {
     at: i.now,
     read: async (tx) => tx.getDoc<Record<string, unknown>>(TASKS_COLLECTION, i.taskId),
     decide: (_task, current) => {
+      // A founder's row reads as not found to anyone but its creator and his named next owner, as planTaskEdit says it.
+      if (current && !maySeeTask(current, i.viewer)) throw new AskRefused("That task was not found.", 404)
       const { write, changes, title } = planTaskEdit(i.taskId, current, patch, {
         fields: ASK_TASK_FIELDS,
         now: i.now,
+        // A row of the founder's that this person created stays theirs to reassign (founder, 2026-12-15).
         mayEdit: (cur, p) => !changesAny(cur, p as Record<string, unknown>, TASK_OWNER_FIELDS) || i.fullAdmin === true ||
-          ownsRecord({ email: i.by, name: i.byName }, cur.assigned_to, cur.secondary_assigned_to, cur.created_by),
+          ownsRecord({ email: i.by, name: i.byName }, cur.assigned_to, cur.secondary_assigned_to, cur.created_by) || createdHisRow(cur, i.viewer),
         notAllowed: "You can reassign only your own tasks.",
       })
       applied = { activityId, taskId: i.taskId, title, changes }

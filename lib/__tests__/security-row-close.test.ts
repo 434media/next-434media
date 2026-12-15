@@ -14,6 +14,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { SECURITY_CLOSE_REFUSAL, SECURITY_SOURCE, closesSecurityRow } from "../agent/poli"
+import { founderRowKeys } from "../founder-rows"
 import { SLACK_VIA, TASK_TOOLS_FLOOR, WorkRefused, closeRefusal, sentRefusal } from "../connector-434/work"
 import { closeConnectorTask, logEmail, logSentEmail, undoConnectorTaskEdit, updateConnectorTask, type WorkDeps } from "../connector-434/work-server"
 import { AskRefused, TASKS_COLLECTION, applyTaskEdit, undoTaskEdit } from "../ask/edits"
@@ -51,6 +52,8 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
     newId: () => `task${++n}`,
     controls: async () => ({ stopped: false, skills: { "chief-of-staff": "proof" } }),
     publishedVersion: async () => PUBLISHED,
+    // The founder's rows reach no one else (TSK-113; lib/founder-rows.ts): his keys, read for any other caller.
+    founderRowKeys: async () => founderRowKeys(["founder@434media.com"], ["Marcos"]),
     recentTasks: async (since) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.createdAt >= since),
     tasksWhere: async (field, value, limit) =>
       [...db.col("crm_tasks").entries()]
@@ -86,15 +89,17 @@ test("the rule: completing or deferring an open security row closes it; any othe
   assert.match(SECURITY_CLOSE_REFUSAL, /Nothing was written\.$/)
 })
 
-test("close_task: the founder and an admin are refused on an open security row, with the plain code security-row; nothing is written", async () => {
+test("close_task: the founder is refused on an open security row, with the plain code security-row, and anyone else finds no task; nothing is written", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("s1", securityRow())
   const before = row(db, "s1")
-  for (const who of [ME, { ...ME, admin: true }, ADMIN]) {
+  for (const who of [ME, { ...ME, admin: true }]) {
     await assert.rejects(closeConnectorTask(workDeps(db), who, close("TSK-20")), refusedWith("security-row", /daily security check/), who.actor)
   }
-  // Staff are refused as before: not theirs.
-  await assert.rejects(closeConnectorTask(workDeps(db), STAFF, close("TSK-20")), refusedWith("not-yours"))
+  // Anyone else, an admin included, does not see the founder's row at all: it reads as no task (TSK-113).
+  for (const who of [ADMIN, STAFF]) {
+    await assert.rejects(closeConnectorTask(workDeps(db), who, close("TSK-20")), refusedWith("not-found"), who.actor)
+  }
   assert.deepEqual(row(db, "s1"), before, "the row is untouched: no status, no closed mark, no comment")
   assert.equal(ledgerOf(db, "connector-close-task").length, 0, "no ledger task")
   // The pure check agrees, for every closer.
@@ -186,7 +191,7 @@ async function askSetup(status = "not_started") {
   return { db, turn }
 }
 const ask = (db: MemoryAgentDb, turn: string, n: number, taskId: string, patch: Record<string, unknown>, nowS = n) =>
-  applyTaskEdit({ db, turnTaskId: turn, n, taskId, patch, by: "founder@example.test", byName: "Marcos", fullAdmin: true, actor: "founder", now: at(nowS) })
+  applyTaskEdit({ db, turnTaskId: turn, n, taskId, patch, by: "founder@example.test", byName: "Marcos", fullAdmin: true, actor: "founder", viewer: { founder: true }, now: at(nowS) })
 
 test("Ask panel: a task edit never completes or defers an open security row, for anyone, the founder included; nothing is written", async () => {
   const { db, turn } = await askSetup()

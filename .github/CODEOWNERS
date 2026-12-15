@@ -119,6 +119,10 @@
 /lib/task-comments.ts                        @434media/founder
 /lib/next-owner.ts                           @434media/founder
 /lib/next-owner-server.ts                    @434media/founder
+# TSK-113: the founder's To do rows are his alone; which rows are his, and who may see or change one.
+/lib/founder-rows.ts                         @434media/founder
+/lib/founder-rows-server.ts                  @434media/founder
+/lib/__tests__/founder-rows.test.ts          @434media/founder
 /lib/agent/                                  @434media/founder
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder

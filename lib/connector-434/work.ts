@@ -265,7 +265,8 @@ export const provenance = (skillVersion: string): { skill_version: string } | { 
   skillVersion === SLACK_VIA ? { via: SLACK_VIA } : { skill_version: skillVersion }
 
 /**
- * The CRM task create_task writes: assigned to the caller, by the caller, marked as the connector's. `nextOwner` is the
+ * The CRM task create_task writes: assigned to the caller, by the caller, created by the caller (so it stays theirs if
+ * it is later put on the founder's list; lib/founder-rows.ts isRowCreator), marked as the connector's. `nextOwner` is the
  * checked, stamped value (null or absent: the owner acts next, stored as no field).
  */
 export function connectorTaskRecord(c: CheckedCreate, who: { assignee: string; actor: string }, ref: string, now: string, nextOwner?: NextOwner | null): Record<string, unknown> {
@@ -275,6 +276,7 @@ export function connectorTaskRecord(c: CheckedCreate, who: { assignee: string; a
     description: c.description,
     assigned_to: who.assignee,
     assigned_by: who.assignee,
+    created_by: who.assignee,
     status: "not_started",
     priority: c.priority,
     ...(c.due_date ? { due_date: c.due_date } : {}),
@@ -523,11 +525,8 @@ const filterKey = (f: NextOwnerFilter | null | undefined) => (!f ? null : f.kind
 const filterWords = (f: NextOwnerFilter) =>
   f.kind === "owner" ? "the owner (you)" : f.kind === "person" ? "someone outside 434" : `${agentLabel(f.agent ?? "")} (${f.agent})`
 
-/**
- * The founder's To do rows that carry no assignee: Polí's and the security check's (lib/agent/review-server.ts
- * readPoliRows reads them by source). They are his, so my_open_tasks lists them for him and for no one else.
- */
-export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
+/** The founder's To do rows that carry no assignee (lib/founder-rows.ts, which says whose a row is). */
+export { FOUNDER_TODO_SOURCES } from "../founder-rows"
 
 /** A row's place in the list: dated rows first, earliest due first, then undated; then by reference, then by id. */
 type RowKey = [number, string, string, string]
@@ -804,16 +803,24 @@ export function checkClose(i: CloseTaskInput, via?: Via): CheckedClose {
   return { ref: r.ref, note, skillVersion: skillVersionOf(i.skill_version, via), hash: sha256(note), ...(assistant ? { assistant } : {}) }
 }
 
-/** Who is closing: their assignee name, whether their role closes anyone's, and (for the founder) his To do's sources. */
+/**
+ * Who is closing: their assignee name, whether their role closes anyone's, (for the founder) his To do's sources, and
+ * (for anyone else) whether they created a row of his, which keeps it theirs (lib/founder-rows.ts isRowCreator).
+ */
 export interface Closer {
   assignee: string
   admin: boolean
   founderSources?: readonly string[]
+  createdBy?: (task: Record<string, unknown>) => boolean
 }
 
-/** Whether this task is the caller's own: assigned to them, or (for the founder) one of his To do's unassigned rows. */
+/**
+ * Whether this task is the caller's own: assigned to them, (for the founder) one of his To do's unassigned rows, or (for
+ * a teammate) a row of his they created (founder, 2026-12-15: "It is their task").
+ */
 export function isOwnTask(task: Record<string, unknown>, who: Closer): boolean {
   if (String(task.assigned_to ?? "").trim().toLowerCase() === who.assignee.trim().toLowerCase()) return true
+  if (who.createdBy?.(task)) return true
   return !!who.founderSources?.includes(String(task.source ?? "")) && !String(task.assigned_to ?? "").trim()
 }
 
