@@ -2,25 +2,27 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
-import { Building2, CheckCircle2, AlertCircle, Inbox, Search, UserPlus, Users, Flag, Bookmark, X, Lock, Briefcase, RefreshCw, Contact, Pencil, Plus, Power, FileText, Reply } from "lucide-react"
+import { Archive, ArchiveRestore, Building2, CheckCircle2, AlertCircle, Inbox, Search, UserPlus, Users, Flag, Bookmark, X, Lock, Briefcase, RefreshCw, Contact, Pencil, Plus, Power, FileText, Reply } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { DraftDrawer, dismissOutcome, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { InboxReplyModal } from "@/components/admin/people/InboxReplyModal"
 import { WaitingOnYou, type HeldArrival, type PoliRow } from "@/components/admin/people/WaitingOnYou"
 import { TodayCard } from "@/components/admin/people/TodayCard"
+import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
-type Tab = "waiting" | "inbox" | "people" | "organizations"
+type Tab = "waiting" | "inbox" | "people" | "organizations" | "lookup"
 /** The People page's tabs. "waiting" is the To do page (/admin/todo), the same workspace shown as one list. */
-const TABS: Tab[] = ["inbox", "people", "organizations"]
+const TABS: Tab[] = ["inbox", "people", "organizations", "lookup"]
 /** `undo`, when present, puts an Undo button on the toast and keeps it up a little longer. */
 type Toast = { type: "success" | "error"; message: string; undo?: () => void }
 /** How long the triage toast offers Undo. The server allows a little more (lib/core-model/service.ts). */
 const UNDO_MS = 6000
 interface AgentsLine { stopped: boolean; mode: string; sends: boolean }
-type Decision = "promote" | "save" | "dismiss"
+/** `restore`: an arrival from someone in the Lookup (TSK-117) restores the sender, and the arrival is then decided. */
+type Decision = "promote" | "save" | "dismiss" | "restore"
 type Triage = (i: InboxItem, d: Decision, relationship?: Relationship) => void
 
 interface SyncStatus {
@@ -118,6 +120,8 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [inbox, setInbox] = useState<InboxItem[] | null>(null)
   const [people, setPeople] = useState<PersonRow[] | null>(null)
   const [orgs, setOrgs] = useState<OrgRow[] | null>(null)
+  // The Lookup (TSK-117): read when its tab first opens; the list reads its own rows.
+  const [lookupCount, setLookupCount] = useState<number | undefined>(undefined)
   const [warnings, setWarnings] = useState<string[]>([])
   const [query, setQuery] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
@@ -294,6 +298,8 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const doneMessage = (item: InboxItem, decision: Decision, relationship?: Relationship) =>
     decision === "promote"
       ? `${whoOf(item)} is now a lead.`
+      : decision === "restore"
+        ? `${whoOf(item)} is back in the CRM. Decide the arrival now.`
       : decision === "save"
         ? `${whoOf(item)} saved as ${relationship === "personal" ? "a personal contact" : "a contact"}.`
         : isPhoneArrival(item.activity)
@@ -370,6 +376,23 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       return
     }
     setBusy(item.activity.id)
+    if (decision === "restore") {
+      // A person's click restores the sender (the spec: "until someone restores them"); the arrival stays to be decided.
+      try {
+        await api("/api/admin/core/lookup/restore", { method: "POST", body: JSON.stringify({ activity_id: item.activity.id }) })
+        setInbox(null)
+        setPeople(null)
+        setOrgs(null)
+        setLookupCount(undefined)
+        setOpenActivity(null)
+        setToast({ type: "success", message: doneMessage(item, decision) })
+      } catch (e) {
+        setToast({ type: "error", message: (e as Error).message })
+      } finally {
+        setBusy(null)
+      }
+      return
+    }
     try {
       const r = await api<{ data?: { activityId?: string } }>(`/api/admin/core/inbox/${encodeURIComponent(item.activity.id)}/triage`, {
         method: "POST",
@@ -418,6 +441,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     { id: "inbox", label: "Inbox", icon: Inbox, count: inbox?.length },
     { id: "people", label: "People", icon: Users, count: people?.length },
     { id: "organizations", label: "Organizations", icon: Building2, count: orgs?.length },
+    { id: "lookup", label: "Lookup", icon: Archive, count: lookupCount },
   ]
 
   return (
@@ -498,7 +522,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search by name, email or company"
+              placeholder={tab === "lookup" ? "Search by name, email, phone or phone note" : "Search by name, email or company"}
               className="w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-neutral-300"
             />
           </div>
@@ -555,6 +579,19 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
         )}
         {tab === "people" && <PeopleList rows={shownPeople} loading={people === null} onOpen={setOpenPerson} />}
         {tab === "organizations" && <OrgList rows={shownOrgs} loading={orgs === null} onOpen={setOpenOrg} />}
+        {tab === "lookup" && (
+          <LookupList
+            query={query}
+            founder={founder}
+            onCount={setLookupCount}
+            onToast={setToast}
+            onRestored={() => {
+              setPeople(null)
+              setOrgs(null)
+              setInbox(null)
+            }}
+          />
+        )}
       </main>
 
       <ActivityDrawer
@@ -672,6 +709,7 @@ function InboxList({
                 {a.contact.company && <span className="text-xs text-neutral-500">{a.contact.company}</span>}
                 <Pill>{SOURCE_LABEL[a.source] ?? a.source}{a.channel ? ` · ${a.channel}` : ""}</Pill>
                 {a.relationship === "personal" && <PersonalPill />}
+                {a.in_lookup && <LookupPill />}
                 {drafts.has(a.id) && (
                   <span className="inline-flex items-center gap-1 rounded-full bg-neutral-900 px-2 py-0.5 text-[10px] font-medium text-white" title="An agent drafted a reply. Open to read, edit, approve or reject it.">
                     <FileText className="w-2.5 h-2.5" /> Draft ready
@@ -712,6 +750,29 @@ function TriageButtons({
   onTriage: Triage
 }) {
   const hasEmail = Boolean(item.activity.contact.email)
+  // From someone in the Lookup (TSK-117): saving or promoting is refused until a person restores them; dismissing is
+  // allowed. Restore brings the sender back, and the arrival is then decided as any other.
+  if (item.activity.in_lookup) {
+    return (
+      <div className="flex gap-1.5">
+        <button
+          disabled={busy}
+          title="Bring this person back from the Lookup, as they were"
+          onClick={() => onTriage(item, "restore")}
+          className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
+        >
+          <ArchiveRestore className="w-3.5 h-3.5" /> Restore
+        </button>
+        <button
+          disabled={busy}
+          onClick={() => onTriage(item, "dismiss")}
+          className="rounded-md px-2.5 py-1.5 text-xs font-medium text-neutral-500 hover:bg-neutral-100 disabled:opacity-40"
+        >
+          Dismiss
+        </button>
+      </div>
+    )
+  }
   // A phone arrival: one tap decides personal, business or lead (spec, "How a person gets in"). Personal is the
   // founder's alone.
   if (isPhoneArrival(item.activity) && founder) {

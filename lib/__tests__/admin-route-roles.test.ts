@@ -59,6 +59,8 @@ const PLAIN: Record<string, string> = {
   "core/inbox GET": READ,
   "core/inbox/[activityId]/triage POST": CREATE,
   "core/inbox/[activityId]/triage/undo POST": CREATE,
+  "core/lookup GET": READ,
+  "core/lookup/restore POST": EDIT,
   "core/organizations GET": READ,
   "core/organizations POST": CREATE,
   "core/organizations/[id] GET": READ,
@@ -283,6 +285,7 @@ test("changesAny ignores an owner field sent back unchanged", () => {
 const FOUNDER_ONLY = [
   "agent/controls GET", "agent/controls POST", "agent/poli POST", "agent/scout GET", "agent/skills/pin DELETE",
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
+  "core/cleanup GET", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST", "core/cleanup/plan POST",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST", "refs/backfill-plan GET", "review GET",

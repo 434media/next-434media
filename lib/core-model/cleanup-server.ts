@@ -1,0 +1,431 @@
+// The Cleanup screen's server half (TSK-117; the plan's section 4): gather the classifier's inputs, store a plan as one
+// run, move a run's records into the Lookup in batches, and undo a run. Founder only: every caller is a route under
+// app/api/admin/core/cleanup/ that awaits requireFounder first. The classifier itself is pure (./cleanup.ts).
+//
+//   - A plan writes no contact. It stores `crm_cleanup_runs/<run>` (status `proposed`, the counts and the one counts
+//     line) and the records to move in `items/<chunk>` (ids, reasons and the links to end; no names, emails or phones).
+//     A new plan supersedes an older one still proposed, so Move always runs the plan the founder last saw.
+//   - Move runs at most 200 records a click, each through moveToLookup (./lookup-move.ts): one transaction per record,
+//     refused if someone else moved it first. A lease on the run lets one batch run at a time. A failure stops the run
+//     where it is; Move again resumes there, and a record already moved by this run is counted, not moved twice.
+//   - Each record moved writes `moves/<kind>_<id>`: what it ended and the notes it wrote.
+//   - Undo restores, 200 a click, every record still marked with this run's id (restoreFromLookup), so a record someone
+//     already restored by hand is left as it is. Notes written by the move stay, as history.
+
+import { getDb } from "@/lib/firebase-admin"
+import { getLeads } from "@/lib/firestore-leads"
+import { getAllTasks, getClients, getPMRecords, getSalesReps } from "@/lib/firestore-crm"
+import { getContactForms } from "@/lib/firestore-contact-forms"
+import { getPMEventsFromFirestore, getSpeakersFromFirestore, getVendorsFromFirestore } from "@/lib/firestore-project-management"
+import { invalidateAffiliations, listAffiliations } from "@/lib/firestore-affiliations"
+import { CRM_COLLECTIONS } from "@/types/crm-types"
+import type { Affiliation, LookupReason } from "@/types/core-model"
+import { classifyCleanup, countsLine, type CleanupCounts, type CleanupSources } from "./cleanup"
+import { firestoreCoreStore } from "./firestore-store"
+import { normalizeArchivedMark } from "./lookup-mark"
+import { moveToLookup, restoreFromLookup, type LookupKind } from "./lookup-move"
+import { getLookupView, rebuildVisibleCoreView, type Viewer } from "./read"
+import { CoreRuleError } from "./service"
+import { canSee, effectiveVisibility } from "./visibility"
+
+export const CLEANUP_BATCH = 200
+const CHUNK = 400
+const CONCURRENCY = 8
+const LEASE_MS = 5 * 60 * 1000
+
+export type CleanupRunStatus = "proposed" | "superseded" | "running" | "stopped" | "done" | "undoing" | "undone"
+
+/** One record a run moves. */
+export interface CleanupItem {
+  kind: LookupKind
+  id: string
+  reason: LookupReason
+  /** Links to end with the move (a phone-note organization's links to people who stay). */
+  end_links?: string[]
+  /** People who stay and keep the phone note's text. */
+  note_people?: string[]
+  /** The phone note's text (the organization's name as the phone held it). */
+  note?: string
+}
+
+export interface CleanupBatch {
+  at: string
+  by: string
+  action: "move" | "undo"
+  done: number
+  skipped: number
+  error?: string
+}
+
+export interface CleanupRun {
+  id: string
+  kind: "move"
+  status: CleanupRunStatus
+  created_at: string
+  created_by: string
+  counts: CleanupCounts
+  line: string
+  /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
+  inputs: { two_way_emails: number; two_way_domains: number }
+  total: number
+  chunks: number
+  cursor: number
+  moved: number
+  skipped: number
+  restored: number
+  batches: CleanupBatch[]
+  started_at?: string
+  finished_at?: string
+  undone_at?: string
+  error?: string
+  lease_until?: string
+}
+
+const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
+const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
+
+/**
+ * The classifier's inputs from the old collections. Each read fails loudly: a plan made without one of them would
+ * move people a missing source ties, so a failed read stops the plan rather than shrinking the ties.
+ */
+export async function gatherCleanupSources(scan: { two_way_emails: string[]; two_way_domains: string[] }): Promise<CleanupSources> {
+  const [leads, clients, forms, tasks, events, vendors, speakers, reps, pmRecords, roster] = await Promise.all([
+    getLeads(),
+    getClients({ fresh: true }),
+    getContactForms(),
+    getAllTasks(),
+    getPMEventsFromFirestore(),
+    getVendorsFromFirestore(),
+    getSpeakersFromFirestore(),
+    getSalesReps({ fresh: true }),
+    getPMRecords(),
+    getDb().collection("crm_team_members").get(),
+  ])
+  const sourceEmails: string[] = []
+  const namedDomains: string[] = []
+  const namedOrganizations: string[] = []
+  for (const l of leads) {
+    sourceEmails.push(l.email)
+    if (l.company) namedOrganizations.push(l.company)
+  }
+  for (const c of clients) {
+    if (c.email) sourceEmails.push(c.email)
+    for (const x of c.contacts ?? []) if (x.email) sourceEmails.push(x.email)
+    if (c.company_name) namedOrganizations.push(c.company_name)
+    if (c.website) namedDomains.push(c.website)
+    if (c.email) namedDomains.push(c.email)
+  }
+  for (const f of forms) sourceEmails.push(f.email)
+
+  const taskPersonIds: string[] = []
+  const taskEmails: string[] = []
+  for (const t of tasks) {
+    if (t.next_owner?.person_id) taskPersonIds.push(t.next_owner.person_id)
+    taskEmails.push(...(t.tagged_users ?? []))
+    const sent = (t as { sent?: { to?: unknown } }).sent
+    if (Array.isArray(sent?.to)) taskEmails.push(...sent.to.filter((x): x is string => typeof x === "string"))
+    if (t.client_name) namedOrganizations.push(t.client_name)
+  }
+
+  const projectEmails: string[] = []
+  for (const e of events) {
+    for (const c of e.client_contacts ?? []) {
+      if (c.email) projectEmails.push(c.email)
+      if (c.company) namedOrganizations.push(c.company)
+    }
+  }
+  for (const v of [...vendors, ...speakers]) {
+    if (v.email) projectEmails.push(v.email)
+    if (v.company) namedOrganizations.push(v.company)
+    if (v.website) namedDomains.push(v.website)
+  }
+  for (const r of pmRecords) if (r.client_name) namedOrganizations.push(r.client_name)
+
+  const teamEmails = [
+    ...reps.map((r) => r.email),
+    ...roster.docs.map((d) => (d.data() as { email?: unknown }).email).filter((e): e is string => typeof e === "string"),
+  ]
+  return {
+    sourceEmails,
+    taskPersonIds,
+    taskEmails,
+    twoWayEmails: scan.two_way_emails,
+    twoWayDomains: scan.two_way_domains,
+    projectEmails,
+    teamEmails,
+    namedDomains,
+    namedOrganizations,
+  }
+}
+
+function itemsOf(plan: ReturnType<typeof classifyCleanup>, orgNames: Map<string, string>): CleanupItem[] {
+  const items: CleanupItem[] = []
+  for (const d of [...plan.people, ...plan.organizations]) {
+    if (d.decision !== "move" || !d.reason) continue
+    const item: CleanupItem = { kind: d.kind, id: d.id, reason: d.reason }
+    if (d.end_links?.length) item.end_links = d.end_links
+    if (d.note_people?.length) {
+      item.note_people = d.note_people
+      item.note = orgNames.get(d.id) ?? ""
+    }
+    items.push(item)
+  }
+  return items
+}
+
+/** Make a plan: classify the whole view as the founder sees it and store it as a proposed run. Writes no contact. */
+export async function planCleanup(input: {
+  actor: string
+  viewer: Viewer
+  two_way_emails: string[]
+  two_way_domains: string[]
+  now?: string
+}): Promise<CleanupRun> {
+  const now = input.now ?? new Date().toISOString()
+  const sources = await gatherCleanupSources(input)
+  // Built fresh, so a plan never classifies a view from before the last write.
+  const view = await rebuildVisibleCoreView(input.viewer)
+  const lookup = await getLookupView(input.viewer)
+  const plan = classifyCleanup(view, sources, now)
+  plan.counts.already_in_lookup = {
+    people: lookup.people.filter((p) => !p.read_only).length,
+    organizations: lookup.organizations.filter((o) => !o.read_only).length,
+  }
+  const items = itemsOf(plan, new Map(view.organizations.map((o) => [o.id, o.name])))
+  const ref = runs().doc()
+  const run: CleanupRun = {
+    id: ref.id,
+    kind: "move",
+    status: "proposed",
+    created_at: now,
+    created_by: input.actor,
+    counts: plan.counts,
+    line: countsLine(plan.counts),
+    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length },
+    total: items.length,
+    chunks: Math.ceil(items.length / CHUNK),
+    cursor: 0,
+    moved: 0,
+    skipped: 0,
+    restored: 0,
+    batches: [],
+  }
+  // The items first, the run last: a run document only exists once all its items do.
+  for (let c = 0; c < run.chunks; c++) {
+    await ref.collection("items").doc(String(c).padStart(4, "0")).set({ items: items.slice(c * CHUNK, (c + 1) * CHUNK) })
+  }
+  const older = await runs().where("status", "==", "proposed").get()
+  const batch = getDb().batch()
+  for (const d of older.docs) batch.update(d.ref, { status: "superseded" })
+  batch.set(ref, stripId(run))
+  await batch.commit()
+  return run
+}
+
+function stripId(run: CleanupRun): Omit<CleanupRun, "id"> {
+  const rest: Partial<CleanupRun> = { ...run }
+  delete rest.id
+  return rest as Omit<CleanupRun, "id">
+}
+
+function readRun(id: string, raw: FirebaseFirestore.DocumentData | undefined): CleanupRun | null {
+  return raw ? ({ ...(raw as Omit<CleanupRun, "id">), id } as CleanupRun) : null
+}
+
+/** The latest runs, newest first, without their items. */
+export async function listCleanupRuns(limit = 10): Promise<CleanupRun[]> {
+  const snap = await runs().orderBy("created_at", "desc").limit(limit).get()
+  return snap.docs.map((d) => {
+    const run = readRun(d.id, d.data())!
+    delete run.lease_until
+    return run
+  })
+}
+
+/** What the CRM and the Lookup hold now, for the screen's recount. Stored records only, as the plan counts them. */
+export async function recountCleanup(viewer: Viewer) {
+  const view = await rebuildVisibleCoreView(viewer)
+  const lookup = await getLookupView(viewer)
+  return {
+    crm_people: view.people.filter((p) => !p.read_only).length,
+    crm_organizations: view.organizations.filter((o) => !o.read_only).length,
+    lookup_people: lookup.people.filter((p) => !p.read_only).length,
+    lookup_organizations: lookup.organizations.filter((o) => !o.read_only).length,
+  }
+}
+
+/** Take the run's lease for one batch, or refuse: another batch is running, or the run is in the wrong state. */
+async function claim(runId: string, allowed: CleanupRunStatus[], next: CleanupRunStatus, now: string): Promise<CleanupRun> {
+  const ref = runs().doc(runId)
+  return getDb().runTransaction(async (tx) => {
+    const run = readRun(runId, (await tx.get(ref)).data())
+    if (!run) throw new CoreRuleError("No such cleanup run.", 404, "not_found")
+    if (!allowed.includes(run.status)) throw new CoreRuleError(`This run is ${run.status}.`, 409, "bad_state")
+    if (run.lease_until && run.lease_until > now) throw new CoreRuleError("A batch of this run is still running.", 409, "busy")
+    const lease_until = new Date(Date.parse(now) + LEASE_MS).toISOString()
+    const patch: Partial<CleanupRun> = { status: next, lease_until }
+    if (next === "running" && !run.started_at) patch.started_at = now
+    tx.update(ref, patch)
+    return { ...run, ...patch }
+  })
+}
+
+async function readItems(runId: string, from: number, count: number): Promise<CleanupItem[]> {
+  const out: CleanupItem[] = []
+  const first = Math.floor(from / CHUNK)
+  const last = Math.floor((from + count - 1) / CHUNK)
+  for (let c = first; c <= last; c++) {
+    const snap = await runs().doc(runId).collection("items").doc(String(c).padStart(4, "0")).get()
+    const items = ((snap.data()?.items as CleanupItem[] | undefined) ?? []).map((item, i) => ({ item, at: c * CHUNK + i }))
+    out.push(...items.filter((x) => x.at >= from && x.at < from + count).map((x) => x.item))
+  }
+  return out
+}
+
+type Outcome = "moved" | "skipped" | { error: string }
+
+async function moveOne(run: CleanupRun, item: CleanupItem, links: Map<string, Affiliation>, actor: string, viewer: Viewer, now: string): Promise<Outcome> {
+  const store = firestoreCoreStore
+  const endLinks = (item.end_links ?? []).map((id) => links.get(id)).filter((a): a is Affiliation => !!a && a.active !== false)
+  try {
+    const mark = await moveToLookup(store, { kind: item.kind, id: item.id, reason: item.reason, via: "cleanup", actor, viewer, run_id: run.id, endLinks })
+    const notes: string[] = []
+    // A person who stays keeps the phone note's text, written after the move so a refused move writes nothing.
+    for (const personId of item.note_people ?? []) {
+      const person = await store.getPerson(personId)
+      if (!person || !canSee(person, viewer) || !item.note) continue
+      const activity = await store.createActivity({
+        type: "note",
+        source: "manual",
+        occurred_at: now,
+        contact: { name: person.name, email: person.emails[0] },
+        person_id: person.id,
+        summary: "Kept as a note: the phone's company field",
+        body: item.note,
+        visibility: effectiveVisibility(person),
+        created_by: actor,
+      })
+      await store.recordTriage({ id: activity.id, decision: "save", by: actor, at: now, person_id: person.id })
+      notes.push(activity.id)
+    }
+    await runs()
+      .doc(run.id)
+      .collection("moves")
+      .doc(`${item.kind}_${item.id}`)
+      .set({ kind: item.kind, id: item.id, at: mark.at, reason: item.reason, ended_links: mark.before.ended_links.map((l) => l.id), note_activity_ids: notes })
+    return "moved"
+  } catch (e) {
+    if (e instanceof CoreRuleError && e.code === "already_in_lookup") {
+      // Moved by this run in a batch that stopped before it was counted: count it now. Otherwise someone else moved it.
+      const record = item.kind === "person" ? await store.getPerson(item.id) : await store.getOrganization(item.id)
+      return normalizeArchivedMark(record?.archived)?.run_id === run.id ? "moved" : "skipped"
+    }
+    if (e instanceof CoreRuleError && (e.code === "not_found" || e.code === "merged")) return "skipped"
+    return { error: e instanceof Error ? e.message : "unknown error" }
+  }
+}
+
+export interface CleanupProgress {
+  run: CleanupRun
+  done: number
+  skipped: number
+  finished: boolean
+}
+
+/** Move the run's next batch. Resumes at the cursor; stops at the first failure and says so. */
+export async function moveCleanupBatch(runId: string, actor: string, viewer: Viewer, size = CLEANUP_BATCH): Promise<CleanupProgress> {
+  const now = new Date().toISOString()
+  const run = await claim(runId, ["proposed", "running", "stopped"], "running", now)
+  invalidateAffiliations()
+  const links = new Map((await listAffiliations()).map((a) => [a.id, a]))
+  const items = await readItems(runId, run.cursor, Math.min(size, run.total - run.cursor))
+  let done = 0
+  let skipped = 0
+  let processed = 0
+  let error: string | undefined
+  for (let i = 0; i < items.length && !error; i += CONCURRENCY) {
+    const group = items.slice(i, i + CONCURRENCY)
+    const outcomes = await Promise.all(group.map((item) => moveOne(run, item, links, actor, viewer, now)))
+    const failed = outcomes.find((o): o is { error: string } => typeof o === "object")
+    if (failed) {
+      // The cursor stays at this group and none of it is counted: a rerun counts the records it did move (their mark
+      // names this run) and retries the rest.
+      error = failed.error
+      break
+    }
+    done += outcomes.filter((o) => o === "moved").length
+    skipped += outcomes.filter((o) => o === "skipped").length
+    processed += group.length
+  }
+  const cursor = run.cursor + processed
+  const finished = !error && cursor >= run.total
+  const at = new Date().toISOString()
+  const batchRecord: CleanupBatch = { at, by: actor, action: "move", done, skipped, ...(error ? { error } : {}) }
+  const patch: Partial<CleanupRun> = {
+    cursor,
+    moved: run.moved + done,
+    skipped: run.skipped + skipped,
+    batches: [...run.batches, batchRecord],
+    status: error ? "stopped" : finished ? "done" : "running",
+    lease_until: "",
+    ...(error ? { error } : { error: "" }),
+    ...(finished ? { finished_at: at } : {}),
+  }
+  await runs().doc(runId).update(patch)
+  return { run: { ...run, ...patch }, done, skipped, finished }
+}
+
+/** Undo the run's next batch: restore records still marked with this run's id. */
+export async function undoCleanupBatch(runId: string, actor: string, viewer: Viewer, size = CLEANUP_BATCH): Promise<CleanupProgress> {
+  const now = new Date().toISOString()
+  const run = await claim(runId, ["running", "stopped", "done", "undoing"], "undoing", now)
+  const marked: { kind: LookupKind; id: string }[] = []
+  for (const [kind, collection] of [
+    ["person", CRM_COLLECTIONS.PEOPLE],
+    ["organization", CRM_COLLECTIONS.ORGANIZATIONS],
+  ] as const) {
+    if (marked.length >= size) break
+    const snap = await getDb().collection(collection).where("archived.run_id", "==", runId).limit(size - marked.length).get()
+    for (const d of snap.docs) marked.push({ kind, id: d.id })
+  }
+  let done = 0
+  let skipped = 0
+  let error: string | undefined
+  for (let i = 0; i < marked.length && !error; i += CONCURRENCY) {
+    const outcomes = await Promise.all(
+      marked.slice(i, i + CONCURRENCY).map(async ({ kind, id }): Promise<Outcome> => {
+        try {
+          await restoreFromLookup(firestoreCoreStore, { kind, id, actor, viewer, via: "cleanup", run_id: runId })
+          await runs().doc(runId).collection("moves").doc(`${kind}_${id}`).set({ restored_at: now, restored_by: actor }, { merge: true })
+          return "moved"
+        } catch (e) {
+          if (e instanceof CoreRuleError && (e.code === "not_in_lookup" || e.code === "not_found" || e.code === "merged")) return "skipped"
+          return { error: e instanceof Error ? e.message : "unknown error" }
+        }
+      }),
+    )
+    for (const o of outcomes) {
+      if (typeof o === "object") error ??= o.error
+      else if (o === "moved") done++
+      else skipped++
+    }
+  }
+  const finished = !error && marked.length < size
+  const at = new Date().toISOString()
+  const patch: Partial<CleanupRun> = {
+    restored: run.restored + done,
+    batches: [...run.batches, { at, by: actor, action: "undo", done, skipped, ...(error ? { error } : {}) }],
+    status: finished ? "undone" : "undoing",
+    lease_until: "",
+    ...(error ? { error } : { error: "" }),
+    ...(finished ? { undone_at: at } : {}),
+  }
+  await runs().doc(runId).update(patch)
+  return { run: { ...run, ...patch }, done, skipped, finished }
+}
+
+/** The scan's lists from a request body: addresses and domains, trimmed and lower-cased, at most 20,000 of each. */
+export function scanLists(body: Record<string, unknown>): { two_way_emails: string[]; two_way_domains: string[] } {
+  const list = (v: unknown) => (Array.isArray(v) ? Array.from(new Set(v.map(lower).filter(Boolean))).slice(0, 20_000) : [])
+  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains) }
+}
