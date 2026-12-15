@@ -521,7 +521,7 @@ test("sync: a phone contact whose email is a Lookup person's is linked to them, 
 
 test("sync: a change on the phone updates a linked Lookup person in place; the mark stays and no company is made", async () => {
   const h = syncHarness()
-  h.api.pages = [{ connections: [contact("600", { emailAddresses: [{ value: "placeholder.one@gmail.com" }], phoneNumbers: [{ value: "210-555-0170" }], ...labeledBusiness })], nextSyncToken: "sync-1" }]
+  h.api.pages = [{ connections: [contact("600", { emailAddresses: [{ value: "x@gmail.com" }], phoneNumbers: [{ value: "210-555-0170" }], ...labeledBusiness })], nextSyncToken: "sync-1" }]
   await runSync(h.deps)
   const person = [...h.store.people.values()].find((p) => p.google?.resource_name === "people/c600") as Person
   await move(h.store, { kind: "person", id: person.id, reason: "not-tied" })
@@ -532,7 +532,7 @@ test("sync: a change on the phone updates a linked Lookup person in place; the m
         contact(
           "600",
           {
-            emailAddresses: [{ value: "placeholder.one@gmail.com" }],
+            emailAddresses: [{ value: "x@gmail.com" }],
             phoneNumbers: [{ value: "210-555-0171" }],
             organizations: [{ name: "Example Board Treasurer", title: "Treasurer" }],
             ...labeledBusiness,
@@ -557,18 +557,18 @@ test("sync: a change on the phone updates a linked Lookup person in place; the m
 
 test("company rule: a business email domain first, never a free mail provider", () => {
   assert.deepEqual(companyFromContact({ emails: ["Sam@Made-Up-Co.test"] }), { from: "email_domain", domain: "made-up-co.test" })
-  assert.deepEqual(companyFromContact({ emails: ["placeholder.two@gmail.com", "placeholder.two@yahoo.com", "sam@made-up-co.test"] }), { from: "email_domain", domain: "made-up-co.test" })
-  assert.deepEqual(companyFromContact({ emails: ["placeholder.two@gmail.com", undefined, ""] }), { from: "ask_founder" })
+  assert.deepEqual(companyFromContact({ emails: ["x@gmail.com", "speaker@mail.com", "sam@made-up-co.test"] }), { from: "email_domain", domain: "made-up-co.test" })
+  assert.deepEqual(companyFromContact({ emails: ["x@gmail.com", undefined, ""] }), { from: "ask_founder" })
 })
 
 test("company rule: then a card the person supplied; a card's free-mail website never counts", () => {
-  assert.deepEqual(companyFromContact({ emails: ["placeholder.two@gmail.com"], card: { via: "email_signature", company: "Made Up Co", website: "https://www.made-up-co.test/about" } }), {
+  assert.deepEqual(companyFromContact({ emails: ["x@gmail.com"], card: { via: "email_signature", company: "Made Up Co", website: "https://www.made-up-co.test/about" } }), {
     from: "supplied_card",
     domain: "made-up-co.test",
     name: "Made Up Co",
   })
-  assert.deepEqual(companyFromContact({ emails: ["placeholder.two@gmail.com"], card: { via: "contact_card", company: "Made Up Co" } }), { from: "supplied_card", name: "Made Up Co" })
-  assert.deepEqual(companyFromContact({ emails: ["placeholder.two@gmail.com"], card: { via: "contact_card", website: "gmail.com" } }), { from: "ask_founder" })
+  assert.deepEqual(companyFromContact({ emails: ["x@gmail.com"], card: { via: "contact_card", company: "Made Up Co" } }), { from: "supplied_card", name: "Made Up Co" })
+  assert.deepEqual(companyFromContact({ emails: ["x@gmail.com"], card: { via: "contact_card", website: "gmail.com" } }), { from: "ask_founder" })
   // The email domain still wins over a card.
   assert.deepEqual(companyFromContact({ emails: ["sam@made-up-co.test"], card: { via: "contact_card", company: "Other Co" } }), { from: "email_domain", domain: "made-up-co.test" })
 })
@@ -582,7 +582,7 @@ test("company rule: the phone's company or notes field never makes a company; th
       type: "google_contact",
       source: "google_contacts",
       occurred_at: AT,
-      contact: { name: "Sam Sample", email: "placeholder.one@gmail.com", company: "Made Up Co Co Founder", title: "Co Founder" },
+      contact: { name: "Sam Sample", email: "x@gmail.com", company: "Made Up Co Co Founder", title: "Co Founder" },
       summary: "From the phone",
       relationship: "business",
       allowPrivate: true,
@@ -622,7 +622,7 @@ test("company rule: the phone's company or notes field never makes a company; th
       type: "google_contact",
       source: "google_contacts",
       occurred_at: AT,
-      contact: { name: "Avery Placeholder", email: "placeholder.three@outlook.com", company: "Notes about this contact" },
+      contact: { name: "Avery Placeholder", email: "speaker@mail.com", company: "Notes about this contact" },
       summary: "From the phone",
       relationship: "business",
       allowPrivate: true,
@@ -656,7 +656,7 @@ test("company rule: arrivals that do not come from the phone keep today's rules"
   const store = new MemoryStore()
   const r = await recordArrival(
     store,
-    { type: "note", source: "web", occurred_at: AT, contact: { name: "Morgan Placeholder", email: "placeholder.four@gmail.com", company: "Third Example", website: "third-example.test" }, summary: "Wrote in" },
+    { type: "note", source: "web", occurred_at: AT, contact: { name: "Morgan Placeholder", email: "x@gmail.com", company: "Third Example", website: "third-example.test" }, summary: "Wrote in" },
     [],
   )
   assert.equal(r.organization?.domain, "third-example.test", "a form's website still names its company")
