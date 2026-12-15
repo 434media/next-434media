@@ -317,6 +317,9 @@ jobs:
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
       - run: tsx --test lib/__tests__/admin-route-roles.test.ts
+      # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
+      # applies the viewer filter, or is listed with a reason.
+      - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts
       # Review 2026-12-09, PR 2: every guard reads the session through lib/auth getSession (cross-site and "sign out
       # everywhere" checks, H1), and a travel viewer's itinerary leaves the server without editor notes (H3).
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts
