@@ -113,6 +113,9 @@ jobs:
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
       - run: tsx --test lib/__tests__/unsubscribe-token.test.ts
+      # The unsubscribe link's opt-out reaches Mailchimp, and the hourly push retries one that did not; no module hides
+      # Node's `process` (the 2026-06-02 to 2026-12-15 gap).
+      - run: tsx --test lib/__tests__/mailchimp-opt-out.test.ts
 
       # The sign-up welcome (SP-7): unsubscribe link and postal address in every brand's message, and the server-side
       # shape check on every sign-up route. Offline.
