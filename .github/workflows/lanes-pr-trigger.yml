@@ -1,0 +1,28 @@
+# Wakes the lanes check when a pull request is opened, pushed to, reopened or marked ready
+# (TSK-114). It does nothing itself: a pull_request run uses the pull request's own copy of
+# this file, with a read-only token and no secrets, so the judging happens in "Lanes" on
+# workflow_run, from the default branch.
+#
+# Why not pull_request_target: since 2026-12-02 GitHub blocks that event in public
+# repositories that have no Actions event policy allowing it ("Default policy for
+# pull_request_target", docs.github.com/en/actions/reference/security/
+# securely-using-pull_request_target). Every Lanes run on it ended in startup_failure from
+# then on, so a push was not re-judged until someone commented.
+#
+# The run name carries the event's action, which "Lanes" reads to turn on auto-merge only
+# when a pull request is opened or marked ready. Keep the ": <action>" ending.
+name: Lanes PR trigger
+run-name: "Lanes PR trigger #${{ github.event.pull_request.number }}: ${{ github.event.action }}"
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions: {}
+
+jobs:
+  wake:
+    runs-on: ubuntu-latest
+    timeout-minutes: 1
+    steps:
+      - run: echo "Pull request ${{ github.event.pull_request.number }} ${{ github.event.action }}; Lanes re-judges from the default branch."

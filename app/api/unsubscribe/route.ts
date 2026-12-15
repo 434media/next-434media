@@ -1,37 +1,30 @@
 import { type NextRequest, NextResponse } from "next/server"
-import crypto from "crypto"
 import { verifyUnsubscribe } from "@/lib/unsubscribe-token"
-import { addSuppression } from "@/lib/firestore-suppression"
-import { getDefaultAudienceId } from "@/lib/mailchimp-config"
+import { addSuppression, recordMailchimpOptOut } from "@/lib/firestore-suppression"
+import { UNSUBSCRIBE_LINK_REASON, writeOptOutToMailchimp } from "@/lib/mailchimp-opt-out"
 
 export const runtime = "nodejs"
 
 // Public unsubscribe endpoint for broadcasts. Verifies the signed token, records
 // the suppression, and writes the opt-out back to Mailchimp so consent is
-// single-sourced. Supports GET (footer link → confirmation page) and POST
+// single-sourced (lib/mailchimp-opt-out.ts; the hourly push retries one that did
+// not land). Supports GET (footer link → confirmation page) and POST
 // (List-Unsubscribe-Post one-click from Gmail/Apple Mail).
+//
+// Never name anything in this module `process`: a binding of that name hides
+// Node's `process`, and `process.env` then throws (the 2026-06-02 to 2026-12-15
+// bug; lib/__tests__/mailchimp-opt-out.test.ts checks every route).
 
-async function unsubscribeFromMailchimp(email: string): Promise<void> {
-  try {
-    const apiKey = process.env.MAILCHIMP_API_KEY
-    const audienceId = getDefaultAudienceId()
-    if (!apiKey || !audienceId) return
-    const dc = apiKey.split("-").pop()
-    const hash = crypto.createHash("md5").update(email.toLowerCase().trim()).digest("hex")
-    await fetch(`https://${dc}.api.mailchimp.com/3.0/lists/${audienceId}/members/${hash}`, {
-      method: "PATCH",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ status: "unsubscribed" }),
-    })
-  } catch {
-    /* best-effort — suppression already recorded locally */
-  }
-}
-
-async function process(email: string, token: string): Promise<boolean> {
+async function unsubscribe(email: string, token: string): Promise<boolean> {
   if (!verifyUnsubscribe(email, token)) return false
-  await addSuppression(email, "unsubscribe-link")
-  await unsubscribeFromMailchimp(email)
+  await addSuppression(email, UNSUBSCRIBE_LINK_REASON)
+  const outcome = await writeOptOutToMailchimp(email)
+  try {
+    await recordMailchimpOptOut(email, outcome)
+  } catch (err) {
+    // The suppression stands; with no recorded outcome the hourly push writes the opt-out again.
+    console.error("[unsubscribe] Mailchimp outcome not recorded:", err instanceof Error ? err.name : "unknown")
+  }
   return true
 }
 
@@ -66,7 +59,7 @@ function confirmationPage(ok: boolean, email: string): NextResponse {
 export async function GET(req: NextRequest) {
   const email = (req.nextUrl.searchParams.get("e") || "").toLowerCase().trim()
   const token = req.nextUrl.searchParams.get("t") || ""
-  const ok = await process(email, token)
+  const ok = await unsubscribe(email, token)
   return confirmationPage(ok, email)
 }
 
@@ -74,6 +67,6 @@ export async function POST(req: NextRequest) {
   // One-click (List-Unsubscribe-Post). Params come on the query string.
   const email = (req.nextUrl.searchParams.get("e") || "").toLowerCase().trim()
   const token = req.nextUrl.searchParams.get("t") || ""
-  const ok = await process(email, token)
+  const ok = await unsubscribe(email, token)
   return NextResponse.json({ ok }, { status: ok ? 200 : 400 })
 }

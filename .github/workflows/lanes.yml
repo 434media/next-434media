@@ -5,10 +5,18 @@
 # (.github/scripts/lanes.py). The required check is that status, pinned to GitHub Actions.
 #
 # Safe by construction: every trigger here runs this file and the script from the default
-# branch (pull_request_target, issue_comment, workflow_run), so a pull request cannot
-# change the logic that judges it, and nothing checks out or runs the pull request's code.
-# Reviews arrive through "Lanes review trigger", a no-op on pull_request_review whose
-# completion re-runs this from the default branch.
+# branch (issue_comment, workflow_run), so a pull request cannot change the logic that
+# judges it, and nothing checks out or runs the pull request's code. Pull-request events
+# arrive through "Lanes PR trigger" and reviews through "Lanes review trigger": each is a
+# no-op on the pull request's own event whose completion re-runs this from the default
+# branch (GitHub Security Lab, "Preventing pwn requests": the unprivileged run reads the
+# pull request, the privileged one never runs its code).
+#
+# No pull_request_target (TSK-114). Since 2026-12-02 GitHub blocks that event in public
+# repositories with no Actions event policy allowing it, so every run on it ended in
+# startup_failure and a push was not re-judged until someone commented. Allowing the event
+# again would be a founder console step on a trigger GitHub calls high-risk; the relay
+# above needs neither.
 #
 # Auto-merge is turned on with the 434-agent App's token (a merge enabled by GITHUB_TOKEN
 # triggers no push workflows). It is skipped until the founder sets the variable
@@ -16,19 +24,17 @@
 name: Lanes
 
 on:
-  pull_request_target:
-    types: [opened, synchronize, reopened, ready_for_review]
   issue_comment:
     types: [created]
   workflow_run:
-    workflows: ["Lanes review trigger"]
+    workflows: ["Lanes PR trigger", "Lanes review trigger"]
     types: [completed]
 
 permissions:
   contents: read
 
 concurrency:
-  group: lanes-${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.head_sha }}
+  group: lanes-${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number || github.event.workflow_run.head_sha }}
   cancel-in-progress: false
 
 jobs:
@@ -50,18 +56,25 @@ jobs:
       - name: Judge
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number || github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
+          PR_NUMBER: ${{ github.event.issue.number || github.event.workflow_run.pull_requests[0].number }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
           FOUNDER_LOGINS: ${{ vars.FOUNDER_LOGINS || '434mediamgr' }}
           REVIEW_LOGIN: 434-review[bot]
           TRIPWIRE: "1"
         run: python3 -I .github/scripts/lanes.py
 
+  # On "Lanes PR trigger" only, when the pull request was opened or marked ready: the
+  # trigger's run name ends in ": <action>". That name comes from the pull request's own copy
+  # of the trigger file, so a pull request could present a push as "opened" and turn
+  # auto-merge back on after someone turned it off; the merge still waits for every
+  # required check and its lane's approval. A draft is read from the API and skipped.
   auto-merge:
     if: >-
-      github.event_name == 'pull_request_target' && vars.AGENT_APP_ID != '' &&
-      (github.event.action == 'opened' || github.event.action == 'ready_for_review') &&
-      !github.event.pull_request.draft && github.event.pull_request.user.login != 'dependabot[bot]'
+      github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Lanes PR trigger' &&
+      vars.AGENT_APP_ID != '' && github.event.workflow_run.pull_requests[0].number &&
+      (endsWith(github.event.workflow_run.display_title, ': opened') ||
+       endsWith(github.event.workflow_run.display_title, ': ready_for_review')) &&
+      github.event.workflow_run.actor.login != 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -78,14 +91,26 @@ jobs:
       - name: Turn on auto-merge
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
-        run: gh pr merge --auto --squash "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}"
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          REPO: ${{ github.repository }}
+        run: |
+          if [ "$(gh pr view "$PR" --repo "$REPO" --json isDraft --jq .isDraft)" = "true" ]; then
+            echo "Pull request $PR is a draft; auto-merge is turned on when it is marked ready."
+            exit 0
+          fi
+          gh pr merge --auto --squash "$PR" --repo "$REPO"
 
   # Dependabot runs get no secrets, so they cannot mint the App token. In this repository
   # nothing but Vercel (its own webhook) acts on a push to main, so GITHUB_TOKEN is enough.
+  # GitHub treats a Dependabot-triggered pull_request run as a fork's (read-only token, no
+  # Actions secrets); this job runs on workflow_run, from the default branch, where the
+  # job's own permissions apply ("Troubleshooting Dependabot on GitHub Actions").
   dependabot-auto-merge:
     if: >-
-      github.event_name == 'pull_request_target' && github.event.action == 'opened' &&
-      github.event.pull_request.user.login == 'dependabot[bot]'
+      github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Lanes PR trigger' &&
+      github.event.workflow_run.pull_requests[0].number &&
+      endsWith(github.event.workflow_run.display_title, ': opened') &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
@@ -96,4 +121,6 @@ jobs:
       - name: Turn on auto-merge
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh pr merge --auto --squash "${{ github.event.pull_request.number }}" --repo "${{ github.repository }}"
+          PR: ${{ github.event.workflow_run.pull_requests[0].number }}
+          REPO: ${{ github.repository }}
+        run: gh pr merge --auto --squash "$PR" --repo "$REPO"
