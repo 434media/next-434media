@@ -80,9 +80,11 @@ deployment does not fix this — that is a different failure.
 **Every build starts without the build cache.** `VERCEL_FORCE_NO_BUILD_CACHE=1`
 is set on the Vercel project for Preview and Production (founder decision,
 2026-10-07). It lives in Vercel's project settings, not in git, so nothing in
-this tree shows it — check it there. The founder set it by hand in the dashboard,
-because the Vercel connector cannot write (or list) project environment
-variables. It skips restoring the cache; a fresh cache
+this tree shows it — check it there. The founder set it by hand in the dashboard
+on 2026-10-07, when the Vercel connector could not write project environment
+variables. The connector now lists, creates and edits them and redeploys
+(tested 2026-12-14; see the capability register,
+`docs/context/"04 Build"/434_Capability_Register.md`). It skips restoring the cache; a fresh cache
 is still uploaded and simply never read. Documented under "Managing Build cache"
 in Vercel's [Troubleshoot a build](https://vercel.com/docs/deployments/troubleshoot-a-build).
 Why: the 2026-09-29 failure above, and on 2026-10-07 it could not be reproduced
@@ -104,6 +106,13 @@ wait for his go-ahead.** Once a repository enforces the lanes, lane 3 waits only
 for him to see the preview, and lane 4 for nobody. The gate is narrow on purpose: it covers those merges and the four
 governing artifacts, not ordinary work, reads, branches or drafts. Everything
 reversible proceeds; a rule change or sensitive code stops for the founder.
+Before handing him any step, check the capability register
+(`docs/context/"04 Build"/434_Capability_Register.md`): if an agent can do it,
+an agent does; a stale line is tested first; a founder-only step names the
+register's reason. **One approval covers the job's named follow-ons:** an
+approval ask lists them (for example: switch it on, redeploy, smoke test), and
+his one yes covers them all. Only a step outside what was named, or one that is
+irreversible, involves money or sends to people, comes back to him.
 
 **One thread directs this agent at a time.** Only one conversation holds the writer role for Claude Code; a second thread issuing work at the same time is the two-writer failure 11.4 forbids, arriving through the front door. If another thread is mid-task, report the conflict rather than writing alongside it.
 

@@ -230,6 +230,9 @@ jobs:
       - run: tsx --test lib/__tests__/pilot-migration.test.ts
       # The Ask panel, slice 1 (2026-11-18): tools per person, money and send refusals, Undo, the hash-bound Confirm, a turn.
       - run: tsx --test lib/__tests__/ask-panel.test.ts
+      # TSK-115 (2026-12-15): no agent path closes an open security-check row (close_task, log_sent_email, Slack's done,
+      # the Ask panel's edit and Undo), on the first read and inside the transaction; ordinary rows close as before.
+      - run: tsx --test lib/__tests__/security-row-close.test.ts
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts

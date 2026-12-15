@@ -178,14 +178,14 @@ export const WORK_TOOLS: Tool434[] = [
   {
     name: "log_sent_email",
     title: "Log a sent email",
-    description: "Right after you send a reply from the person's own Gmail on their instruction (\"send it\"), log it here: the task's reference, recipients, subject, the full text as sent, the time, the Gmail message id and the thread link. The CRM stores the email in full on the contact and completes the task. It sends nothing itself. Only send when my_open_tasks says can_send is true. A missing founder sign-off or a wrapped link is recorded as a flag. Give skill_version: the version skill_chief_of_staff returned. Any other version, or none, is refused and nothing is written.",
+    description: "Right after you send a reply from the person's own Gmail on their instruction (\"send it\"), log it here: the task's reference, recipients, subject, the full text as sent, the time, the Gmail message id and the thread link. The CRM stores the email in full on the contact and completes the task. A security-check row is refused (it is never completed here): store that email with log_email. It sends nothing itself. Only send when my_open_tasks says can_send is true. A missing founder sign-off or a wrapped link is recorded as a flag. Give skill_version: the version skill_chief_of_staff returned. Any other version, or none, is refused and nothing is written.",
     readOnly: false,
     class: "write",
   },
   {
     name: "close_task",
     title: "Close a task",
-    description: "Close (complete) one CRM task with a short note saying why, by its reference (TSK-142): your own task, or, for a super admin or full admin, anyone's. The note is kept on the task as your comment, and the CRM records who closed it. Use it when the person says an item is done or settled. It sends nothing. Give skill_version: the version skill_chief_of_staff returned. Any other version, or none, is refused and nothing is written.",
+    description: "Close (complete) one CRM task with a short note saying why, by its reference (TSK-142): your own task, or, for a super admin or full admin, anyone's. The note is kept on the task as your comment, and the CRM records who closed it. Use it when the person says an item is done or settled. Never a security-check row (source security-check): the daily security check closes it once the fix is confirmed, or the founder in the admin; it is refused here. It sends nothing. Give skill_version: the version skill_chief_of_staff returned. Any other version, or none, is refused and nothing is written.",
     readOnly: false,
     class: "write",
   },

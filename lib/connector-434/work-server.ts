@@ -13,6 +13,8 @@
  *  - close_task (founder, 2026-12-01): the task completed, its note kept as a comment by the closer, a `closed` mark;
  *    `task_created`, `run_started`, `edit_applied` (refs.record = the task, reason `task-closed`, or
  *    `task-closed-for-other` when an admin closes someone else's; hashes.input = the note's hash), then `done`.
+ *    Never an open security-check row (TSK-115): close_task, log_sent_email and an undo refuse it, `security-row`, on
+ *    the first read and again inside the transaction. The security check or the founder in the drawer closes it.
  *  - log_email (founder, 2026-12-01): an email sent with no task, stored like log_sent_email's, then `task_created`,
  *    `run_started`, `sent` (refs.activity = the message record, hashes.sent), then `done`. A repeat changes nothing.
  *  - add_task_note (Polí slice 4; founder, 2026-12-05): a progress or result note on a task the caller owns or is
@@ -495,7 +497,8 @@ async function nextOwnerOf(deps: WorkDeps, caller: WorkCaller, raw: unknown, now
 /** An edit refused by lib/ask/edits.ts, in the connector's words and codes. */
 function asWorkRefused(e: AskRefused): WorkRefused {
   const m = e.message
-  const code = e.status === 403 ? "not-yours" : e.status === 404 ? "not-found" : e.status === 409
+  // A security-check row's refusal keeps its own code wherever it is decided (TSK-115).
+  const code = /security-check row/.test(m) ? "security-row" : e.status === 403 ? "not-yours" : e.status === 404 ? "not-found" : e.status === 409
     ? /already has/.test(m) ? "unchanged" : /Too late/.test(m) ? "too-late" : /already undone/.test(m) ? "already-undone" : /changed since/.test(m) ? "changed-since" : "conflict"
     : "bad-input"
   const after = code === "too-late" ? " After the window, put the value back with update_task: each change's before is in its result." : ""

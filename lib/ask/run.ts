@@ -326,7 +326,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
         }),
     }),
     update_task: tool({
-      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo.",
+      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo. A security-check row is never completed or deferred here: the daily security check closes it, or the founder in the task drawer.",
       inputSchema: z.object({
         task_id: z.string().min(1).max(200),
         due_date: z.string().optional(),
