@@ -222,9 +222,14 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         if (!snap.exists || !d || d.is_opportunity !== true) return null
         return { name: str(d.title) || str(d.company_name) || str(d.name) || id, from: typeof d.disposition === "string" ? d.disposition : null, revision: revisionOf(d.updated_at) }
       }
-      const [{ getPerson }, { canSee }] = await Promise.all([import("../firestore-people"), import("../core-model/visibility")])
+      const [{ getPerson }, { canSee }, { isInLookup }] = await Promise.all([
+        import("../firestore-people"),
+        import("../core-model/visibility"),
+        import("../core-model/lookup-mark"),
+      ])
       const p = await getPerson(id)
-      if (!p || !canSee(p, viewer)) return null
+      // A person in the Lookup (TSK-117) is never a source for Ask: the same answer as no record at all.
+      if (!p || !canSee(p, viewer) || isInLookup(p)) return null
       return { name: p.name || p.emails[0] || id, from: p.lifecycle_stage ?? null, revision: revisionOf(p.updated_at) }
     },
   }

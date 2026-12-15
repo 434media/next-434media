@@ -1,10 +1,10 @@
 // The in-memory core store and lead path the core-model tests run against (no Firestore).
 
-import type { Activity, Affiliation, MergeRecord, Organization, Person, TriageRecord } from "../../../types/core-model"
+import type { Activity, Affiliation, LookupMark, MergeRecord, Organization, Person, TriageRecord } from "../../../types/core-model"
 import type { ActivityInput } from "../../core-model/activity"
 import { normalizeEmail, organizationNameKey } from "../../core-model/identity"
 import { stageMoveRefusal } from "../../core-model/lifecycle"
-import { CoreRuleError, DuplicateError, type CoreStore, type LeadPath, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, type CoreStore, type LeadPath, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
 
 export const AT = "2026-11-13T15:00:00.000Z"
 
@@ -133,6 +133,16 @@ export class MemoryStore implements CoreStore {
     for (const e of kept.emails) this.emailIndex.set(e, keepId)
     this.merges.push(decided.record)
     return kept
+  }
+  /** As the Firestore store: checked on the current read, then written; nothing else is touched. */
+  async setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null) {
+    const map = (kind === "person" ? this.people : this.orgs) as Map<string, Person | Organization>
+    lookupMarkRefusal(map.get(id) ?? null, mark)
+    this.writes++
+    const next = { ...(map.get(id) as Person | Organization), updated_at: AT } as Person & Organization
+    if (mark) next.archived = mark
+    else delete next.archived
+    map.set(id, next)
   }
 }
 

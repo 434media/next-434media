@@ -6,7 +6,7 @@ import { getSequenceTemplates } from "@/lib/outreach-templates"
 import { getLeadById, appendLeadActivity, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { decideControl, decideEnrol, type ControlDecision, type EnrolDecision } from "@/lib/outreach-claim"
 import { runSequenceStep } from "@/lib/outreach-sequence"
-import { assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
+import { assertSendsRunning, isSendsStopped, lookupWall } from "@/lib/outbound-gates"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import type { Lead, OutreachSequence, OutreachSequenceStep } from "@/types/crm-types"
 
@@ -144,6 +144,18 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       return NextResponse.json(
         { error: `Not enrolled. ${jurisdiction.reason}`, code: "jurisdiction" },
         { status: 403 },
+      )
+    }
+    // The Lookup wall (TSK-117): a person in the Lookup is not enrolled. No override; an unreadable answer refuses.
+    const lookup = await lookupWall(lead.email)
+    if (lookup.kind !== "send") {
+      if (lookup.kind === "hold") console.error(`[sequence enroll ${id}] ${lookup.why}`)
+      return NextResponse.json(
+        {
+          error: lookup.kind === "refuse" ? `Not enrolled: ${lookup.why}.` : `Not enrolled: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+          code: lookup.code,
+        },
+        { status: 409 },
       )
     }
     const input = Array.isArray(body.steps) ? body.steps : []

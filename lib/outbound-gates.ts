@@ -11,10 +11,14 @@
  *   until the next run. It never sends on an unread answer.
  * - Consent for a 1:1 outreach a rep sends now (review 2026-12-09, M1; outreachConsentDecision): a read that fails
  *   refuses, a hard bounce or a complaint refuses with no override, and only a marketing opt-out may be overridden.
+ * - The Lookup wall (TSK-117; lookupWall): no 1:1 outreach and no sequence step goes to a person in the Lookup. No
+ *   override. A read that fails refuses the 1:1 send and holds the step. Suppression and consent are unchanged by it:
+ *   the wall is checked as well as them, never instead of them.
  *
  * Pure apart from the default readers, which are injectable.
  */
 import { readAgentControls, type AgentControls } from "./agent/controls"
+import { isInLookup } from "./core-model/lookup-mark"
 
 /** Thrown when Stop all is on at the moment of a send. Nothing was sent. */
 export class SendsStoppedError extends Error {
@@ -117,4 +121,40 @@ export async function outreachConsentDecision(email: string, read: OutreachConse
   const optedOut = reason !== null || statuses.includes("unsubscribed")
   if (optedOut && !override) return { kind: "refuse", code: "opted_out", canOverride: true, why: reason ? `suppressed: ${reason}` : "unsubscribed in Mailchimp" }
   return { kind: "send", overridden: optedOut }
+}
+
+export type LookupWallDecision =
+  | { kind: "send" }
+  /** The address belongs to a person in the Lookup. Never overridden: restore them first. */
+  | { kind: "refuse"; code: "in_lookup"; why: string }
+  /** The answer could not be read. A 1:1 send is refused; a sequence step waits for the next run. */
+  | { kind: "hold"; code: "lookup_unreadable"; why: string }
+
+export interface LookupWallReaders {
+  /** The stored Person who holds this address, or null (lib/firestore-people.ts findPersonByEmail). */
+  personByEmail: (email: string) => Promise<{ archived?: unknown } | null>
+}
+
+/** The live reader: the email claim, then the Person. Loaded on use, so this module stays free of Firestore. */
+export const liveLookupWallReaders: LookupWallReaders = {
+  personByEmail: async (email) => (await import("./firestore-people")).findPersonByEmail(email),
+}
+
+/**
+ * The Lookup wall (TSK-117; 434-context `04 Build/434_Core_Data_Model_Spec.md`, "The Lookup"): the Lookup is never a
+ * source for outreach. Checked before every 1:1 outreach send, at sequence enrolment and before every sequence step.
+ * Fails closed: an address that cannot be read is never treated as clear.
+ */
+export async function lookupWall(email: string, read: LookupWallReaders = liveLookupWallReaders): Promise<LookupWallDecision> {
+  if (!email) return { kind: "send" }
+  let person: { archived?: unknown } | null
+  try {
+    person = await read.personByEmail(email)
+  } catch (err) {
+    return { kind: "hold", code: "lookup_unreadable", why: `Lookup check failed: ${err instanceof Error ? err.message : String(err)}` }
+  }
+  if (person && isInLookup(person)) {
+    return { kind: "refuse", code: "in_lookup", why: "this person is in the Lookup; restore them to the CRM before writing to them" }
+  }
+  return { kind: "send" }
 }

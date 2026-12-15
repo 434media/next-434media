@@ -7,6 +7,7 @@ import { getDb } from "./firebase-admin"
 import { readCatalog } from "./connector-434/dispatch"
 import { getPerson } from "./firestore-people"
 import { canSee, effectiveVisibility, type VisibilityViewer } from "./core-model/visibility"
+import { isInLookup } from "./core-model/lookup-mark"
 import { agentIdsFrom, checkNextOwnerInput, NextOwnerRefused, stampNextOwner, type NextOwner, type NextOwnerRules } from "./next-owner"
 
 /** The roster's collection, named once for these checks. */
@@ -37,6 +38,8 @@ export async function readNextOwnerRules(): Promise<NextOwnerRules> {
 export async function linkedPersonPrivate(personId: string, viewer: VisibilityViewer): Promise<boolean> {
   const person = await getPerson(personId).catch(() => null)
   if (!person || !canSee(person, viewer)) throw new NextOwnerRefused("next_owner.person_id names no People record you can see")
+  // A person in the Lookup (TSK-117) is out of the CRM: no task hands work to them until someone restores them.
+  if (isInLookup(person)) throw new NextOwnerRefused("next_owner.person_id names a person in the Lookup; restore them first")
   return effectiveVisibility(person) !== "business"
 }
 

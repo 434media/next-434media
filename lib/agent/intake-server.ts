@@ -45,22 +45,25 @@ async function readSubmission(formId: string): Promise<IntakeSubmission | null> 
   }
 }
 
-/** The newest decisions about the person (by email) and their company (by domain), bounded. Never throws. */
+/**
+ * The newest decisions about the person (by email) and their company (by domain), bounded. Never throws. A person or
+ * company in the Lookup (TSK-117) still counts here, on purpose (decisionSubjects): their decisions hold after a move.
+ */
 async function readDecisionMemory(email: string): Promise<string> {
   try {
-    const [{ findPersonByEmail }, { findOrganizationByDomain }, { domainFromEmail, normalizeEmail }, { listDecisions, summarizeForSkill }] = await Promise.all([
+    const [{ findPersonByEmail }, { findOrganizationByDomain }, { domainFromEmail, normalizeEmail }, { listDecisions, summarizeForSkill }, { decisionSubjects }] = await Promise.all([
       import("../firestore-people"),
       import("../firestore-organizations"),
       import("../core-model/identity"),
       import("../core-model/decisions"),
+      import("../core-model/lookup-mark"),
     ])
     const person = await findPersonByEmail(email)
     const domain = domainFromEmail(email)
     const org = domain ? await findOrganizationByDomain(domain) : null
     const { emailClaimId } = await import("../core-model/firestore-util")
     const all = [
-      ...(person ? await listDecisions("person", person.id) : []),
-      ...(org ? await listDecisions("organization", org.id) : []),
+      ...(await Promise.all(decisionSubjects(person, org).map((s) => listDecisions(s.kind, s.id)))).flat(),
       ...(await listDecisions("contact", emailClaimId(normalizeEmail(email)))),
     ]
     return summarizeForSkill(all, 5)

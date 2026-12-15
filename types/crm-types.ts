@@ -1030,6 +1030,8 @@ export type OutreachSequenceStopReason =
   // A cold (prospected or partner) lead that can't be confirmed as in the United States
   // (master 5.3; lib/prospecting/scorer.ts coldOutreachGateForLead).
   | "jurisdiction"
+  // The person was moved to the Lookup (TSK-117; lib/outbound-gates.ts lookupWall). Restore them to send again.
+  | "in_lookup"
   | "manual"
   | "completed"
 

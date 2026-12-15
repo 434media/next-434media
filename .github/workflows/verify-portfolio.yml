@@ -156,6 +156,10 @@ jobs:
       # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
       # wins, never delete, write-back off by default (and, on, only the 434 group, with the etag, logged), OAuth scope.
       - run: tsx --test lib/__tests__/google-contacts.test.ts
+      # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
+      # reaches a Lookup person (suppression untouched), the sync never re-imports or unmarks one, and the company rule:
+      # a business email domain, then a card the person supplied, never a free provider or the phone's notes.
+      - run: tsx --test lib/__tests__/core-model-lookup.test.ts
       # The company lookup (V1 item 4): a business arrival's company is looked up once by its email domain, never for a
       # personal contact, the Google Contacts import, free-mail or 434's own domains; capped daily and per run, every
       # credit logged; it writes only the Organization and the grade is rescored on the real company. 434's own company
