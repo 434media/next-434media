@@ -107,10 +107,10 @@ export function PublicShell({
             description: BRAND.description,
             address: {
               '@type': 'PostalAddress',
-              streetAddress: '816 Camaron St., Suite 1.11',
+              streetAddress: '8533 Fairhaven St., Ste 2D',
               addressLocality: 'San Antonio',
               addressRegion: 'TX',
-              postalCode: '78212',
+              postalCode: '78229',
               addressCountry: 'US'
             },
             areaServed: [

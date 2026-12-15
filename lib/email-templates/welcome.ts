@@ -46,7 +46,7 @@ const BRAND_COPY: Record<WelcomeBrand, BrandCopy> = {
 }
 
 /** 434 MEDIA's postal address, as the public site publishes it (components/PublicShell.tsx). */
-export const POSTAL_ADDRESS = "434 MEDIA, 816 Camaron St., Suite 1.11, San Antonio, TX 78212"
+export const POSTAL_ADDRESS = "434 MEDIA, 8533 Fairhaven St., Ste 2D, San Antonio, TX 78229"
 
 export function brandName(brand: WelcomeBrand): string {
   return BRAND_COPY[brand].name
