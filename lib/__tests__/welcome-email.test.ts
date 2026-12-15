@@ -20,7 +20,7 @@ test("every brand's welcome has the unsubscribe link and postal address in both 
     assert.ok(text.includes(POSTAL_ADDRESS), `${brand} text address`)
     assert.ok(html.includes(UNSUB.replace(/&/g, "&amp;")), `${brand} html unsubscribe`)
     assert.ok(html.includes(">Unsubscribe</a>"), `${brand} html link text`)
-    assert.ok(html.includes("816 Camaron St."), `${brand} html address`)
+    assert.ok(html.includes("8533 Fairhaven St., Ste 2D"), `${brand} html address`)
   }
 })
 

@@ -36,7 +36,7 @@ export const FAQS: FaqEntry[] = [
     // Address as in the root layout's structured data (8.2 allows location
     // there); the second sentence is 8.2's approved website line.
     answer:
-      "434 MEDIA is located at 816 Camaron St., Suite 1.11, San Antonio, TX 78212. 434 produces on location, wherever the story is.",
+      "434 MEDIA is located at 8533 Fairhaven St., Ste 2D, San Antonio, TX 78229. 434 produces on location, wherever the story is.",
   },
   {
     question: "What types of clients does 434 MEDIA work with?",
