@@ -14,12 +14,17 @@
  *  - a triage's ledger entry: the triage itself goes through the existing service (lib/core-model/service.ts
  *    triageActivity and undoTriage), and this records it.
  *
+ * Neither an edit nor an undo closes an open security-check row (TSK-115; founder, 2026-12-15): Ask is an agent path, and
+ * only the daily security check, once the fix is confirmed, or the founder in the admin's task drawer closes that row
+ * (lib/agent/poli.ts SECURITY_ROW_CLOSERS). Both refuse inside the transaction, on the row as read there.
+ *
  * The ledger holds ids and hashes only (lib/agent/ledger.ts). Who made the edit is on the Activity (`created_by`).
  * Pure apart from the injected AgentDb.
  */
 import { CRM_COLLECTIONS } from "../../types/crm-types"
 import { TASK_OWNER_FIELDS, changesAny, ownsRecord } from "../admin-roles"
 import { LedgerRefused } from "../agent/ledger"
+import { SECURITY_CLOSE_REFUSAL, SECURITY_ROW_CLOSERS, closesSecurityRow } from "../agent/poli"
 import { step, type AgentDb } from "../agent/ledger-server"
 import { canonicalJson, contentHash } from "../send-approval"
 import { normalizeNextOwner, type NextOwner } from "../next-owner"
@@ -164,11 +169,13 @@ export interface TaskEditPlan {
 
 /**
  * A task edit decided, writing nothing: the patch checked against the caller's fields, who may make it, and each field
- * before and after. Throws AskRefused. Ask's commit and the connector's both start here.
+ * before and after. Throws AskRefused. Ask's commit and the connector's both start here. An edit that would complete or
+ * defer an open security-check row is refused for everyone (TSK-115).
  */
 export function planTaskEdit(taskId: string, current: Record<string, unknown> | null, patch: TaskPatch, rules: TaskEditRules): TaskEditPlan {
   const checked = checkTaskPatch(patch, rules.fields)
   if (!current) throw new AskRefused("That task was not found.", 404)
+  if (closesSecurityRow(current, checked.status)) throw new AskRefused(SECURITY_CLOSE_REFUSAL, 403)
   if (!rules.mayEdit(current, checked)) throw new AskRefused(rules.notAllowed, 403)
   const write = taskWrite(current, checked, rules.now)
   const changes: Change[] = Object.entries(write)
@@ -345,6 +352,10 @@ export async function undoTaskEdit(i: UndoInput): Promise<{ taskId: string; titl
       if (moved) throw new AskRefused(`The task's ${moved.field} has changed since; change it on the task instead.`, 409)
       // A field that had no value before is removed again: null deletes it (lib/agent/ledger-server.ts mergeDoc).
       const write: Record<string, unknown> = Object.fromEntries(changes.map((c) => [c.field, c.before ?? null]))
+      // Undoing a reopen would close the row again: not for a security-check row, which stays open (TSK-115).
+      if (closesSecurityRow(current, write.status)) {
+        throw new AskRefused(`That change is not undone here: putting it back would close a security-check row, and ${SECURITY_ROW_CLOSERS}. It stays open; tell the founder.`, 403)
+      }
       const taskId = edit.record.id
       const title = edit.record.title ?? taskId
       out = { taskId, title, ref: typeof current.ref === "string" ? current.ref : null, fields: changes.map((c) => c.field) }
