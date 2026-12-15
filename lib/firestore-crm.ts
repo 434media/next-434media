@@ -27,6 +27,7 @@ import { assignRefIfMissing, createWithRef, firestoreRefStore, parseRef, type Re
 import { numberOnUpdate } from "./record-refs-backfill"
 import { convertLeadOnce, type ConvertOutcome } from "./lead-convert"
 import { clientDeleteRefusal, type ClientDependents } from "./client-delete"
+import { readTaskMigrationFlag } from "./task-migration-flag"
 
 // Re-export collection names
 export { CRM_COLLECTIONS } from "../types/crm-types"
@@ -1614,18 +1615,21 @@ export async function getContentPostByGenerationRequestId(
 const UNIFIED_TASKS = "crm_tasks"
 const META_TASK_MIGRATION_KEY = "crm_meta:task_migration"
 
+/**
+ * Whether the unified-tasks migration has completed (lib/task-migration-flag.ts). Fails closed: a read that fails throws
+ * TaskMigrationFlagUnreadable, so the caller's task read or write stops with an error rather than being sent to a
+ * legacy collection nobody reads. Only a value actually read is cached.
+ */
 export async function isTaskMigrationCompleted(): Promise<boolean> {
   const cached = getCached<boolean>(META_TASK_MIGRATION_KEY)
   if (cached !== null) return cached
   try {
-    const db = getDb()
-    const snap = await db.collection("crm_meta").doc("task_migration").get()
-    const completed = snap.exists && snap.data()?.completed === true
+    const completed = await readTaskMigrationFlag(() => getDb().collection("crm_meta").doc("task_migration").get())
     setCache(META_TASK_MIGRATION_KEY, completed)
     return completed
   } catch (error) {
-    console.error("[firestore-crm] Failed to read task migration flag:", error)
-    return false
+    console.error("[firestore-crm] Failed to read the task migration flag; nothing is read or written:", error)
+    throw error
   }
 }
 
