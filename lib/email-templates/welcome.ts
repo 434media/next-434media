@@ -9,7 +9,7 @@
  */
 
 /** The brands whose sign-up forms send a welcome. The key is a code identifier, never display text. */
-export const WELCOME_BRANDS = ["434media", "sdoh", "txmx", "thefeed", "ampd", "salutetotroops", "txmxfan"] as const
+export const WELCOME_BRANDS = ["434media", "sdoh", "txmx", "thefeed", "ampd", "salutetotroops"] as const
 export type WelcomeBrand = (typeof WELCOME_BRANDS)[number]
 
 export function isWelcomeBrand(value: unknown): value is WelcomeBrand {
@@ -21,9 +21,6 @@ interface BrandCopy {
   name: string
   /** The site the person signed up on. */
   site: string
-  /** The message, when it is not the list sign-up's. */
-  subject?: string
-  lines?: string[]
 }
 
 const BRAND_COPY: Record<WelcomeBrand, BrandCopy> = {
@@ -33,16 +30,6 @@ const BRAND_COPY: Record<WelcomeBrand, BrandCopy> = {
   thefeed: { name: "The Feed", site: "https://www.434media.com/thefeed" },
   ampd: { name: "AMPD Project", site: "https://www.ampdproject.com" },
   salutetotroops: { name: "Salute to Troops", site: "https://www.salutetotroops.com" },
-  // A TXMX Boxing fan account (Fight Nights), not a list sign-up, so the message says so and promises no updates.
-  txmxfan: {
-    name: "TXMX Boxing",
-    site: "https://www.txmxboxing.com/fight-nights",
-    subject: "Your TXMX Boxing fan account is ready",
-    lines: [
-      "Your TXMX Boxing fan account is ready. Sign in at txmxboxing.com/fight-nights to make your picks.",
-      "If you didn't create this account, reply to this email and we'll remove it.",
-    ],
-  },
 }
 
 /** 434 MEDIA's postal address, as the public site publishes it (components/PublicShell.tsx). */
@@ -75,8 +62,8 @@ export function buildWelcomeEmail(brand: WelcomeBrand, unsubscribeUrl: string, s
   const copy = BRAND_COPY[brand]
   const { name } = copy
   const site = signupSite ?? copy.site
-  const subject = copy.subject ?? `You're signed up for ${name} updates`
-  const lines = copy.lines ?? [
+  const subject = `You're signed up for ${name} updates`
+  const lines = [
     `Thanks for signing up. You'll get ${name} updates at this address.`,
     `Reply to this email if you want to reach us.`,
   ]
