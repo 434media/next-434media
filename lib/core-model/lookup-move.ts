@@ -125,6 +125,10 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
     })
   }
 
+  // The note is written before the mark, because the mark names it (`before.note_activity_id`). If two people move the
+  // same record at once, the losing move is refused at setLookupMark below and its note stays, a saved note on the
+  // record that no mark names. Accepted for now (review of next-434media#424): nothing is lost or hidden by it. PR B may
+  // instead write the note after the mark and add its id to the mark.
   const note = (input.note ?? "").trim()
   let noteActivityId: string | undefined
   if (note) {
@@ -155,6 +159,9 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
   }
   // The decisive write, refused on its own read if someone else moved it first.
   await store.setLookupMark(input.kind, record.id, mark)
+  // Links end after the mark. If a write fails part-way, the mark lists a link that is still active: the record is out
+  // of the CRM either way (the view filter hides links that touch a Lookup record), and a restore setting it active
+  // again changes nothing.
   for (const link of ended) await store.updateAffiliation(link.id, { active: false })
   await logEdit(store, input.kind, record, at, input.actor, `Moved to the Lookup: ${REASON_WORDS[input.reason]}`, [
     { field: "archived", before: null, after: { reason: input.reason, via: input.via, run_id: input.run_id ?? null, ended_links: ended.length } },
