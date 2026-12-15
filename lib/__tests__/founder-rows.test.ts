@@ -199,7 +199,7 @@ const HIS_OWN = { id: "his-own", ref: "TSK-14", title: "His budget", assigned_to
 const HIS_OWN_BY_EMAIL = { id: "his-own-email", ref: "TSK-15", title: "His budget notes", assigned_to: "Invented Founder", created_by: "founder@example.test", status: "not_started" }
 const MINE = [REQUEST, REQUEST_BY_EMAIL, REQUEST_DONE]
 const NEVER = [FORGED_POLI, FORGED_SECURITY, NO_CREATOR, UNKNOWN_CREATOR, HIS_OWN, HIS_OWN_BY_EMAIL]
-const CREATOR_ROWS: Record<string, unknown>[] = [...MINE, ...NEVER, THEIRS]
+const CREATOR_ROWS = [...MINE, ...NEVER, THEIRS]
 const ids = (rows: { id: string }[]) => rows.map((t) => t.id)
 
 test("creator: a teammate sees a row of his they created, by roster name or address (any case or spacing); no one else does", () => {
