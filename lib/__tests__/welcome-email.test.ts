@@ -5,7 +5,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { WELCOME_BRANDS, POSTAL_ADDRESS, buildWelcomeEmail, isWelcomeBrand } from "../email-templates/welcome"
 import { isEmailShape } from "../email-shape"
@@ -48,15 +48,10 @@ test("the sign-up site can be named when the form is not on the brand's own site
   assert.equal(signupUrl(buildWelcomeEmail("txmx", UNSUB).text).hostname, "www.txmxboxing.com")
 })
 
-test("a fan account's welcome is worded as an account and promises no updates", () => {
-  const { subject, text } = buildWelcomeEmail("txmxfan", UNSUB)
-  assert.ok(subject.includes("fan account"))
-  assert.ok(!text.includes("updates at this address"))
-})
-
 test("only known brands pass", () => {
   assert.equal(isWelcomeBrand("ampd"), true)
   assert.equal(isWelcomeBrand("digitalcanvas"), false)
+  assert.equal(isWelcomeBrand("txmxfan"), false) // retired with /api/public/welcome (TSK-49)
   assert.equal(isWelcomeBrand(undefined), false)
 })
 
@@ -78,8 +73,6 @@ test("every sign-up route checks the shape on the server and leaves the welcome 
     assert.ok(!src.includes("sendWelcomeEmail"), `${route} still sends the welcome at sign-up`)
     assert.ok(src.includes("requireHumanRequest()"), `${route} BotID`)
   }
-  const remote = readFileSync(join(root, "app", "api", "public", "welcome", "route.ts"), "utf8")
-  assert.ok(remote.includes('requireSecret(request, "WELCOME_EMAIL_API_KEY"'), "remote welcome is key-gated")
 })
 
 test("the welcome is off unless WELCOME_EMAIL_ENABLED is exactly \"true\"", async () => {
@@ -100,8 +93,7 @@ test("the welcome is off unless WELCOME_EMAIL_ENABLED is exactly \"true\"", asyn
   }
 })
 
-test("/api/public/welcome answers 200, not 5xx, when the welcome is off", () => {
-  const src = readFileSync(join(process.cwd(), "app/api/public/welcome/route.ts"), "utf8")
-  assert.ok(/if \(outcome === "failed"\) return/.test(src), "only a failed send is a 502")
-  assert.ok(!/"disabled"/.test(src), "disabled is not singled out for an error")
+test("the retired /api/public/welcome stays deleted (TSK-49)", () => {
+  // It had no caller once next-txmx#42 sent no welcome; every brand site's welcome now goes from the Mailchimp webhook.
+  assert.ok(!existsSync(join(__dirname, "..", "..", "app", "api", "public", "welcome")), "the route is back")
 })

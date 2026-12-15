@@ -5,6 +5,7 @@ import { revalidateTag } from "next/cache"
 import { secretMatches } from "../secret-compare"
 import { NextResponse, NextRequest } from "next/server"
 import { cookies, headers } from "next/headers"
+import { cache } from "react"
 import {
   Cart,
   Collection,
@@ -482,7 +483,9 @@ export async function getPages(): Promise<Page[]> {
   return removeEdgesAndNodes(res.body.data.pages);
 }
 
-export async function getProduct(handle: string): Promise<Product | undefined> {
+// React `cache` gives generateMetadata and the product page one Storefront call per request between them: the call is
+// a POST, which Next.js does not memoize on its own.
+export const getProduct = cache(async (handle: string): Promise<Product | undefined> => {
   // 'use cache';
   // cacheTag(TAGS.products);
   // cacheLife('days');
@@ -495,17 +498,20 @@ export async function getProduct(handle: string): Promise<Product | undefined> {
       }
     });
 
-    if (!res.body?.data?.product) {
-      console.error('Product not found in Shopify response:', handle);
-      return undefined;
-    }
+    const product = res.body?.data?.product;
+    if (product) return reshapeProduct(product, false);
 
-    return reshapeProduct(res.body.data.product, false);
+    // A null product is Shopify's answer for a handle the storefront channel does not carry: archived, unpublished
+    // or never existed. The caller renders a 404, so it is not an error and is not logged (TSK-53).
+    if (product === null && res.status >= 200 && res.status < 300) return undefined;
+
+    console.error('Unexpected Shopify product response:', handle, res.status);
+    return undefined;
   } catch (error) {
     console.error('Error fetching product from Shopify:', handle, error);
     throw error;
   }
-}
+});
 
 export async function getProductRecommendations(
   productId: string

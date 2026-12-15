@@ -93,6 +93,8 @@ jobs:
       - run: tsx --test lib/__tests__/shop-policies.test.ts
       # The Merchant Center supplemental feed: every link must land on the product page with no redirect in between.
       - run: tsx --test lib/__tests__/merchant-feed.test.ts
+      # A product Shopify does not carry is a 404, not an error line; real Shopify failures still log as errors (TSK-53).
+      - run: tsx --test lib/__tests__/shopify-get-product.test.ts
 
       # The outreach sequence sends each step at most once, however runs overlap
       # (2b fix 11). In-memory store with Firestore-style transaction retries.
@@ -236,6 +238,7 @@ jobs:
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts
+      - run: tsx --test lib/__tests__/task-migration-flag.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
       # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent
