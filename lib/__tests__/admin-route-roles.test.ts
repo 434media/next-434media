@@ -274,6 +274,60 @@ test("changesAny ignores an owner field sent back unchanged", () => {
   assert.equal(changesAny(task, { title: "x" }, ["assigned_to"]), false)
 })
 
+/**
+ * TSK-114 (design G). The founder-only handlers, pinned. Each calls requireFounder (lib/founder-guard.ts), and no
+ * other handler does, so a later edit cannot quietly widen one to requireFullAdmin, and a new founder-only path joins
+ * this list in a pull request the founder reviews.
+ */
+const FOUNDER_ONLY = [
+  "agent/controls GET", "agent/controls POST", "agent/poli POST", "agent/scout GET", "agent/skills/pin DELETE",
+  "agent/skills/pin GET", "agent/skills/pin POST", "ask/send POST", "engine/exam GET", "engine/exam POST",
+  "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
+  "finance/quickbooks/disconnect POST", "pilot-migration POST", "refs/backfill-plan GET", "review GET",
+  "review/[id] PATCH", "review/[id] POST", "review/[id]/send POST", "review/dismiss POST", "review/waiting GET",
+]
+
+test("the founder-only handlers are exactly FOUNDER_ONLY, and each awaits requireFounder", () => {
+  const calling = ALL.filter((h) => h.body !== null && /\brequireFounder\s*\(/.test(h.body)).map((h) => h.key).sort()
+  assert.deepEqual(calling, [...FOUNDER_ONLY].sort(), "a founder-only handler was added or widened: update FOUNDER_ONLY")
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const key of FOUNDER_ONLY) assert.match(byKey.get(key)?.body ?? "", /\bawait\s+requireFounder\(/, key)
+})
+
+/**
+ * TSK-114 (design G). The guard comes first: a handler's first `await` is its role guard, before it reads the body,
+ * the route params or a store (the admin-api-route skill's rule). A handler that reads first answers, or does work,
+ * for a caller it has not yet checked. GUARD_NOT_FIRST is the exact list of exceptions, each with its reason.
+ */
+const GUARD_NAMES = [...STRONG.source.match(/\(([^)]*)\)/)![1].split("|"), "requireAdmin", "getSession",
+  "getSessionWithExpiry", "requireAuth"]
+const GUARD_NOT_FIRST: Record<string, string> = {
+  "content/media-upload POST":
+    "reads the upload body first: Blob's upload-completed callback carries no session and handleUpload verifies its " +
+    "signature; only the client-token request is gated, by requireContentRunner",
+  "crm/content-posts/[id]/owned-meta GET": "its first await is its local authorize(): getSession and the publishing role",
+  "crm/content-posts/[id]/owned-meta POST": "its first await is its local authorize(): getSession and the publishing role",
+  "owned-meta/canva/connect GET": CANVA,
+  "owned-meta/canva/callback GET": CANVA,
+}
+const firstAwait = (body: string) => /\bawait\s+([\w.]+)/.exec(body)?.[1] ?? "(none)"
+
+test("every admin handler awaits its guard first", () => {
+  const late = ALL.filter((h) => h.body !== null && !GUARD_NAMES.includes(firstAwait(h.body)) && !(h.key in GUARD_NOT_FIRST))
+    .map((h) => `${h.key} (first awaits ${firstAwait(h.body!)})`)
+  assert.deepEqual(late, [], "await the role guard before anything else, or list the handler in GUARD_NOT_FIRST with a reason")
+})
+
+test("every GUARD_NOT_FIRST entry is a live handler that still needs its exception", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const [key, reason] of Object.entries(GUARD_NOT_FIRST)) {
+    const h = byKey.get(key)
+    assert.ok(h?.body, `${key}: no such handler; remove the entry`)
+    assert.ok(!GUARD_NAMES.includes(firstAwait(h.body)), `${key}: now awaits its guard first; remove the entry`)
+    assert.ok(reason.length > 10, `${key}: give a reason`)
+  }
+})
+
 test("page roles: longest path wins, super admin opens everything but founder pages", () => {
   assert.deepEqual(adminPageRoles("/admin/feed-form"), ["full_admin", "intern"])
   assert.deepEqual(adminPageRoles("/admin/feed-form/preview/abc"), ["full_admin"])
