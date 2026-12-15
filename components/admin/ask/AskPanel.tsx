@@ -11,6 +11,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import { AlertCircle, ArrowRight, Check, Loader2, Undo2, X } from "lucide-react"
 import { selectRecord, useSelectedRecord, type SelectedRecord } from "@/lib/selected-record"
+import { withStepUp } from "@/components/admin/agents/step-up"
 
 
 interface Edit {
@@ -372,7 +373,8 @@ function SendCard({ draft, taskId }: { draft: SendCardData; taskId?: string }) {
     setState("working")
     setError(null)
     try {
-      const res = await fetch("/api/admin/ask/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId, approvalId: draft.approvalId, hash: draft.hash }) })
+      // A send needs Touch ID (TSK-114, H8): when the server asks for it, this confirms once and retries.
+      const res = await withStepUp(() => fetch("/api/admin/ask/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ taskId, approvalId: draft.approvalId, hash: draft.hash }) }))
       const body = await res.json().catch(() => ({}))
       if (!res.ok || body?.sent?.sent !== true) throw new Error(body?.error ?? body?.sent?.reason ?? "It was not sent.")
       setState("sent")

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -13,6 +14,8 @@ export const maxDuration = 60
 export async function POST(_req: Request, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireFounder("POST /api/admin/review/[id]/send")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const step = await requireFounderStepUp("send", "POST /api/admin/review/[id]/send")
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const { id } = await ctx.params
   try {
     const { sendApproval, closeArrivalLive, readApproval } = await import("@/lib/agent/review-server")

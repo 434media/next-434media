@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -12,6 +13,8 @@ export const maxDuration = 60
 export async function POST(req: Request) {
   const auth = await requireFounder("POST /api/admin/ask/send")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const step = await requireFounderStepUp("send", "POST /api/admin/ask/send")
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   let body: Record<string, unknown> | null = null
   try {
     body = (await req.json()) as Record<string, unknown>

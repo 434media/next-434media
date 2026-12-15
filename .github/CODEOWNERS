@@ -55,9 +55,12 @@
 /app/api/admin/staging/                      @434media/founder
 /scripts/staging/                            @434media/founder
 /lib/founder-guard.ts                        @434media/founder
+/lib/founder-step-up.ts                      @434media/founder
+/lib/founder-step-up-server.ts               @434media/founder
 /lib/__tests__/admin-owners.test.ts          @434media/founder
 /lib/__tests__/firebase-signin.test.ts       @434media/founder
 /lib/__tests__/founder-guard.test.ts         @434media/founder
+/lib/__tests__/founder-step-up.test.ts       @434media/founder
 /lib/__tests__/finance-routes-guarded.test.ts @434media/founder
 /lib/brand-share-open.ts                     @434media/founder
 /lib/brand-asset-store.ts                    @434media/founder

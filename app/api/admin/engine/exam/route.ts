@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 800
@@ -35,6 +36,11 @@ export async function POST(req: Request) {
     body = await req.json()
   } catch {
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
+  }
+  // A live run spends Gateway credit, so it needs Touch ID too (TSK-114, H8); an estimate does not.
+  if (body.estimate !== true) {
+    const step = await requireFounderStepUp("exam-spend", "POST /api/admin/engine/exam")
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   }
   const suiteId = typeof body.suite === "string" ? body.suite : ""
   const skill = SUITES[suiteId]

@@ -24,6 +24,8 @@ import {
   X,
 } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
+import { StepUpBar } from "./StepUpBar"
+import { withStepUp } from "./step-up"
 import type { StoredExamReport } from "@/lib/agent/exam-reports"
 import { ASK_MODEL, usd as dollars } from "@/lib/ask/limits"
 import { monthLine } from "@/lib/spend-caps"
@@ -176,7 +178,8 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
   async function post(url: string, body: unknown): Promise<{ ok: boolean; body: Record<string, unknown> }> {
     setBusy(true)
     try {
-      const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      // Loosening, pins and paid exams need Touch ID (TSK-114, H8): when the server asks, this confirms once and retries.
+      const res = await withStepUp(() => fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))
       const out = (await res.json().catch(() => ({}))) as Record<string, unknown>
       return { ok: res.ok, body: out }
     } finally {
@@ -212,7 +215,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
     if (!window.confirm("Unpin Chief of Staff? The connector then serves the latest version on main, and every write must carry that version.")) return
     setBusy(true)
     try {
-      const res = await fetch(`/api/admin/agent/skills/pin?skill=${POLI_SKILL}`, { method: "DELETE" })
+      const res = await withStepUp(() => fetch(`/api/admin/agent/skills/pin?skill=${POLI_SKILL}`, { method: "DELETE" }))
       const body = (await res.json().catch(() => ({}))) as Record<string, unknown>
       if (res.ok) say("success", "Chief of Staff follows main.")
       else say("error", String(body.error ?? "The pin could not be removed"))
@@ -289,6 +292,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
             <AskBar data={data} busy={busy} onControls={controls} onPin={() => pinLatest(ASK_SKILL)} onExam={(m) => runExam(m, "admin-ask")} />
             <PoliBar data={data} busy={busy} onControls={controls} onRun={() => void runPoli()} onPin={() => void pinLatest(POLI_SKILL)} onUnpin={() => void unpinPoli()} />
             <ScoutBar data={data} scout={scout} error={scoutError} busy={busy || scoutBusy} onControls={controls} onRun={() => void loadScout()} />
+            <StepUpBar onSay={say} />
 
             <ConsoleView data={data} exams={examReports} onLoadExams={loadExams} onOpenExam={(r) => setExam(examView(r))} />
           </>

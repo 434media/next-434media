@@ -295,6 +295,9 @@ jobs:
       - run: tsx --test lib/__tests__/personal-data.test.ts
       # The founder-only guard (V1 item 1, finance Phase 0): deny by default, one configured identity, a verified email.
       - run: tsx --test lib/__tests__/founder-guard.test.ts
+      # The founder step-up (TSK-114, H8): a passkey assertion with user verification, checked with keys made in the test;
+      # each refusal (origin, rpId, type, challenge, flags, signature, sign count, cookie, session) and tightening untouched.
+      - run: tsx --test lib/__tests__/founder-step-up.test.ts
       # Every finance API handler calls requireFounder first: the proxy guards the page only.
       - run: tsx --test lib/__tests__/finance-routes-guarded.test.ts
       # Finance Phase 1: the QuickBooks client reads only, keeps the newest refresh token, and parses the reports.
