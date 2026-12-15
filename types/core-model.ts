@@ -52,8 +52,9 @@ export interface AddressBookDate {
 
 /**
  * The whole Google Contacts record, under Google's own meanings, so nothing is lost or renamed (spec, "What comes
- * over"). Company and job title are not stored here: they become an Affiliation to an Organization. The CRM's own
- * fields (stage, roles, relationship, visibility, consent) sit on the Person beside it.
+ * over"). The CRM's own fields (stage, roles, relationship, visibility, consent) sit on the Person beside it. The
+ * phone's company field is kept here as Google holds it, as a note: it never makes an Organization (TSK-117, the
+ * founder's company rule in lib/core-model/company-rule.ts).
  */
 export interface AddressBook {
   name: { given?: string; family?: string; middle?: string; prefix?: string; suffix?: string }
@@ -84,7 +85,8 @@ export interface AddressBook {
   labels: string[]
   /** Read only: Google's photo URL. Never written back. */
   photo_url?: string
-  /** Company and title as Google holds them; the Affiliation is built from these. */
+  /** Company and title as Google holds them. The founder uses the company field for notes, so it is shown as the phone's
+   *  note and never makes an Organization; the job title fills the Person's `title`. */
   organizations: Array<{ name?: string; title?: string; department?: string }>
 }
 
@@ -148,6 +150,56 @@ export interface PersonConsent {
   email: ChannelConsent
 }
 
+/**
+ * Why a record is in the Lookup (TSK-117; 434-context `04 Build/434_Core_Data_Model_Spec.md`, "The Lookup"):
+ *   not-tied     the cleanup found nothing that ties it to 434's work;
+ *   personal     one of the founder's personal contacts;
+ *   phone-note   an Organization made from the phone's company field, which the founder uses for notes;
+ *   removed      a person removed it (TSK-116's remove, through the connector or the admin);
+ *   marked       the founder marked it Move.
+ */
+export type LookupReason = "not-tied" | "personal" | "phone-note" | "removed" | "marked"
+export const LOOKUP_REASONS: LookupReason[] = ["not-tied", "personal", "phone-note", "removed", "marked"]
+
+/** Which path set the mark: the founder's Cleanup screen, the admin's Remove, or the 434 connector. */
+export type LookupVia = "cleanup" | "admin" | "connector"
+export const LOOKUP_VIAS: LookupVia[] = ["cleanup", "admin", "connector"]
+
+/** A link the move ended, as it was before, so a restore reopens it. */
+export interface LookupEndedLink {
+  id: string
+  person_id: string
+  organization_id: string
+  role: AffiliationRole
+  title?: string
+}
+
+/**
+ * The Lookup mark (TSK-117, shared with TSK-116's remove). A record carrying it is out of the CRM: every CRM view,
+ * Ask, Polí, outreach and the company lookup leave it out, and the Lookup view shows it. Nothing else about the record
+ * changes, so a restore clears the mark and the record is back exactly as it was. A mark is never set or cleared by
+ * the phone sync, the company lookup or any other automation: only a person's click (lib/core-model/lookup-move.ts).
+ */
+export interface LookupMark {
+  /** When it was set (ISO). */
+  at: string
+  /** Who set it: the signed-in person's address. */
+  by: string
+  reason: LookupReason
+  via: LookupVia
+  /** The cleanup run that moved it, so a whole run can be undone (`crm_cleanup_runs/<run_id>`). */
+  run_id?: string
+  /** The assistant that acted on the person's instruction, for a mark set through the connector (TSK-116). */
+  assistant?: string
+  /** What the move changed besides the mark, so a restore puts the record back exactly as it was. */
+  before: {
+    /** Links the move ended (`active: true` before). A restore reopens them. */
+    ended_links: LookupEndedLink[]
+    /** A note Activity the move wrote (kept on restore, as history). */
+    note_activity_id?: string
+  }
+}
+
 /** A pointer to the old record a core record was read from. */
 export interface LegacyRef {
   /** e.g. "leads", "crm_clients", "contact_forms", "aimsatx/contact_submissions" */
@@ -190,6 +242,8 @@ export interface Person {
   supersedes?: string[]
   /** Set when an explicit merge absorbed this Person into another. The record is kept, never deleted. */
   merged_into?: string
+  /** Set while the Person is in the Lookup (TSK-117): out of the CRM, kept whole, restorable. Absent in the CRM. */
+  archived?: LookupMark
   /** True when this Person is read from an old collection and has no stored record yet. */
   read_only?: boolean
   created_at: string
@@ -227,6 +281,8 @@ export interface Organization {
   /** The read-time ids this stored record replaces (as on Person). */
   supersedes?: string[]
   merged_into?: string
+  /** Set while the Organization is in the Lookup (TSK-117). Its people are not moved with it. */
+  archived?: LookupMark
   read_only?: boolean
   created_at: string
   updated_at: string
@@ -413,6 +469,12 @@ export interface Activity {
   change?: { field: string; before: unknown; after: unknown; winner: "crm" | "google" }[]
   /** Derived at read time; never stored on the activity. */
   triaged: boolean
+  /**
+   * Read time only, never stored: an arrival still waiting in the inbox whose sender is in the Lookup. It stays in the
+   * inbox, unlinked from the Person, so new mail is never hidden; saving or promoting it is refused until a person
+   * restores the sender, and dismissing it is allowed (TSK-117; nothing leaves the Lookup on its own).
+   */
+  in_lookup?: boolean
   read_only?: boolean
   created_at: string
 }

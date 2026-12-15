@@ -130,6 +130,9 @@ export async function closeArrivalAfterSend(approval: Pick<StoredApproval, "arri
   try {
     const activity = await deps.activity(activityId)
     if (!activity) return { closed: false, reason: "The arrival is not in the inbox view" }
+    // The sender is in the Lookup (TSK-117): saving would bring them back, which only a person's restore may do. The
+    // arrival stays in the inbox for a person to restore the sender or dismiss it.
+    if (activity.in_lookup && !activity.triaged) return { closed: false, reason: "The sender is in the Lookup; the arrival stays in the inbox for a person to decide" }
     if (!activity.triaged) await deps.triage(activity)
     return { closed: true, activityId }
   } catch (e) {

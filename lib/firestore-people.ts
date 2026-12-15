@@ -1,13 +1,14 @@
 import { getDb } from "./firebase-admin"
 import { CRM_COLLECTIONS } from "../types/crm-types"
-import type { CoreRole, CoreSource, LegacyRef, LifecycleStage, Person } from "../types/core-model"
+import type { CoreRole, CoreSource, LegacyRef, LifecycleStage, LookupMark, Person } from "../types/core-model"
 import { CORE_ROLES, CORE_SOURCES, LIFECYCLE_STAGES } from "../types/core-model"
 import { normalizeConsent } from "./core-model/consent"
 import { normalizeRelationship, normalizeVisibility } from "./core-model/visibility"
 import { stageMoveRefusal } from "./core-model/lifecycle"
 import { normalizeAddressBook } from "./core-model/address-book"
 import { normalizeEmail } from "./core-model/identity"
-import { CoreRuleError, DuplicateError, type NewPerson, type PersonMergePlan } from "./core-model/service"
+import { normalizeArchivedMark } from "./core-model/lookup-mark"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, type NewPerson, type PersonMergePlan } from "./core-model/service"
 import { asStringArray, emailClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
 
 // People (the core model). One Person per email: each address is claimed in `crm_person_emails` inside the same
@@ -49,6 +50,8 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Person {
     legacy_refs: Array.isArray(raw.legacy_refs) ? (raw.legacy_refs as LegacyRef[]) : [],
     supersedes: Array.isArray(raw.supersedes) ? asStringArray(raw.supersedes) : undefined,
     merged_into: typeof raw.merged_into === "string" && raw.merged_into ? raw.merged_into : undefined,
+    // The Lookup mark (TSK-117). An unreadable one reads as none: a half-written mark never hides a record.
+    archived: normalizeArchivedMark(raw.archived),
     created_at: created,
     updated_at: toIsoString(raw.updated_at),
   }
@@ -152,6 +155,22 @@ export async function updatePerson(id: string, patch: Partial<NewPerson>): Promi
   })
   invalidatePeople()
   return (await getPerson(id)) as Person
+}
+
+/**
+ * Set or clear a Person's Lookup mark (TSK-117), in one transaction on its own read (lookupMarkRefusal). Their email
+ * claims, links and history are untouched, so the phone sync still finds them and a restore loses nothing.
+ */
+export async function setPersonLookupMark(id: string, mark: LookupMark | null): Promise<void> {
+  const db = getDb()
+  const ref = db.collection(COLLECTION).doc(id)
+  const now = new Date().toISOString()
+  await db.runTransaction(async (tx) => {
+    const cur = await tx.get(ref)
+    lookupMarkRefusal(cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null, mark)
+    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, updated_at: now })
+  })
+  invalidatePeople()
 }
 
 /** Point each email's claim at `personId`. Used only by an explicit, logged merge. */

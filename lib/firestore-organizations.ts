@@ -1,11 +1,12 @@
 import { getDb } from "./firebase-admin"
 import { CRM_COLLECTIONS } from "../types/crm-types"
 import type { IcpFitBreakdown, IcpGrade } from "../types/crm-types"
-import type { CompanyLookupMark, CoreRole, LegacyRef, Organization } from "../types/core-model"
+import type { CompanyLookupMark, CoreRole, LegacyRef, LookupMark, Organization } from "../types/core-model"
 import { CORE_ROLES } from "../types/core-model"
 import { normalizeVisibility } from "./core-model/visibility"
 import { normalizeDomain, organizationNameKey } from "./core-model/identity"
-import { DuplicateError, type NewOrganization } from "./core-model/service"
+import { normalizeArchivedMark } from "./core-model/lookup-mark"
+import { DuplicateError, lookupMarkRefusal, type NewOrganization } from "./core-model/service"
 import { asStringArray, domainClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
 
 // Organizations (the core model). One per website domain, claimed in `crm_org_domains` in the same transaction
@@ -46,6 +47,8 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Organizatio
     legacy_refs: Array.isArray(raw.legacy_refs) ? (raw.legacy_refs as LegacyRef[]) : [],
     supersedes: Array.isArray(raw.supersedes) ? asStringArray(raw.supersedes) : undefined,
     merged_into: str(raw.merged_into),
+    // The Lookup mark (TSK-117). An unreadable one reads as none: a half-written mark never hides a record.
+    archived: normalizeArchivedMark(raw.archived),
     created_at: toIsoString(raw.created_at),
     updated_at: toIsoString(raw.updated_at),
   }
@@ -118,6 +121,22 @@ export async function createOrganization(input: NewOrganization): Promise<Organi
   if (listCache && created) listCache = { data: [...listCache.data, created], ts: listCache.ts }
   else invalidateOrganizations()
   return created
+}
+
+/**
+ * Set or clear an Organization's Lookup mark (TSK-117), in one transaction on its own read (lookupMarkRefusal). Its
+ * domain claim stays, so no second Organization can take the domain while it is in the Lookup.
+ */
+export async function setOrganizationLookupMark(id: string, mark: LookupMark | null): Promise<void> {
+  const db = getDb()
+  const ref = db.collection(COLLECTION).doc(id)
+  const now = new Date().toISOString()
+  await db.runTransaction(async (tx) => {
+    const cur = await tx.get(ref)
+    lookupMarkRefusal(cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null, mark)
+    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, updated_at: now })
+  })
+  invalidateOrganizations()
 }
 
 /** Update fields. A new domain is claimed (and refused if another Organization holds it). */

@@ -10,6 +10,7 @@ import type { CoreBundle } from "./adapters"
 import { mergeConsent } from "./consent"
 import { normalizeEmail, organizationNameKey } from "./identity"
 import { affiliationRoleForDomain, asShown } from "./own-company"
+import { isInLookup } from "./lookup-mark"
 
 export interface CoreView {
   people: Person[]
@@ -108,7 +109,9 @@ export function assembleCoreView(stored: CoreBundle, adapted: CoreBundle[], tria
   const indexOrg = (o: Organization) => {
     if (o.domain) byDomain.set(o.domain, o.id)
     const k = organizationNameKey(o.name)
-    if (k && !byName.has(k)) byName.set(k, o.id)
+    // A company in the Lookup (TSK-117) is matched by its domain only, never by name: a lead's or client's company
+    // that merely shares a name with one (most were made from the phone's notes) must not vanish into it.
+    if (k && !byName.has(k) && !isInLookup(o)) byName.set(k, o.id)
   }
   for (const o of stored.organizations) {
     if (o.merged_into) {
@@ -206,7 +209,12 @@ export function assembleCoreView(stored: CoreBundle, adapted: CoreBundle[], tria
  * arrival, so it is never in the inbox; a reply that comes back is.
  */
 export function inboxOf(view: CoreView): Activity[] {
-  return view.activities.filter((a) => !a.triaged && a.email?.direction !== "sent")
+  return view.activities.filter(isInboxArrival)
+}
+
+/** An activity still waiting in the inbox: not triaged, and not mail 434 sent. */
+export function isInboxArrival(a: Pick<Activity, "triaged" | "email">): boolean {
+  return !a.triaged && a.email?.direction !== "sent"
 }
 
 /**

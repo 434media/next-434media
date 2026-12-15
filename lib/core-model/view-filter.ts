@@ -1,8 +1,10 @@
-// The visibility filter over a whole core view. Pure (no Firestore), so it is tested directly
-// (lib/__tests__/core-model-personal.test.ts); lib/core-model/read.ts applies it to every read.
+// The visibility filter over a whole core view, and the Lookup's. Pure (no Firestore), so it is tested directly
+// (lib/__tests__/core-model-personal.test.ts, lib/__tests__/core-model-lookup.test.ts); lib/core-model/read.ts applies
+// it to every read.
 
 import type { AdminRole } from "@/lib/session-cookie"
-import type { CoreView } from "./assemble"
+import { isInboxArrival, type CoreView } from "./assemble"
+import { isInLookup } from "./lookup-mark"
 import { canSee, type VisibilityViewer } from "./visibility"
 
 export interface Viewer extends VisibilityViewer {
@@ -13,14 +15,70 @@ export interface Viewer extends VisibilityViewer {
 }
 
 /**
- * The part of a view a viewer may see. People and Organizations they may not see are removed, with every link and
- * activity that touches them; an activity is also removed on its own visibility (a phone arrival not yet linked to
- * anyone is `private`). Pure, so it is tested without Firestore. Every read of the core model, by a route, the
- * connector or an agent, goes through this.
+ * The part of a view a viewer may see, as the CRM. People and Organizations they may not see are removed, with every
+ * link and activity that touches them; an activity is also removed on its own visibility (a phone arrival not yet
+ * linked to anyone is `private`). Pure, so it is tested without Firestore. Every read of the core model, by a route,
+ * the connector or an agent, goes through this.
+ *
+ * Records in the Lookup (TSK-117) are left out too, failing closed in this one place: a marked Person or Organization,
+ * its links, and its history. Two things are kept, so nothing new is ever hidden:
+ *   - an arrival still waiting in the inbox from a marked Person stays, unlinked from them and flagged `in_lookup`. A
+ *     person decides it: saving or promoting it is refused until someone restores the sender (lib/core-model/service.ts
+ *     ensurePerson); dismissing it is allowed;
+ *   - an activity of a Person who stays in the CRM keeps its place on their timeline when the Organization it names is
+ *     in the Lookup; only that Organization is unlinked from it.
  */
 export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
-  const people = view.people.filter((p) => canSee(p, viewer))
-  const organizations = view.organizations.filter((o) => canSee(o, viewer))
+  const people = view.people.filter((p) => canSee(p, viewer) && !isInLookup(p))
+  const organizations = view.organizations.filter((o) => canSee(o, viewer) && !isInLookup(o))
+  const hiddenPeople = new Set(view.people.filter((p) => !canSee(p, viewer)).map((p) => p.id))
+  const hiddenOrgs = new Set(view.organizations.filter((o) => !canSee(o, viewer)).map((o) => o.id))
+  const hiddenAddresses = new Set(view.people.filter((p) => !canSee(p, viewer)).flatMap((p) => p.emails))
+  const lookupPeople = new Set(view.people.filter((p) => canSee(p, viewer) && isInLookup(p)).map((p) => p.id))
+  const lookupOrgs = new Set(view.organizations.filter((o) => canSee(o, viewer) && isInLookup(o)).map((o) => o.id))
+  const activities: T["activities"] = []
+  for (const a of view.activities) {
+    if (!canSee(a, viewer)) continue
+    if (a.person_id && hiddenPeople.has(a.person_id)) continue
+    if (a.organization_id && hiddenOrgs.has(a.organization_id)) continue
+    let shown = a
+    if (a.person_id && lookupPeople.has(a.person_id)) {
+      // History goes with the Person to the Lookup; a waiting arrival stays in the inbox, unlinked and flagged.
+      if (!isInboxArrival(a)) continue
+      shown = { ...shown, person_id: undefined, in_lookup: true }
+    }
+    if (shown.organization_id && lookupOrgs.has(shown.organization_id)) {
+      if (!shown.person_id && !shown.in_lookup && !isInboxArrival(shown)) continue
+      shown = { ...shown, organization_id: undefined }
+    }
+    activities.push(shown.email ? redactHiddenAddresses(shown, hiddenAddresses) : shown)
+  }
+  return {
+    ...view,
+    people,
+    organizations,
+    affiliations: view.affiliations.filter(
+      (a) =>
+        !hiddenPeople.has(a.person_id) &&
+        !hiddenOrgs.has(a.organization_id) &&
+        !lookupPeople.has(a.person_id) &&
+        !lookupOrgs.has(a.organization_id),
+    ),
+    activities,
+  }
+}
+
+/**
+ * The Lookup as a viewer may see it (TSK-117): only the records carrying the mark, under the same visibility rules as
+ * the CRM, so the founder's personal entries are his alone. `affiliations` are the links that touch a Lookup record
+ * and whose other end the viewer may see; a link may name a CRM record that is not in this view (look it up in the
+ * CRM view). `activities` are the Lookup records' own history.
+ */
+export function lookupViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
+  const people = view.people.filter((p) => canSee(p, viewer) && isInLookup(p))
+  const organizations = view.organizations.filter((o) => canSee(o, viewer) && isInLookup(o))
+  const lookupPeople = new Set(people.map((p) => p.id))
+  const lookupOrgs = new Set(organizations.map((o) => o.id))
   const hiddenPeople = new Set(view.people.filter((p) => !canSee(p, viewer)).map((p) => p.id))
   const hiddenOrgs = new Set(view.organizations.filter((o) => !canSee(o, viewer)).map((o) => o.id))
   const hiddenAddresses = new Set(view.people.filter((p) => !canSee(p, viewer)).flatMap((p) => p.emails))
@@ -28,12 +86,17 @@ export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
     ...view,
     people,
     organizations,
-    affiliations: view.affiliations.filter((a) => !hiddenPeople.has(a.person_id) && !hiddenOrgs.has(a.organization_id)),
+    affiliations: view.affiliations.filter(
+      (a) =>
+        (lookupPeople.has(a.person_id) || lookupOrgs.has(a.organization_id)) &&
+        !hiddenPeople.has(a.person_id) &&
+        !hiddenOrgs.has(a.organization_id),
+    ),
     activities: view.activities
       .filter(
         (a) =>
           canSee(a, viewer) &&
-          !(a.person_id && hiddenPeople.has(a.person_id)) &&
+          ((a.person_id && lookupPeople.has(a.person_id)) || (!a.person_id && a.organization_id && lookupOrgs.has(a.organization_id))) &&
           !(a.organization_id && hiddenOrgs.has(a.organization_id)),
       )
       .map((a) => (a.email ? redactHiddenAddresses(a, hiddenAddresses) : a)),
@@ -52,4 +115,3 @@ function redactHiddenAddresses<A extends CoreView["activities"][number]>(a: A, h
   if (to.length === a.email.to.length && cc.length === a.email.cc.length) return a
   return { ...a, email: { ...a.email, to, cc } }
 }
-
