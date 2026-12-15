@@ -243,16 +243,20 @@ test("registration: a passkey on any host blocks a first passkey on another host
   refused(await finishRegistration(store, c.challengeId, input, elsewhere, { ...ctx(), steppedUp: false }), "a passkey exists: confirm with it first")
 })
 
-test("registration is refused without user verification, with a mismatched credential id, or a weak key", async () => {
+test("registration is refused without user verification, with a mismatched credential id, or a key that does not match its algorithm", async () => {
   const store = new MemoryStore()
   const device = new Authenticator()
   const c1 = await beginChallenge(store, "register", ctx())
   refused(await finishRegistration(store, c1.challengeId, device.register(c1.challenge, { flags: 0x01 }), RP, { ...ctx(), steppedUp: false }), "user not verified")
   const c2 = await beginChallenge(store, "register", ctx())
   refused(await finishRegistration(store, c2.challengeId, { ...device.register(c2.challenge), credentialId: b64u(randomBytes(32)) }, RP, { ...ctx(), steppedUp: false }), "credential id does not match")
+  // A key that does not match its algorithm: a P-384 key, or an RSA key, declared as ES256 (P-256 only).
+  const p384 = generateKeyPairSync("ec", { namedCurve: "P-384" }).publicKey.export({ type: "spki", format: "der" })
   const c3 = await beginChallenge(store, "register", ctx())
-  const weak = generateKeyPairSync("rsa", { modulusLength: 1024 }).publicKey.export({ type: "spki", format: "der" })
-  refused(await finishRegistration(store, c3.challengeId, { ...device.register(c3.challenge), publicKey: weak, alg: ALGORITHMS.RS256 }, RP, { ...ctx(), steppedUp: false }), "unsupported key")
+  refused(await finishRegistration(store, c3.challengeId, { ...device.register(c3.challenge), publicKey: p384, alg: ALGORITHMS.ES256 }, RP, { ...ctx(), steppedUp: false }), "unsupported key")
+  const rsa = new Authenticator(ALGORITHMS.RS256)
+  const c4 = await beginChallenge(store, "register", ctx())
+  refused(await finishRegistration(store, c4.challengeId, { ...device.register(c4.challenge), publicKey: rsa.spki, alg: ALGORITHMS.ES256 }, RP, { ...ctx(), steppedUp: false }), "unsupported key")
   assert.equal(store.passkeys.size, 0)
 })
 
