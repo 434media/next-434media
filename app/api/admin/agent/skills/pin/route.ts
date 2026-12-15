@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -45,6 +46,8 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const auth = await requireFounder("POST /api/admin/agent/skills/pin")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const step = await requireFounderStepUp("skill-pin", "POST /api/admin/agent/skills/pin")
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   let body: { skill?: unknown; ref?: unknown; model?: unknown }
   try {
     body = await req.json()
@@ -105,6 +108,8 @@ export async function POST(req: Request) {
 export async function DELETE(req: Request) {
   const auth = await requireFounder("DELETE /api/admin/agent/skills/pin")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const step = await requireFounderStepUp("skill-pin", "DELETE /api/admin/agent/skills/pin")
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const skill = new URL(req.url).searchParams.get("skill")
   if (!(UNPINNABLE as readonly (string | null)[]).includes(skill)) return NextResponse.json({ error: `Only ${UNPINNABLE.join(", ")} can be unpinned` }, { status: 400 })
   const [{ AGENT_SKILLS_COLLECTION }, { getDb }] = await Promise.all([import("@/lib/agent/intake"), import("@/lib/firebase-admin")])

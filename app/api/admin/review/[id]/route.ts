@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -26,6 +27,11 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
   if (!decision) return NextResponse.json({ error: "decision must be approved or rejected" }, { status: 400 })
   if (typeof body.shownHash !== "string" || typeof body.reasonCode !== "string" || typeof body.reason !== "string") {
     return NextResponse.json({ error: "shownHash, reasonCode and reason are required" }, { status: 400 })
+  }
+  // An approval sends, now or at its time, so it needs Touch ID too (TSK-114, H8; Q2). A rejection stays one click.
+  if (decision === "approved") {
+    const step = await requireFounderStepUp("send", "POST /api/admin/review/[id]")
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   }
   const { decideApproval, sendApproval, closeArrivalLive } = await import("@/lib/agent/review-server")
   const { ApprovalBlocked } = await import("@/lib/send-approval")
