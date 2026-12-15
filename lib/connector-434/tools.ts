@@ -14,11 +14,15 @@
  * never served on the connector. With the brand-content-production skill's tool comes `read_brand_profile`, a read of a
  * brand's published profile (lib/connector-434/brand-profile.ts; founder, 2026-12-04), and with no other.
  *
- * The Ask panel's tools (V1 item 4, Ask panel slice 1; founder approval 2026-11-18) live here too, so there is one
- * list for the panel, outside assistants and, at item 7, Slack: a person who holds `admin-ask` is offered them, and
- * nobody else is. Each declares its engine class (lib/engine/tool-policy.ts). At most ASK_TOOL_LIMIT tools in slice 1;
- * each new one needs a build-sequence line. The MCP route registers only the context tool for now (its handler loop
- * skips the rest), so these reach no outside assistant until the connector's door opens (SEC-1 to SEC-5).
+ * The Ask panel's tools (V1 item 4, Ask panel slice 1; founder approval 2026-11-18) live here too: `toolsFor` is the
+ * panel's list, offered to a holder of `admin-ask` and nobody else. Each declares its engine class
+ * (lib/engine/tool-policy.ts). At most ASK_TOOL_LIMIT tools in slice 1; each new one needs a build-sequence line. They
+ * are never served on the connector: its list is `connectorToolsFor`, which leaves them out. (The connector's door
+ * opened when SEC-1 to SEC-5 closed, 2026-11-18; that changed nothing here.)
+ *
+ * The task tools (TASK_TOOLS; To do hand-off fix, the founder's "Approve", 2026-12-14) join the working tools only while
+ * the published Chief of Staff is at least TASK_TOOLS_FLOOR (lib/connector-434/work.ts), with the new inputs on
+ * my_open_tasks and create_task; hand_task_to_teammate is offered to the founder's sign-in alone.
  *
  * Pure.
  */
@@ -56,6 +60,8 @@ export interface Tool434 {
   readOnly: boolean
   /** The engine class (lib/engine/tool-policy.ts): what a run at a given level may call. */
   class: ToolClass
+  /** Whether the tool may change who holds a record, so an assistant asks before calling it (MCP destructiveHint). */
+  destructive?: boolean
 }
 
 export const CONTEXT_TOOL: Tool434 = {
@@ -199,6 +205,45 @@ export const WORK_TOOLS: Tool434[] = [
   },
 ]
 
+/**
+ * my_open_tasks and create_task as described from TASK_TOOLS_FLOOR: the same tools, with the inputs and fields that come
+ * with it. Below the floor the descriptions above are served and the new inputs are refused.
+ */
+export const WORK_TOOLS_AT_FLOOR: Record<string, string> = {
+  my_open_tasks: "Your own open CRM tasks (for the founder, also the Polí and security rows on his To do): reference (TSK-142), title, description, status, priority, due date, source, whether a draft is saved, latest_note (the newest note: text, author, time, or null), next_owner (who acts next: an agent by its skill id, someone outside 434, or null for the task's owner), web_links (the task's record links) and opportunity (the linked opportunity's id and OPP reference, or null). A note saying who holds the task, or how far it has got, is in latest_note and not in the description: read it before offering to act on a task, and do not offer to fix or chase an item someone already holds. Also can_send: whether you may send email for the person now; and deferred: how many of their tasks are deferred (not open, so not listed): say so when it is not 0. The tasks come in pages, earliest due first and undated last: total_open is how many open tasks the person has, returned how many this response holds, and left_out how many it does not. While next_cursor is present, call again with cursor set to it (and the same next_owner filter), and keep going until there is no next_cursor: read every page before writing a brief, counting open tasks or saying an item has no task. next_owner filters to the tasks whose next owner is { kind: \"owner\" }, { kind: \"person\" } or { kind: \"agent\", agent: <skill id> }; the counts are then that list's only. Give a ref to read one task whole, whatever its status: the full description, its description_hash (give it to update_task to replace the description) and its notes, newest first. Read this before creating tasks, so you never create a second task for an item that already has one, and immediately before every send: never send while can_send is false (Stop all, or Chief of Staff off).",
+  create_task: "Create one CRM task assigned to you, for an item that needs your decision or action. Returns its reference (TSK-). Give skill_version: the version skill_chief_of_staff returned (any other version, or none, is refused), and assistant: your skill id. When the item has one, give a source_key (e.g. the email thread id), so the same item is never raised twice. next_owner says who acts next when it is not you: { kind: \"agent\", agent: <skill id> } or { kind: \"person\", name, person_id? } for someone outside 434 (never a teammate). web_links are the task's https record links (Gmail, Google Docs, Drive or Calendar, GitHub, claude.ai, 434media.com, vercel.com; at most 10). Cannot assign anyone else, send or change anything else.",
+}
+
+/**
+ * The task tools (To do hand-off fix; the founder's "Approve", 2026-12-14), offered with the working tools while the
+ * published Chief of Staff is at least TASK_TOOLS_FLOOR. Each acts on the caller's own tasks; every change is logged
+ * with its value before and can be undone for two minutes. HAND_TASK_TOOL is the founder's alone.
+ */
+export const TASK_TOOLS: Tool434[] = [
+  {
+    name: "update_task",
+    title: "Update a task",
+    description: "Change one of your own CRM tasks, by its reference (TSK-142): due_date (a real date, never cleared), next_owner (who acts next; null for you), status (not_started, in_progress, blocked or deferred: to complete it use close_task), priority, title, description (the whole text; give the description_hash my_open_tasks returned when you read the task with ref), web_links (the full list of https record links; [] removes them), opportunity (an OPP- reference, or \"\" to remove it) and brand. Give at least one. A note (why) is kept on the task as your comment, and is required to defer a task or to reopen a closed one by giving it a status; a task whose reply was sent is never reopened. Owners, deal fields and comments are not changed here, and any field not listed is refused by name. Returns each field before and after, and an edit_id to pass to undo_task_edit within two minutes. It sends nothing. Give skill_version: the version skill_chief_of_staff returned, and assistant: your skill id.",
+    readOnly: false,
+    class: "write",
+  },
+  {
+    name: "undo_task_edit",
+    title: "Undo a task change",
+    description: "Put back a change update_task or hand_task_to_teammate made, by the edit_id it returned: within two minutes, by the person who made it (or the founder), once, and not when the field has changed again since. After two minutes, change the field back with update_task. Give skill_version: the version skill_chief_of_staff returned, and assistant: your skill id.",
+    readOnly: false,
+    class: "write",
+  },
+  {
+    name: "hand_task_to_teammate",
+    title: "Hand a task to a teammate",
+    description: "The founder only. Hand one of his own open tasks (not a Polí or security row) to one active teammate, by name as the roster has it; the teammate then acts next. Only when he has said so in this conversation: give founder_approval, his words quoted exactly. Kept on the task as a comment quoting him, and can be undone for two minutes with undo_task_edit. It sends nothing. Give skill_version: the version skill_chief_of_staff returned, and assistant: your skill id.",
+    readOnly: false,
+    class: "write",
+    destructive: true,
+  },
+]
+
 /** A catalog skill offered as a tool (lib/connector-434/skills.ts servableSkills). */
 export interface SkillTool434 extends Tool434 {
   skill: string
@@ -243,9 +288,17 @@ export const READ_SKILL_FILE_TOOL: Tool434 = {
   class: "read",
 }
 
-export function connectorToolsFor(caller: Caller434 | null, servable: { name: string; version: string | null; description: string }[] = []): (Tool434 | SkillTool434)[] {
+/**
+ * `opts.taskTools`: the published Chief of Staff is at least TASK_TOOLS_FLOOR (the route reads it), so the task tools
+ * and the new descriptions are offered; `opts.founder`: the caller signs in as the founder, the only one offered the
+ * hand-off. Both default off, so a caller that passes neither gets the list it had before.
+ */
+export function connectorToolsFor(caller: Caller434 | null, servable: { name: string; version: string | null; description: string }[] = [], opts: { taskTools?: boolean; founder?: boolean } = {}): (Tool434 | SkillTool434)[] {
   if (!caller) return []
-  const work = caller.skills.includes(WORK_TOOLS_SKILL) ? WORK_TOOLS : []
+  const tasks = opts.taskTools ? TASK_TOOLS.filter((t) => t.name !== "hand_task_to_teammate" || opts.founder === true) : []
+  const work = !caller.skills.includes(WORK_TOOLS_SKILL) ? []
+    : opts.taskTools ? [...WORK_TOOLS.map((t) => (WORK_TOOLS_AT_FLOOR[t.name] ? { ...t, description: WORK_TOOLS_AT_FLOOR[t.name] } : t)), ...tasks]
+    : WORK_TOOLS
   const reads = caller.owner ? OWNER_READ_TOOLS : []
   const skills = servable
     .filter((s) => caller.skills.includes(s.name))

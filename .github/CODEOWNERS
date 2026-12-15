@@ -109,6 +109,14 @@
 /lib/ask/                                    @434media/founder
 /app/api/admin/ask/                          @434media/founder
 /lib/__tests__/ask-panel.test.ts             @434media/founder
+# To do hand-off fix: permission checks at paths the map did not cover (who may reassign a task, write its system fields,
+# edit or delete a comment, or point a row at a private Person).
+/app/api/admin/crm/tasks/route.ts            @434media/founder
+/app/api/admin/crm/route.ts                  @434media/founder
+/app/api/admin/todo/mine/route.ts            @434media/founder
+/lib/task-comments.ts                        @434media/founder
+/lib/next-owner.ts                           @434media/founder
+/lib/next-owner-server.ts                    @434media/founder
 /lib/agent/                                  @434media/founder
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder

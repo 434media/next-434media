@@ -1819,6 +1819,41 @@ export async function uncompleteUnifiedTask(id: string, newStatus = "in_progress
   return uncompleteTask(id, owner, newStatus)
 }
 
+/**
+ * One comment change on a task, made in a transaction against the comments stored now, so a note written since the
+ * caller loaded the task (an assistant's, say) is never lost. `change` gets the stored array and returns the new one
+ * (lib/task-comments.ts applyCommentOp); whatever it throws aborts the write and is rethrown. Null when no task has the
+ * id. Invalidates as updateUnifiedTask does. Before the migration the task is found where the PUT's field save finds it.
+ */
+export async function changeUnifiedTaskComments<R extends { comments: TaskComment[] }>(
+  id: string,
+  change: (stored: unknown) => R,
+): Promise<{ task: Task; result: R } | null> {
+  let collection: string = UNIFIED_TASKS
+  if (!(await isTaskMigrationCompleted())) {
+    if (await getMasterListItemById(id)) collection = MASTER_LIST_COLLECTION
+    else {
+      const found = await findTaskInAnyCollection(id)
+      if (!found) return null
+      collection = TASK_COLLECTIONS[found.actualOwner]
+    }
+  }
+  const db = getDb()
+  const ref = db.collection(collection).doc(id)
+  const result = await db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    if (!snap.exists) return null
+    const out = change(snap.data()?.comments)
+    tx.update(ref, { comments: out.comments, updated_at: admin.firestore.FieldValue.serverTimestamp() })
+    return out
+  })
+  if (!result) return null
+  invalidateCache(collection)
+  cache.delete("all_tasks_combined")
+  const snap = await ref.get()
+  return { task: { id: snap.id, ...snap.data() } as Task, result }
+}
+
 function legacyOwnerFromAssignee(name: string | undefined): string {
   if (!name) return "teams"
   const map: Record<string, string> = {

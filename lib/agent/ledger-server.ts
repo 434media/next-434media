@@ -22,7 +22,8 @@ export interface AgentTx {
   /**
    * Merges `patch` into the document, leaving every other field as it is (a CRM record's timestamps keep their type).
    * A `null` value removes the field, as the CRM's task updater does. `touchUpdatedAt` stamps `updated_at` with the
-   * server time, as the CRM's own updaters do.
+   * server time, as the CRM's own updaters do. Each named field is replaced whole, never merged key by key: a map
+   * such as `next_owner` or `reply_draft` keeps none of its old keys.
    */
   mergeDoc(collection: string, id: string, patch: Record<string, unknown>, opts?: { touchUpdatedAt?: boolean }): void
   putTask(task: AgentTask): void
@@ -42,7 +43,7 @@ export function firestoreAgentDb(): AgentDb {
   return {
     async run(fn) {
       const { getDb } = await import("../firebase-admin")
-      const { FieldValue } = await import("firebase-admin/firestore")
+      const { FieldValue, FieldPath } = await import("firebase-admin/firestore")
       const db = getDb()
       return db.runTransaction(async (t) => {
         let writing = false
@@ -75,7 +76,9 @@ export function firestoreAgentDb(): AgentDb {
             const data: Record<string, unknown> = plain(patch)
             for (const [k, v] of Object.entries(data)) if (v === null) data[k] = FieldValue.delete()
             if (opts?.touchUpdatedAt) data.updated_at = FieldValue.serverTimestamp()
-            t.set(db.collection(collection).doc(id), data, { merge: true })
+            // `mergeFields` on the top-level names: other fields stay, and each named one is replaced whole. `merge: true`
+            // would merge a map key by key and leave the old value's keys behind.
+            t.set(db.collection(collection).doc(id), data, { mergeFields: Object.keys(data).map((k) => new FieldPath(k)) })
           },
           putTask(task) {
             writing = true

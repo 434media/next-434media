@@ -11,8 +11,9 @@ export async function GET() {
   const auth = await requireAdmin()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
   try {
-    const { readAssignedTasks } = await import("@/lib/core-model/mine-server")
-    return NextResponse.json(await readAssignedTasks(auth.session.email))
+    const [{ readAssignedTasks }, { viewerOf }] = await Promise.all([import("@/lib/core-model/mine-server"), import("@/lib/core-model/route-helpers")])
+    const founder = (await viewerOf(auth.session)).founder === true
+    return NextResponse.json(await readAssignedTasks(auth.session.email, new Date(), { founder }))
   } catch (e) {
     console.error("[GET /api/admin/todo/mine]", e)
     return NextResponse.json({ error: "Your tasks could not be read" }, { status: 500 })
