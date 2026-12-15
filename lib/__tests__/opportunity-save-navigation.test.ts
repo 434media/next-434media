@@ -202,8 +202,10 @@ test("the dashboard's Active Opportunities leaves out archived deals, whatever s
 })
 
 // ---- /api/admin/crm: the quota warning needs a quota error, not an empty store ----
-async function crmDashboard(reads: { clients?: () => Promise<unknown[]>; tasks?: () => Promise<unknown[]> }) {
+async function crmDashboard(reads: { clients?: () => Promise<unknown[]>; tasks?: () => Promise<unknown[]>; viewer?: () => Promise<unknown> }) {
   mockModule("../../lib/auth", { getSession: async () => ({ email: "me@example.com" }), isAuthorizedAdmin: () => true })
+  // A staff member; the founder's rows are an invented founder's (lib/founder-rows.ts).
+  mockModule("../../lib/founder-rows-server", { taskViewerOf: reads.viewer ?? (async () => ({ founder: false, name: "Me", keys: { assignees: ["founder@example.test", "invented founder"] } })) })
   mockModule("../../lib/firestore-crm", {
     getClients: reads.clients ?? (async () => []),
     getOpportunities: async () => [],
@@ -213,8 +215,32 @@ async function crmDashboard(reads: { clients?: () => Promise<unknown[]>; tasks?:
   const route = load.resolve("../../app/api/admin/crm/route")
   delete load.cache[route]
   const { GET } = load(route) as { GET: () => Promise<Response> }
-  return await (await GET()).json() as { success?: boolean; warning?: string }
+  return await (await GET()).json() as { success?: boolean; warning?: string; counts?: { tasks: number }; recentActivity?: { id: string }[]; stats?: { tasksOverdue: number } }
 }
+
+test("the dashboard leaves the founder's rows out for staff: counts, overdue, recent activity; unreadable keys show none", async () => {
+  const at = "2026-12-01T00:00:00.000Z"
+  const tasks = async () => [
+    { id: "his", title: "His", assigned_to: "Invented Founder", status: "not_started", due_date: "2026-01-01", updated_at: at },
+    { id: "poli", title: "Polí's", source: "poli", status: "not_started", updated_at: at },
+    { id: "theirs", title: "Theirs", assigned_to: "Me", status: "not_started", due_date: "2026-01-01", updated_at: at },
+  ]
+  const staff = await crmDashboard({ tasks })
+  assert.equal(staff.counts?.tasks, 1)
+  assert.equal(staff.stats?.tasksOverdue, 1)
+  assert.deepEqual(staff.recentActivity?.map((r) => r.id), ["theirs"])
+  const founder = await crmDashboard({ tasks, viewer: async () => ({ founder: true }) })
+  assert.equal(founder.counts?.tasks, 3)
+  const quiet = console.error
+  console.error = () => {}
+  try {
+    const unknown = await crmDashboard({ tasks, viewer: async () => { throw new Error("no founder address") } })
+    assert.equal(unknown.counts?.tasks, 0)
+    assert.ok(unknown.warning, "the page says some data could not be loaded")
+  } finally {
+    console.error = quiet
+  }
+})
 
 test("an empty store is not a quota error", async () => {
   const body = await crmDashboard({})

@@ -78,7 +78,10 @@ export class MemoryAgentDb implements AgentDb {
     for (const w of writes) {
       const key = `${w.collection}/${w.id}`
       const prior = w.kind === "merge" ? ((this.col(w.collection).get(w.id) as Record<string, unknown> | undefined) ?? {}) : {}
-      this.col(w.collection).set(w.id, JSON.parse(JSON.stringify(w.kind === "merge" ? { ...prior, ...(w.data as object) } : w.data)))
+      // As Firestore's mergeDoc: each named field replaced whole, and a null removes it.
+      const merged: Record<string, unknown> = w.kind === "merge" ? { ...prior, ...(w.data as object) } : (w.data as Record<string, unknown>)
+      if (w.kind === "merge") for (const [k, v] of Object.entries(w.data as object)) if (v === null) delete merged[k]
+      this.col(w.collection).set(w.id, JSON.parse(JSON.stringify(merged)))
       this.versions.set(key, (this.versions.get(key) ?? 0) + 1)
     }
     this.commits++

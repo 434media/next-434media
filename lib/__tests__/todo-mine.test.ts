@@ -8,6 +8,7 @@ import assert from "node:assert/strict"
 import { assignedTaskRows, mineTaskRows } from "../core-model/waiting"
 import { defaultAssigneeFilter, isAssignedTo } from "../task-default-filter"
 import { plainServerError, responseError } from "../server-error"
+import { HIDDEN_PERSON_LABEL } from "../next-owner"
 
 const TODAY = "2026-12-08"
 const POLI = { name: "Polí Example", email: "poli@example.test" }
@@ -91,6 +92,43 @@ test("the detail is the description's first non-empty line, capped", () => {
   assert.equal(row.detail, "First line")
   const [long] = assignedTaskRows([doc("e", { title: "E", assigned_to: "Polí Example", status: "to_do", description: "x".repeat(500) })], POLI, new Set(), TODAY)
   assert.equal(long.detail.length, 200)
+})
+
+// The Next pill (To do hand-off fix; the founder's "Approve", 2026-12-14): each row carries who acts next in words,
+// worked out on the server with the viewer's founder flag, or null when the row's owner does (no pill).
+const STAMP = { set_by: "founder", set_at: "2026-12-14T18:00:00.000Z" }
+const nextOf = (next_owner: unknown, viewer?: { founder?: boolean }) =>
+  assignedTaskRows([doc("n", { title: "N", assigned_to: "Polí Example", status: "to_do", ...(next_owner === undefined ? {} : { next_owner }) })], POLI, new Set(), TODAY, viewer)[0].nextOwner
+
+test("Next: an assistant shows by its label, never its id", () => {
+  assert.equal(nextOf({ kind: "agent", agent: "build-coordinator", ...STAMP }), "Coordinator")
+  assert.equal(nextOf({ kind: "agent", agent: "chief-of-staff", ...STAMP }), "Polí")
+  assert.equal(nextOf({ kind: "agent", agent: "finance", ...STAMP }), "finance", "an id with no label shows as itself")
+})
+
+test("Next: someone outside 434 shows by name; a private Person's name only to the founder", () => {
+  assert.equal(nextOf({ kind: "person", name: "Outside Example", ...STAMP }), "Outside Example")
+  const hidden = { kind: "person", name: "Private Example", person_id: "p1", person_private: true, ...STAMP }
+  assert.equal(nextOf(hidden), HIDDEN_PERSON_LABEL, "no viewer flag: hidden")
+  assert.equal(nextOf(hidden, { founder: false }), HIDDEN_PERSON_LABEL)
+  assert.equal(nextOf(hidden, { founder: true }), "Private Example")
+})
+
+test("Next: no next owner, or one that is malformed, is the owner: null, so no pill", () => {
+  assert.equal(nextOf(undefined), null)
+  assert.equal(nextOf({ kind: "owner", ...STAMP }), null)
+  assert.equal(nextOf({ kind: "agent", agent: "build-coordinator" }), null, "unstamped")
+  assert.equal(nextOf("Coordinator"), null)
+})
+
+test("a blocked task is an open row with its status; a deferred one stays off Mine", () => {
+  const rows = assignedTaskRows(
+    [doc("b", { title: "B", assigned_to: "Polí Example", status: "blocked" }), doc("d", { title: "D", assigned_to: "Polí Example", status: "deferred" })],
+    POLI,
+    new Set(),
+    TODAY,
+  )
+  assert.deepEqual(rows.map((r) => [r.id, r.status]), [["b", "blocked"]])
 })
 
 // All tasks on To do (follow-ups from the ADM-5/6 preview test; founder, 2026-12-08: "Build both"): the board starts

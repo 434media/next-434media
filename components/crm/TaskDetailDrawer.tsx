@@ -32,7 +32,8 @@ import {
   formatDate
 } from "./types"
 import type { Task, TaskAttachment, CurrentUser, Brand } from "./types"
-import type { TaskFormData } from "@/hooks/useTaskHandlers"
+import { nextOwnerChoiceOf, type NextOwnerChoice, type TaskFormData } from "@/hooks/useTaskHandlers"
+import { AGENT_LABELS } from "@/lib/next-owner"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { RecordRef } from "./RecordRef"
 import { useSelectRecordWhileOpen } from "@/lib/selected-record"
@@ -164,6 +165,20 @@ export function TaskDetailDrawer({
   // sections (comments, attachments, links, created-by) are only meaningful once
   // the task exists, so they're hidden while creating.
   const isNew = !task.id
+  // Who acts next (lib/next-owner.ts): the owner, an assistant by its skill id, or someone outside 434 by name. The
+  // assistants are offered by id, Polí and Coordinator first; any other one the task already names stays offered.
+  const nextOwner: NextOwnerChoice = formData.next_owner ?? { kind: "owner" }
+  const agentIds = ["chief-of-staff", "build-coordinator"]
+  if (nextOwner.kind === "agent" && !agentIds.includes(nextOwner.agent)) agentIds.push(nextOwner.agent)
+  const ownerLabel = formData.assigned_to && formData.assigned_to !== "Unassigned" ? formData.assigned_to : "Owner"
+  const loadedPerson = nextOwnerChoiceOf(task.next_owner)
+  const pickNextOwner = (value: string) => {
+    const next: NextOwnerChoice =
+      value === "person"
+        ? nextOwner.kind === "person" ? nextOwner : loadedPerson.kind === "person" ? loadedPerson : { kind: "person", name: "" }
+        : value.startsWith("agent:") ? { kind: "agent", agent: value.slice(6) } : { kind: "owner" }
+    onFormChange({ ...formData, next_owner: next })
+  }
   const savedDraft = savedDraftOf((task as unknown as { reply_draft?: unknown }).reply_draft)
   const sent = sentOf((task as unknown as { sent?: unknown }).sent)
 
@@ -296,6 +311,8 @@ export function TaskDetailDrawer({
                     >
                       <option value="not_started">Not Started</option>
                       <option value="in_progress">In Progress</option>
+                      <option value="blocked">Blocked</option>
+                      <option value="deferred">Deferred</option>
                       <option value="to_do">To Do</option>
                       <option value="ready_for_review">Ready for Review</option>
                       <option value="completed">Completed</option>
@@ -526,6 +543,46 @@ export function TaskDetailDrawer({
                       </div>
                     </div>
                   </div>
+
+                  {/* Next owner: who moves this next. Saved with the drawer's other fields, only when changed; offered
+                      once the task exists. A teammate is not offered: handing a row to one is the founder's call. */}
+                  {!isNew && (
+                    <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div>
+                        <label htmlFor="task-next-owner" className="block text-xs font-medium text-neutral-500 mb-1.5">Next owner</label>
+                        <select
+                          id="task-next-owner"
+                          value={nextOwner.kind === "agent" ? `agent:${nextOwner.agent}` : nextOwner.kind}
+                          onChange={(e) => pickNextOwner(e.target.value)}
+                          className="w-full px-3 py-2 rounded-lg bg-neutral-50 border border-neutral-200 text-sm text-neutral-900 focus:outline-none focus:border-neutral-400 focus:bg-white"
+                        >
+                          <option value="owner">{ownerLabel}</option>
+                          {agentIds.map((id) => (
+                            <option key={id} value={`agent:${id}`}>{AGENT_LABELS[id] ?? id}</option>
+                          ))}
+                          <option value="person">Someone else</option>
+                        </select>
+                      </div>
+                      {nextOwner.kind === "person" && (
+                        <div>
+                          <label htmlFor="task-next-owner-name" className="block text-xs font-medium text-neutral-500 mb-1.5">Their name</label>
+                          <input
+                            id="task-next-owner-name"
+                            type="text"
+                            value={nextOwner.name}
+                            maxLength={80}
+                            // A typed name is its own: it no longer points at the People record the old name did.
+                            onChange={(e) => onFormChange({ ...formData, next_owner: { kind: "person", name: e.target.value } })}
+                            className="w-full px-3 py-2 rounded-lg bg-neutral-50 border border-neutral-200 text-sm text-neutral-900 placeholder-neutral-400 focus:outline-none focus:border-neutral-400 focus:bg-white"
+                            placeholder="First and last name"
+                          />
+                          <p className="mt-1 text-xs text-neutral-500">
+                            {nextOwner.person_id ? "Linked to their People record. Changing the name removes the link." : "A name, 2 to 80 characters."}
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               </div>
 

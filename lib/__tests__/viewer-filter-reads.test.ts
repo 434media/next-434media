@@ -14,7 +14,11 @@
  * fails too, so the list stays exact. The test reads source text: a file that calls a helper once passes even if
  * another of its reads is unfiltered, so a reviewer still reads the diff.
  *
- * Not yet in scope: crm_tasks, which joins when its own viewer filter lands (TSK-113).
+ * To do rows (crm_tasks) are held to the same rule since their viewer filter landed (TSK-113, next-434media#414): a
+ * route, connector tool or Ask tool that reads tasks from lib/firestore-crm or the crm_tasks collection must pass them
+ * through maySeeTask or visibleTasks (lib/founder-rows.ts), or Ask's taskByRefFor and tasksMatching built on them. Those
+ * carry the founder-row rule with its two exceptions, the row's creator and his named next owner, so this test only
+ * checks that the filter is applied; lib/__tests__/founder-rows.test.ts checks what it decides.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -32,8 +36,16 @@ const UNFILTERED_CALL =
 const VIEWER_HELPER = /\b(getVisibleCoreView|rebuildVisibleCoreView|filterViewFor|visibleOnly|canSee)\s*\(/
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*)["']([^"']+)["']/g
 
+/** The task store: lib/firestore-crm's task reads, or the crm_tasks collection named directly. */
+const TASK_MODULE = /(?:^|\/)firestore-crm$/
+const TASK_CALL = /\b(getTasks|getTaskById|findTaskInAnyCollection|getAllTasks|getUnifiedTasks|getTaskByRef|getUnifiedTaskById)\s*\(/
+const TASK_COLLECTION = /["']crm_tasks["']/
+const TASK_HELPER = /\b(maySeeTask|visibleTasks|taskByRefFor|tasksMatching)\s*\(/
+
 /** Files that read the store without the filter, and why that is right. Keyed by path from the repository root. */
 const ALLOWED: Record<string, string> = {}
+/** Files that read tasks without the founder-row filter, and why that is right. */
+const ALLOWED_TASKS: Record<string, string> = {}
 
 function walk(dir: string): string[] {
   if (!existsSync(dir)) return []
@@ -71,15 +83,23 @@ function inScope(): string[] {
   return [...set].map((p) => relative(ROOT, p).split(sep).join("/")).sort()
 }
 
-function importsUnfiltered(src: string): boolean {
-  for (const m of src.matchAll(SPECIFIER)) if (UNFILTERED_MODULE.test(m[1].replace(/^@\//, ""))) return true
+function importsFrom(src: string, module: RegExp): boolean {
+  for (const m of src.matchAll(SPECIFIER)) if (module.test(m[1].replace(/^@\//, ""))) return true
   return false
 }
+const importsUnfiltered = (src: string) => importsFrom(src, UNFILTERED_MODULE)
+const readsTasks = (src: string) => (importsFrom(src, TASK_MODULE) && TASK_CALL.test(src)) || TASK_COLLECTION.test(src)
 
-type Read = { file: string; unfiltered: boolean; filtered: boolean }
+type Read = { file: string; unfiltered: boolean; filtered: boolean; tasks: boolean; tasksFiltered: boolean }
 const READS: Read[] = inScope().map((file) => {
   const src = readFileSync(join(ROOT, file), "utf8")
-  return { file, unfiltered: importsUnfiltered(src) && UNFILTERED_CALL.test(src), filtered: VIEWER_HELPER.test(src) }
+  return {
+    file,
+    unfiltered: importsUnfiltered(src) && UNFILTERED_CALL.test(src),
+    filtered: VIEWER_HELPER.test(src),
+    tasks: readsTasks(src),
+    tasksFiltered: TASK_HELPER.test(src),
+  }
 })
 
 test("the scan finds the reads it is meant to judge", () => {
@@ -108,6 +128,26 @@ test("the patterns see a filtered read and an unfiltered one", () => {
   const dynamic = `const { getPerson } = await import("../firestore-people")\nconst p = await getPerson(id)\nif (!canSee(p, viewer)) return`
   assert.ok(importsUnfiltered(dynamic) && VIEWER_HELPER.test(dynamic))
   assert.ok(!importsUnfiltered(`import { getPerson } from "@/lib/firestore-crm"`))
+})
+
+test("every task read in a route, connector or Ask tool applies the founder-row filter (TSK-113)", () => {
+  assert.ok(READS.filter((r) => r.tasks).length >= 4, "no task reads found: the patterns are stale")
+  const offenders = READS.filter((r) => r.tasks && !r.tasksFiltered && !(r.file in ALLOWED_TASKS)).map((r) => r.file)
+  assert.deepEqual(offenders, [], "pass the tasks through maySeeTask or visibleTasks (lib/founder-rows.ts), or list the file in ALLOWED_TASKS with a reason")
+  for (const [file, reason] of Object.entries(ALLOWED_TASKS)) {
+    const r = READS.find((x) => x.file === file)
+    assert.ok(r && r.tasks && !r.tasksFiltered, `${file}: no longer an unfiltered task read; remove the entry`)
+    assert.ok(reason.length > 10, `${file}: give a reason`)
+  }
+})
+
+test("the task patterns see a filtered task read and an unfiltered one", () => {
+  const unfiltered = `import { getUnifiedTasks } from "@/lib/firestore-crm"\nreturn getUnifiedTasks()`
+  assert.ok(readsTasks(unfiltered) && !TASK_HELPER.test(unfiltered))
+  const filtered = `import { getAllTasks } from "@/lib/firestore-crm"\nreturn visibleTasks(await getAllTasks(), viewer)`
+  assert.ok(readsTasks(filtered) && TASK_HELPER.test(filtered))
+  assert.ok(readsTasks(`const CRM_TASKS = "crm_tasks"`))
+  assert.ok(!readsTasks(`import { getPerson } from "@/lib/firestore-crm"\nawait getPerson(id)`))
 })
 
 test("the server-action scan reads the directive after leading comments, and nothing else", () => {

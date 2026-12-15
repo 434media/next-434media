@@ -32,6 +32,30 @@ export const POLI_SOURCE = "poli"
  * never routes it, as with its own.
  */
 export const SECURITY_SOURCE = "security-check"
+
+/**
+ * Who closes a security row (TSK-115; founder, 2026-12-15, "Yes, build it"): the daily security check, once the fix is
+ * confirmed (Security Policy 4.4; TSK-94), or the founder by hand in the admin's task drawer. No agent path does. The 434
+ * connector's close_task and log_sent_email, Slack's `done`, and the Ask panel's task edit and its Undo all refuse to
+ * complete or defer an open one; the connector's update_task already lets it take next_owner only. The check writes to
+ * Firestore directly (434-context `04 Build/security_closed_loop.py`), never through any of these, so this never stops
+ * it, and the drawer's task route does not use it.
+ */
+export const SECURITY_ROW_CLOSERS = "the daily security check closes it once the fix is confirmed, or the founder closes it by hand in the admin's task drawer"
+/** The refusal every agent path gives, in the same words. */
+export const SECURITY_CLOSE_REFUSAL = `That is a security-check row: ${SECURITY_ROW_CLOSERS}. No assistant closes it, even with a note: leave it open and tell the founder. Nothing was written.`
+/** Whether a task is a security-check row. */
+export const isSecurityRow = (task: Record<string, unknown> | null | undefined): boolean => String(task?.source ?? "") === SECURITY_SOURCE
+/**
+ * Whether writing `status` would take an open security row off the founder's To do: to completed, or to deferred (a
+ * deferred row leaves To do's list as a completed one does). A row already closed, any other status, or any other
+ * task: false.
+ */
+export function closesSecurityRow(task: Record<string, unknown> | null | undefined, status: unknown): boolean {
+  if (!task || !isSecurityRow(task) || CLOSED.has(String(task.status ?? ""))) return false
+  return status === "completed" || status === "deferred"
+}
+
 /** A security row links only to a line of the security log in 434-context, at a commit. */
 const SECURITY_LINK = /^https:\/\/github\.com\/434media\/434-context\/blob\/[0-9a-f]{7,40}\/05%20Run%20Logs\/security\/434_Security_Log\.md#L\d+$/
 const SEVERITY = new Set(["critical", "high", "medium", "low"])
