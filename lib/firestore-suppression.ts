@@ -64,6 +64,36 @@ export async function suppressionReason(email: string): Promise<string | null> {
   return typeof reason === "string" && reason.trim() ? reason.trim() : "unknown"
 }
 
+/**
+ * Records what Mailchimp answered when the opt-out was written there (lib/mailchimp-opt-out.ts). Merged onto the
+ * suppression, so its reason and time stand.
+ */
+export async function recordMailchimpOptOut(email: string, outcome: string): Promise<void> {
+  const e = email.toLowerCase().trim()
+  if (!e) return
+  await getDb()
+    .collection(COLLECTION)
+    .doc(e)
+    .set({ mailchimp_opt_out: { outcome, at: new Date().toISOString() } }, { merge: true })
+}
+
+/**
+ * Suppressions with this reason whose opt-out is not settled in Mailchimp (no recorded outcome, or one to retry),
+ * oldest first, each with the suppression's time.
+ */
+export async function suppressionsAwaitingMailchimpOptOut(
+  reason: string,
+  settled: (outcome: unknown) => boolean,
+): Promise<Array<{ email: string; since: string }>> {
+  const snap = await getDb().collection(COLLECTION).where("reason", "==", reason).get()
+  return snap.docs
+    .map((d) => d.data())
+    .filter((r) => !settled(r.mailchimp_opt_out?.outcome))
+    .map((r) => ({ email: String(r.email ?? "").toLowerCase().trim(), since: String(r.ts ?? "") }))
+    .filter((r) => r.email)
+    .sort((a, b) => a.since.localeCompare(b.since))
+}
+
 export async function isSuppressed(email: string): Promise<boolean> {
   const doc = await getDb().collection(COLLECTION).doc(email.toLowerCase().trim()).get()
   return doc.exists
