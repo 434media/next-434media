@@ -35,7 +35,7 @@
  */
 import { createHash } from "node:crypto"
 import { parseRef } from "../record-refs"
-import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SECURITY_SOURCE } from "../agent/poli"
+import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SECURITY_CLOSE_REFUSAL, SECURITY_ROW_CLOSERS, SECURITY_SOURCE, closesSecurityRow } from "../agent/poli"
 import { BRANDS } from "../../components/crm/types"
 import { ASSISTANT_IDS, RESERVED_AGENT_IDS, agentLabel, nextOwnerForViewer, normalizeNextOwner, type AssistantId, type NextOwner } from "../next-owner"
 import { wrappedLinks } from "./draft-rules"
@@ -752,13 +752,18 @@ export function sentMark(c: CheckedSent, actor: string, activity: string): SentM
 
 /**
  * Whether this task may take this send: the caller's own task, open; or already completed by this very send (then the
- * call is a repeat and nothing changes). Returns "repeat" for the second case.
+ * call is a repeat and nothing changes). Returns "repeat" for the second case. Never an open security-check row, even
+ * one assigned to the caller: logging a send completes the task, and only the security check or the founder closes that
+ * row (TSK-115). The email is then stored with log_email instead.
  */
 export function sentRefusal(task: Record<string, unknown> | null, assignee: string, messageId: string): WorkRefused | "repeat" | null {
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   if (String(task.assigned_to ?? "").trim().toLowerCase() !== assignee.trim().toLowerCase()) return new WorkRefused("That task is not assigned to you.", "not-yours")
   const sent = task.sent as Partial<SentMark> | undefined
   if (sent && sent.message_key === messageKey(messageId)) return "repeat"
+  if (closesSecurityRow(task, "completed")) {
+    return new WorkRefused(`That is a security-check row, and logging a send would complete it: ${SECURITY_ROW_CLOSERS}. The email was not logged against it: store it with log_email, and tell the founder. Nothing was written.`, "security-row")
+  }
   if (!OPEN(task.status)) return new WorkRefused("That task is already closed. The email was not logged against it; tell the person.", "closed")
   return null
 }
@@ -770,6 +775,8 @@ export const canSend = (c: { stopped: boolean; skills: Record<string, string> })
 // Founder, 2026-12-01 ("yes, both"): Polí found "the 434 connector can create tasks but has no tool to close one".
 // Each person closes their own; an admin (CLOSE_ANY_ROLES) closes anyone's. The note is kept on the task as a comment by
 // the person who closed it; the ledger records who, which task, and the note's hash.
+// TSK-115 (founder, 2026-12-15): never an open security-check row, whoever asks. The daily security check closes it once
+// the fix is confirmed, or the founder in the admin's task drawer (lib/agent/poli.ts SECURITY_ROW_CLOSERS).
 
 export interface CloseTaskInput {
   ref: string
@@ -810,10 +817,11 @@ export function isOwnTask(task: Record<string, unknown>, who: Closer): boolean {
   return !!who.founderSources?.includes(String(task.source ?? "")) && !String(task.assigned_to ?? "").trim()
 }
 
-/** Why the caller may not close this task, or null when they may. */
+/** Why the caller may not close this task, or null when they may. An open security-check row: never (TSK-115). */
 export function closeRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   if (!who.admin && !isOwnTask(task, who)) return new WorkRefused("That task is not assigned to you. You can close only your own tasks.", "not-yours")
+  if (closesSecurityRow(task, "completed")) return new WorkRefused(SECURITY_CLOSE_REFUSAL, "security-row")
   if (!OPEN(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
   return null
 }

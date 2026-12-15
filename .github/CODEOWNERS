@@ -109,6 +109,8 @@
 /lib/ask/                                    @434media/founder
 /app/api/admin/ask/                          @434media/founder
 /lib/__tests__/ask-panel.test.ts             @434media/founder
+# TSK-115: who may close a security-check row (the security check, or the founder in the drawer; no agent path).
+/lib/__tests__/security-row-close.test.ts    @434media/founder
 # To do hand-off fix: permission checks at paths the map did not cover (who may reassign a task, write its system fields,
 # edit or delete a comment, or point a row at a private Person).
 /app/api/admin/crm/tasks/route.ts            @434media/founder
