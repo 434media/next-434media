@@ -15,6 +15,7 @@ import type {
   DOC,
   Toast as ToastType,
 } from "../components/crm/types"
+import { sameNextOwner, type NextOwner } from "@/lib/next-owner"
 
 // Task form data shape
 export interface TaskFormData {
@@ -35,6 +36,29 @@ export interface TaskFormData {
   doc: DOC | ""
   client_id: string
   client_name: string
+  /** Who acts next. Sent only when changed, and only these keys: the server stamps who set it and when. */
+  next_owner: NextOwnerChoice
+}
+
+/** The drawer's Next owner, as PUT /api/admin/crm/tasks takes it (lib/next-owner.ts checkNextOwnerInput). */
+export type NextOwnerChoice =
+  | { kind: "owner" }
+  | { kind: "agent"; agent: string }
+  | { kind: "person"; name: string; person_id?: string }
+
+/** A stored value as the drawer's choice. Absent means the owner. Nothing the server stamped is carried. */
+export function nextOwnerChoiceOf(n: NextOwner | undefined | null): NextOwnerChoice {
+  if (n?.kind === "agent" && n.agent) return { kind: "agent", agent: n.agent }
+  if (n?.kind === "person") return { kind: "person", name: n.name ?? "", ...(n.person_id ? { person_id: n.person_id } : {}) }
+  return { kind: "owner" }
+}
+
+type HandOff = Exclude<NextOwnerChoice, { kind: "owner" }>
+
+/** A hand-off as the route takes it: a person's name trimmed, an empty Person link left off. Null: the owner. */
+function handOffOf(c: NextOwnerChoice): HandOff | null {
+  if (c.kind === "person") return { kind: "person", name: c.name.trim(), ...(c.person_id ? { person_id: c.person_id } : {}) }
+  return c.kind === "agent" ? c : null
 }
 
 export const EMPTY_TASK_FORM: TaskFormData = {
@@ -55,7 +79,58 @@ export const EMPTY_TASK_FORM: TaskFormData = {
   doc: "",
   client_id: "",
   client_name: "",
+  next_owner: { kind: "owner" },
 }
+
+/** The form as a task loads into it. Also the baseline a save is compared with, so only what was changed is sent. */
+export function taskFormFromTask(task: Task): TaskFormData {
+  const secondaryAssignees = task.secondary_assigned_to
+    ? Array.isArray(task.secondary_assigned_to)
+      ? task.secondary_assigned_to
+      : [task.secondary_assigned_to]
+    : []
+  return {
+    title: task.title,
+    description: task.description || "",
+    assigned_to: task.assigned_to || "",
+    secondary_assigned_to: secondaryAssignees,
+    brand: task.brand || "",
+    status: task.status,
+    priority: task.priority,
+    due_date: task.due_date || "",
+    notes: task.notes || "",
+    web_links: task.web_links || [],
+    tagged_users: task.tagged_users || [],
+    is_opportunity: task.is_opportunity || false,
+    opportunity_id: task.opportunity_id || "",
+    disposition: task.disposition || "",
+    doc: task.doc || "",
+    client_id: task.client_id || "",
+    client_name: task.client_name || "",
+    next_owner: nextOwnerChoiceOf(task.next_owner),
+  }
+}
+
+/**
+ * The fields the drawer changed, against the task as it loaded. A save sends only these, so a due date or status an
+ * assistant changed after the drawer opened is not silently put back (review M3). Comments never travel here: each is
+ * its own operation. `next_owner` is sent only when who it names changed.
+ */
+export function changedTaskFields(loaded: TaskFormData, current: TaskFormData): Partial<TaskFormData> {
+  const changed: Record<string, unknown> = {}
+  for (const key of Object.keys(current) as (keyof TaskFormData)[]) {
+    if (key === "next_owner") continue
+    const a = loaded[key], b = current[key]
+    const same = Array.isArray(a) || Array.isArray(b) ? JSON.stringify(a ?? []) === JSON.stringify(b ?? []) : a === b
+    if (!same) changed[key] = b
+  }
+  const next = handOffOf(current.next_owner)
+  if (!sameNextOwner(handOffOf(loaded.next_owner), next)) changed.next_owner = next ?? { kind: "owner" }
+  return changed as Partial<TaskFormData>
+}
+
+/** A person's name as the route accepts it: 2 to 80 characters. */
+export const nextOwnerNameOk = (c: NextOwnerChoice) => c.kind !== "person" || (c.name.trim().length >= 2 && c.name.trim().length <= 80)
 
 interface UseTaskHandlersProps {
   tasks: Task[]
@@ -124,30 +199,7 @@ export function useTaskHandlers({
   // Open task modal for editing
   const openTaskModal = (task: Task) => {
     setSelectedTask(task)
-    const secondaryAssignees = task.secondary_assigned_to
-      ? Array.isArray(task.secondary_assigned_to)
-        ? task.secondary_assigned_to
-        : [task.secondary_assigned_to]
-      : []
-    setTaskForm({
-      title: task.title,
-      description: task.description || "",
-      assigned_to: task.assigned_to || "",
-      secondary_assigned_to: secondaryAssignees,
-      brand: task.brand || "",
-      status: task.status,
-      priority: task.priority,
-      due_date: task.due_date || "",
-      notes: task.notes || "",
-      web_links: task.web_links || [],
-      tagged_users: task.tagged_users || [],
-      is_opportunity: task.is_opportunity || false,
-      opportunity_id: task.opportunity_id || "",
-      disposition: task.disposition || "",
-      doc: task.doc || "",
-      client_id: task.client_id || "",
-      client_name: task.client_name || "",
-    })
+    setTaskForm(taskFormFromTask(task))
     setTaskAttachments(task.attachments || [])
     setShowTaskModal(true)
   }
@@ -310,12 +362,15 @@ export function useTaskHandlers({
           if (email !== currentUser?.email && !assigneesToNotify.includes(email)) taggedToNotify.push(email)
         }
 
+        // The create is as it was: the drawer offers Next owner only once the task exists.
+        const { next_owner: _nextOwner, ...createFields } = taskForm
+        void _nextOwner
         const response = await fetch("/api/admin/crm/tasks", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           credentials: "include",
           body: JSON.stringify({
-            ...taskForm,
+            ...createFields,
             created_by: currentUser?.name || currentUser?.email || "Unknown",
             attachments: taskAttachments,
             comments: selectedTask.comments || [],
@@ -358,7 +413,20 @@ export function useTaskHandlers({
 
         setToast({ message: "Task created successfully", type: "success" })
       } else {
-        // Update existing task
+        // Update existing task: only what the drawer changed (changedTaskFields).
+        const changes = changedTaskFields(taskFormFromTask(selectedTask), taskForm)
+        if (changes.next_owner && !nextOwnerNameOk(changes.next_owner)) {
+          setToast({ message: "Name the next owner in 2 to 80 characters.", type: "error" })
+          return
+        }
+        if (Object.keys(changes).length === 0) {
+          setToast({ message: "No changes to save", type: "success" })
+          setShowTaskModal(false)
+          setSelectedTask(null)
+          if (taskOpenedFromLinkedPanel && currentOpportunityForLinked) setShowLinkedTasksPanel(true)
+          setTaskOpenedFromLinkedPanel(false)
+          return
+        }
         const previousPrimaryAssignee = selectedTask.assigned_to
         const previousSecondaryAssignees = Array.isArray(selectedTask.secondary_assigned_to)
           ? selectedTask.secondary_assigned_to
@@ -385,7 +453,7 @@ export function useTaskHandlers({
           credentials: "include",
           body: JSON.stringify({
             id: selectedTask.id,
-            ...taskForm,
+            ...changes,
           }),
         })
         if (!response.ok) throw new Error(await responseError(response, "Couldn't save the task."))
@@ -423,7 +491,7 @@ export function useTaskHandlers({
 
         if (result.reactivated) {
           setToast({ message: "Task reactivated and moved back to active tasks", type: "success" })
-        } else if (result.moved) {
+        } else if (result.moved || result.completed) {
           setToast({ message: "Task marked as completed", type: "success" })
         } else {
           setToast({ message: "Task updated successfully", type: "success" })
@@ -681,7 +749,7 @@ export function useTaskHandlers({
       const result = await response.json()
       if (result.reactivated) {
         setToast({ message: "Task reactivated", type: "success" })
-      } else if (result.moved) {
+      } else if (result.moved || result.completed) {
         setToast({ message: "Task marked as completed", type: "success" })
       } else {
         setToast({ message: "Status updated", type: "success" })
@@ -768,6 +836,39 @@ export function useTaskHandlers({
     }))
   }
 
+  // One comment operation on a saved task. The route applies it to the comments as stored, so a note an assistant added
+  // after the drawer opened survives, and answers with the stored array, which is what the drawer then shows.
+  const sendCommentOp = async (
+    taskId: string,
+    comment: { add: { content: string; mentions: string[] } } | { edit: { comment_id: string; content: string } } | { delete: { comment_id: string } },
+    fallback: string,
+  ): Promise<{ comments: TaskComment[] | null; comment?: TaskComment }> => {
+    const response = await fetch("/api/admin/crm/tasks", {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ id: taskId, comment }),
+    })
+    if (!response.ok) {
+      const reason =
+        response.status === 403 ? "You can change only your own comments." : response.status === 404 ? "That comment is no longer there." : fallback
+      throw new Error(await responseError(response, reason))
+    }
+    const result = await response.json().catch(() => ({}))
+    return {
+      comments: Array.isArray(result?.task?.comments) ? (result.task.comments as TaskComment[]) : null,
+      ...(result?.comment ? { comment: result.comment as TaskComment } : {}),
+    }
+  }
+
+  // The stored comments, on the open drawer and in the list. Only `comments`: the drawer's other fields stay as loaded,
+  // so the next form save still compares against what the drawer opened with.
+  const showStoredComments = (taskId: string, comments: TaskComment[] | null) => {
+    if (!comments) return
+    setSelectedTask(prev => (prev && prev.id === taskId ? { ...prev, comments } : prev))
+    setTasks(prev => prev.map(t => (t.id === taskId ? { ...t, comments } : t)))
+  }
+
   // Add a comment to the task
   const handleAddComment = async () => {
     if (!newComment.trim() || !selectedTask || !currentUser) return
@@ -799,26 +900,20 @@ export function useTaskHandlers({
       mentions,
     }
 
-    const updatedComments = [...(selectedTask.comments || []), comment]
-    const updatedTask = { ...selectedTask, comments: updatedComments }
-    setSelectedTask(updatedTask)
-    setNewComment("")
-
+    // Not saved yet: held here and sent with the create, since nothing can race it.
     if (!selectedTask.id) {
+      setSelectedTask({ ...selectedTask, comments: [...(selectedTask.comments || []), comment] })
+      setNewComment("")
       setToast({ message: "Comment added (will be saved with task)", type: "success" })
       return
     }
 
+    const taskId = selectedTask.id
+    const typed = newComment
+    setNewComment("")
     try {
-      const response = await fetch("/api/admin/crm/tasks", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ id: selectedTask.id, comments: updatedComments }),
-      })
-      if (!response.ok) throw new Error("Failed to save comment")
-
-      setTasks(prev => prev.map(t => t.id === selectedTask.id ? updatedTask : t))
+      const stored = await sendCommentOp(taskId, { add: { content: comment.content, mentions } }, "Couldn't save the comment.")
+      showStoredComments(taskId, stored.comments)
       setToast({ message: "Comment added", type: "success" })
 
       if (mentions.length > 0) {
@@ -827,17 +922,17 @@ export function useTaskHandlers({
           headers: { "Content-Type": "application/json" },
           credentials: "include",
           body: JSON.stringify({
-            taskId: selectedTask.id,
+            taskId,
             taskTitle: selectedTask.title,
-            comment,
+            comment: stored.comment ?? comment,
             mentionedEmails: mentions,
           }),
         }).catch(err => console.error("Failed to send notifications:", err))
       }
-    } catch {
-      console.error("Failed to save comment")
-      setToast({ message: "Failed to save comment", type: "error" })
-      setSelectedTask(selectedTask)
+    } catch (err) {
+      // The words come back, so nothing typed is lost.
+      setNewComment(typed)
+      setToast({ message: err instanceof Error ? err.message : "Couldn't save the comment.", type: "error" })
     }
   }
 
@@ -845,30 +940,19 @@ export function useTaskHandlers({
   const handleDeleteComment = async (commentId: string) => {
     if (!selectedTask || !currentUser) return
 
-    const updatedComments = (selectedTask.comments || []).filter(c => c.id !== commentId)
-    const updatedTask = { ...selectedTask, comments: updatedComments }
-    setSelectedTask(updatedTask)
-
     if (!selectedTask.id) {
+      setSelectedTask({ ...selectedTask, comments: (selectedTask.comments || []).filter(c => c.id !== commentId) })
       setToast({ message: "Comment deleted", type: "success" })
       return
     }
 
+    const taskId = selectedTask.id
     try {
-      const response = await fetch("/api/admin/crm/tasks", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ id: selectedTask.id, comments: updatedComments }),
-      })
-      if (!response.ok) throw new Error("Failed to delete comment")
-
-      setTasks(prev => prev.map(t => t.id === selectedTask.id ? updatedTask : t))
+      const stored = await sendCommentOp(taskId, { delete: { comment_id: commentId } }, "Couldn't delete the comment.")
+      showStoredComments(taskId, stored.comments)
       setToast({ message: "Comment deleted", type: "success" })
-    } catch {
-      console.error("Failed to delete comment")
-      setToast({ message: "Failed to delete comment", type: "error" })
-      setSelectedTask(selectedTask)
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Couldn't delete the comment.", type: "error" })
     }
   }
 
@@ -876,34 +960,24 @@ export function useTaskHandlers({
   const handleEditComment = async (commentId: string, newContent: string) => {
     if (!selectedTask || !currentUser) return
 
-    const updatedComments = (selectedTask.comments || []).map(c =>
-      c.id === commentId
-        ? { ...c, content: newContent, updated_at: new Date().toISOString() }
-        : c
-    )
-    const updatedTask = { ...selectedTask, comments: updatedComments }
-    setSelectedTask(updatedTask)
-
     if (!selectedTask.id) {
+      setSelectedTask({
+        ...selectedTask,
+        comments: (selectedTask.comments || []).map(c =>
+          c.id === commentId ? { ...c, content: newContent, updated_at: new Date().toISOString() } : c
+        ),
+      })
       setToast({ message: "Comment updated", type: "success" })
       return
     }
 
+    const taskId = selectedTask.id
     try {
-      const response = await fetch("/api/admin/crm/tasks", {
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ id: selectedTask.id, comments: updatedComments }),
-      })
-      if (!response.ok) throw new Error("Failed to update comment")
-
-      setTasks(prev => prev.map(t => t.id === selectedTask.id ? updatedTask : t))
+      const stored = await sendCommentOp(taskId, { edit: { comment_id: commentId, content: newContent } }, "Couldn't update the comment.")
+      showStoredComments(taskId, stored.comments)
       setToast({ message: "Comment updated", type: "success" })
-    } catch {
-      console.error("Failed to update comment")
-      setToast({ message: "Failed to update comment", type: "error" })
-      setSelectedTask(selectedTask)
+    } catch (err) {
+      setToast({ message: err instanceof Error ? err.message : "Couldn't update the comment.", type: "error" })
     }
   }
 

@@ -7,6 +7,10 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
+import { founderDecision, founderEmails } from "@/lib/founder-guard"
+import { nextOwnerForViewer } from "@/lib/next-owner"
+import { visibleTasks } from "@/lib/founder-rows"
+import { taskViewerOf } from "@/lib/founder-rows-server"
 import type { OpportunityStage } from "@/types/crm-types"
 
 // Check admin access
@@ -59,11 +63,24 @@ export async function GET() {
         return [] as T[]
       })
     const clients = await orEmpty(getClients({ fresh: true }))
-    const [opportunities, salesReps, allTasks] = await Promise.all([
+    const [opportunities, salesReps, storedTasks] = await Promise.all([
       orEmpty(getOpportunities()),
       orEmpty(getSalesReps({ fresh: true })),
       orEmpty(getAllTasks()),
     ])
+    // A private Person named as a task's next owner is shown by name to the founder only (lib/next-owner.ts).
+    const founder = founderDecision(authResult.session, founderEmails()).allowed
+    // The founder's rows reach no one else (TSK-113): not the counts, not the recent activity. When his rows cannot be
+    // told apart, no task is counted or shown, and the page says some data could not be loaded.
+    const shownTasks = await taskViewerOf(authResult.session).then(
+      (viewer) => visibleTasks(storedTasks, viewer),
+      (err) => {
+        readErrors.push(err)
+        console.error("[GET /api/admin/crm] the founder's rows could not be told apart; no tasks shown:", err)
+        return []
+      },
+    )
+    const allTasks = shownTasks.map((t) => (t.next_owner ? { ...t, next_owner: nextOwnerForViewer(t.next_owner, { founder }) } : t))
     const warning = readErrors.some(isQuotaError)
       ? "Firebase quota exceeded. Data may be incomplete. Please wait a few minutes and refresh."
       : readErrors.length > 0

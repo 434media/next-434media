@@ -6,6 +6,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { decideApproval, editDraft, closeArrivalAfterSend, readPoliRows, type TasksCollection } from "../agent/review-server"
+import { HIDDEN_PERSON_LABEL } from "../next-owner"
 import { POLI_READ_LIMIT } from "../agent/poli-server"
 import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS, sendApprovedEmail } from "../agent/send-email"
 import { createTask, step } from "../agent/ledger-server"
@@ -356,4 +357,22 @@ test("To do: a read that reaches its limit, or fails, says so instead of droppin
   const failed = await readPoliRows(memoryTasks([], { fail: true }))
   assert.deepEqual(failed.rows, [])
   assert.match(String(failed.notice), /could not be read/)
+})
+
+// The Next pill on the Polí, security and draft-on-task rows (To do hand-off fix; the founder's "Approve", 2026-12-14):
+// each carries who acts next in words, worked out on the server with the viewer's founder flag, or null for the owner.
+test("To do: Polí, security and drafted rows carry their next owner's label; a private Person is named only to the founder", async () => {
+  const stamp = { set_by: "founder", set_at: "2026-12-14T18:00:00.000Z" }
+  const draft = { by: "founder", subject: "Re", body: "Draft", saved_at: "2026-12-01T00:00:00.000Z", hash: "h" }
+  const docs: Doc[] = [
+    row("p-coord", { source: "poli", status: "not_started", next_owner: { kind: "agent", agent: "build-coordinator", ...stamp } }),
+    row("p-none", { source: "poli", status: "not_started" }),
+    row("s-poli", { source: "security-check", status: "not_started", description: "Finding. Row: x", next_owner: { kind: "agent", agent: "chief-of-staff", ...stamp } }),
+    row("d-private", { source: "connector", status: "not_started", reply_draft: draft, next_owner: { kind: "person", name: "Private Example", person_id: "p1", person_private: true, ...stamp } }),
+  ]
+  const label = (rows: { id: string; nextOwner: string | null }[]) => Object.fromEntries(rows.map((r) => [r.id, r.nextOwner]))
+  const founder = label((await readPoliRows(memoryTasks(docs), { founder: true })).rows)
+  assert.deepEqual(founder, { "p-coord": "Coordinator", "p-none": null, "s-poli": "Polí", "d-private": "Private Example" })
+  const other = label((await readPoliRows(memoryTasks(docs))).rows)
+  assert.equal(other["d-private"], HIDDEN_PERSON_LABEL, "no founder flag: the private Person is not named")
 })

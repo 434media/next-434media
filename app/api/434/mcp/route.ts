@@ -18,13 +18,18 @@
  * shared with Polí's Slack route (Polí slice 4); the write checks live in lib/connector-434/work-server.ts.
  *
  * Polí slice 2 (founder, 2026-11-30, "approve"): the working tools `my_open_tasks`, `create_task` and `save_draft` (and
- * since, `log_sent_email`, `close_task` and `log_email`) for a
+ * since, `log_sent_email`, `close_task`, `log_email` and `add_task_note`) for a
  * holder of `skill:chief-of-staff` (lib/connector-434/work.ts), and one read-only tool per servable catalog skill
  * (lib/connector-434/skills.ts). Every write is an `agent_task` with ledger entries. No tool sends, posts or touches
  * money. Zod 4 comes from the `zod4` alias, as in app/api/sor/mcp/route.ts, because mcp-handler v2 needs it.
  *
- * Ships switched off. It refuses every call outside Production, and in Production until its `CONNECTOR_434_*`
- * settings exist. Those are set only after agent hardening SEC-1 to SEC-5 closes (build sequence item 4).
+ * The task tools (`update_task`, `undo_task_edit`, `hand_task_to_teammate`; To do hand-off fix, the founder's
+ * "Approve", 2026-12-14) and the new inputs on the old ones are registered only while the published Chief of Staff is
+ * at least TASK_TOOLS_FLOOR, so the version is read once per request for a holder of the skill. Below it the old tools
+ * pass unknown inputs through, so the server refuses a new input by name rather than dropping it unseen.
+ *
+ * Refuses every call outside Production, and in Production until its `CONNECTOR_434_*` settings exist. They were set
+ * once agent hardening SEC-1 to SEC-5 closed (2026-11-18).
  */
 import type { AuthInfo } from "@modelcontextprotocol/server"
 import { createMcpHandler, withMcpAuth } from "mcp-handler"
@@ -35,13 +40,14 @@ import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { catalogCommit, logCall, personOf, readCatalog, type Person } from "@/lib/connector-434/dispatch"
-import { NOTE_KINDS, TASK_BRANDS, WORK_SKILL, WorkRefused } from "@/lib/connector-434/work"
+import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, taskToolsOffered } from "@/lib/connector-434/work"
+import { ASSISTANT_IDS } from "@/lib/next-owner"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
 import { BRAND_PROFILE_SKILL, READ_BRAND_PROFILE, brandProfileRead } from "@/lib/connector-434/brand-profile"
 import { BRAND_ID } from "@/lib/content-pipeline/profile-store"
 import type { Skill, SkillFiles } from "@/lib/skills/loader"
-import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, type WorkCaller } from "@/lib/connector-434/work-server"
+import { addTaskNote, closeConnectorTask, createConnectorTask, handTaskToTeammate, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, undoConnectorTaskEdit, updateConnectorTask, type WorkCaller } from "@/lib/connector-434/work-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -126,19 +132,22 @@ function publishedVersionOnce(): () => Promise<string | null> {
   return () => (read ??= readServedChief().then((r) => r?.served.version ?? null))
 }
 
-/** A working tool's call: refused plainly, logged by tool and code only. */
-async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T>, logged: (r: T) => Record<string, unknown> = () => ({})) {
+/**
+ * A working tool's call: refused plainly, logged by tool and code only, with the assistant it says it is (a known skill
+ * id). The caller carries their role and the client their token proves, for what they may see and for the stamps.
+ */
+async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T>, logged: (r: T) => Record<string, unknown> = () => ({}), assistant?: unknown) {
   if (!p.work) {
-    log(tool, p.caller, { refused: "no-roster-identity" })
+    log(tool, p.caller, { refused: "no-roster-identity" }, assistant)
     return text({ error: "Your roster record has no name or id, so nothing can be assigned to you. Ask the founder." }, true)
   }
   try {
-    const result = await fn(p.work)
-    log(tool, p.caller, logged(result))
+    const result = await fn({ ...p.work, role: p.caller.role, ...(p.caller.client ? { client: p.caller.client } : {}) })
+    log(tool, p.caller, logged(result), assistant)
     return text(result)
   } catch (error) {
     if (error instanceof WorkRefused) {
-      log(tool, p.caller, { refused: error.code })
+      log(tool, p.caller, { refused: error.code }, assistant)
       return text({ error: error.message, code: error.code }, true)
     }
     console.error(`[connector-434] ${tool} failed:`, error instanceof Error ? error.message : error)
@@ -258,29 +267,58 @@ async function chiefTool(t: SkillTool434, p: Person) {
 }
 
 const VERSION_ARG = z.string().describe("The version skill_chief_of_staff returned, e.g. 1.6.8. A write with any other version, or none, is refused.")
-const annotations = (t: Tool434) => ({ readOnlyHint: t.readOnly, destructiveHint: false, openWorldHint: false })
+const annotations = (t: Tool434) => ({ readOnlyHint: t.readOnly, destructiveHint: t.destructive === true, openWorldHint: false })
+
+// The task tools' inputs (from TASK_TOOLS_FLOOR). Each is checked again by the server; these only describe them.
+const ASSISTANT_ARG = z.enum(ASSISTANT_IDS as unknown as [string, ...string[]]).describe("Which assistant you are: your skill id (chief-of-staff for Polí, build-coordinator for the build coordinator).")
+const NEXT_OWNER_ARG = z.strictObject({
+  kind: z.enum(["owner", "agent", "person"]),
+  agent: z.string().optional().describe("For kind agent: the skill id, e.g. build-coordinator."),
+  name: z.string().optional().describe("For kind person: the name of someone outside 434 (never a teammate)."),
+  person_id: z.string().optional().describe("For kind person: their People record's id, when there is one."),
+}).nullable().describe("Who acts next: { kind: \"agent\", agent } or { kind: \"person\", name, person_id? }; { kind: \"owner\" } or null for the task's owner. The server records who set it.")
+const WEB_LINKS_ARG = z.array(z.string()).describe("The task's https record links, the full list: Gmail, Google Docs, Drive or Calendar, GitHub, claude.ai, 434media.com or vercel.com; at most 10. Any other link goes in a note as text.")
+const REF_ARG = z.string().describe("The task's reference, e.g. TSK-142.")
+
+/**
+ * An input schema: with the task tools on, the shape plus the inputs that come with them; below the floor, the shape
+ * as before, passing unknown inputs through so the server refuses a new one by name (lib/connector-434/work-server.ts).
+ */
+function shapeOf<S extends z.ZodRawShape, E extends z.ZodRawShape>(taskTools: boolean, shape: S, extra: E) {
+  // Typed as the wider shape either way: below the floor the extra inputs arrive unchecked, and the server refuses them.
+  return (taskTools ? z.object({ ...shape, ...extra }) : z.object(shape).loose()) as unknown as z.ZodObject<S & E>
+}
 
 /** One MCP server for one caller, holding only that caller's tools. */
-function serverFor(p: Person) {
+async function serverFor(p: Person) {
   const published = publishedVersionOnce()
+  // The task tools come with the Chief of Staff version that documents them (review H3): read once, for a holder only.
+  const taskTools = p.caller.skills.includes(WORK_SKILL) ? taskToolsOffered(await published()) : false
+  const founder = p.work?.actor === "founder"
   return createMcpHandler((server) => {
-    for (const tool of connectorToolsFor(p.caller, p.servable)) {
+    for (const tool of connectorToolsFor(p.caller, p.servable, { taskTools, founder })) {
       const meta = { title: tool.title, description: tool.description, annotations: annotations(tool) }
       if (tool.name === CONTEXT_TOOL.name) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
       } else if (tool.name === "my_open_tasks") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             ref: z.string().optional().describe("One task's reference, e.g. TSK-142."),
             cursor: z.string().optional().describe("The next_cursor the last call returned, for the next page. Leave it out for the first page."),
+          }, {
+            next_owner: z.strictObject({ kind: z.enum(["owner", "agent", "person"]), agent: z.string().optional() }).optional()
+              .describe("Only the tasks whose next owner is this: { kind: \"owner\" }, { kind: \"person\" } or { kind: \"agent\", agent: <skill id> }. Pass the same filter with each cursor."),
           }),
-        }, async ({ ref, cursor }) => work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(published), w, ref, cursor),
-          (r) => ({ count: r.returned, total_open: r.total_open, paged: !!cursor, more: !!r.next_cursor, can_send: r.can_send, ...(r.read_capped ? { read_capped: true } : {}) })))
+        }, async (args) => {
+          const { ref, cursor, next_owner } = args as { ref?: string; cursor?: string; next_owner?: unknown }
+          return work(tool.name, p, async (w) => listMyOpenTasks(await liveWorkDeps(published), w, ref, cursor, next_owner),
+            (r) => ({ count: r.returned, total_open: r.total_open, paged: !!cursor, more: !!r.next_cursor, can_send: r.can_send, deferred: r.deferred, ...(next_owner ? { filtered: true } : {}), ...(r.read_capped ? { read_capped: true } : {}) }))
+        })
       } else if (tool.name === "create_task") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             title: z.string().describe("What needs doing, at most 140 characters."),
             description: z.string().optional().describe("Context and the hand-off: next owner, due date, what brings it back."),
             due_date: z.string().optional().describe("YYYY-MM-DD."),
@@ -288,23 +326,23 @@ function serverFor(p: Person) {
             brand: z.enum(TASK_BRANDS as [string, ...string[]]).optional(),
             skill_version: VERSION_ARG,
             source_key: z.string().optional().describe("The item's own id, e.g. the email thread id, so it is never raised twice."),
-          }),
-        }, async (args) => work(tool.name, p, async (w) => createConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref })))
+          }, { next_owner: NEXT_OWNER_ARG.optional(), web_links: WEB_LINKS_ARG.optional(), assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => createConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref }), args.assistant))
       } else if (tool.name === "save_draft") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             ref: z.string().describe("The task's reference, e.g. TSK-142."),
             subject: z.string().optional(),
             body: z.string().describe("The reply, in the person's voice, ending with the footer the skill names."),
             skill_version: VERSION_ARG,
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link, so To do can open it."),
-          }),
-        }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref })))
+          }, { assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => saveConnectorDraft(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref }), args.assistant))
       } else if (tool.name === "log_sent_email") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             ref: z.string().describe("The task's reference, e.g. TSK-142."),
             to: z.array(z.string()).describe("The recipients' addresses, as sent."),
             cc: z.array(z.string()).optional(),
@@ -314,31 +352,74 @@ function serverFor(p: Person) {
             gmail_message_id: z.string().describe("The sent message's id from Gmail."),
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
             skill_version: VERSION_ARG,
-          }),
-        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat, flags: r.flags })))
+          }, { assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => logSentEmail(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, completed: r.completed, repeat: r.repeat, flags: r.flags }), args.assistant))
       } else if (tool.name === "close_task") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             ref: z.string().describe("The task's reference, e.g. TSK-142."),
             note: z.string().describe("Why it is closed, in a sentence, e.g. \"On auto-replenish with the vendor.\""),
             skill_version: VERSION_ARG,
-          }),
-        }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, for_other: r.for_other })))
+          }, { assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => closeConnectorTask(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, for_other: r.for_other }), args.assistant))
       } else if (tool.name === "add_task_note") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             ref: z.string().describe("The task's reference, e.g. TSK-142."),
             note: z.string().describe("The note, in a sentence or two."),
             kind: z.enum(NOTE_KINDS).optional().describe("progress (the default) or result."),
             skill_version: VERSION_ARG,
+          }, { assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => addTaskNote(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, kind: r.kind }), args.assistant))
+      } else if (tool.name === "update_task") {
+        // Strict: a field outside the allow-list is refused by name before the handler runs, and the server refuses it
+        // again by name (lib/connector-434/work.ts checkUpdate), whoever calls it.
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            ref: REF_ARG,
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+            note: z.string().optional().describe("Why, in a sentence or two; kept on the task as your comment. Required to defer a task or reopen a closed one."),
+            description_hash: z.string().optional().describe("With description: the description_hash my_open_tasks returned when you read the task with ref."),
+            due_date: z.string().optional().describe("YYYY-MM-DD: a real date, at most five years ahead. Never cleared."),
+            next_owner: NEXT_OWNER_ARG.optional(),
+            status: z.string().optional().describe("not_started, in_progress, blocked or deferred. To complete a task, use close_task."),
+            priority: z.enum(TASK_PRIORITIES).optional(),
+            title: z.string().optional().describe("One line, at most 140 characters."),
+            description: z.string().optional().describe("The whole new description (it replaces the old one); needs description_hash."),
+            web_links: WEB_LINKS_ARG.optional(),
+            opportunity: z.string().optional().describe("An opportunity's reference, e.g. OPP-1045, or \"\" to remove the link."),
+            brand: z.string().optional().describe(`One of ${TASK_BRANDS.join(", ")}.`),
           }),
-        }, async (args) => work(tool.name, p, async (w) => addTaskNote(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, kind: r.kind })))
+        }, async (args) => work(tool.name, p, async (w) => updateConnectorTask(await liveWorkDeps(published), w, args),
+          (r) => ({ ref: r.ref, fields: r.changes.map((c) => c.field), reopened: r.reopened, noted: r.noted }), args.assistant))
+      } else if (tool.name === "undo_task_edit") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            edit_id: z.string().max(220).describe("The edit_id update_task or hand_task_to_teammate returned."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => undoConnectorTaskEdit(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, fields: r.fields }), args.assistant))
+      } else if (tool.name === "hand_task_to_teammate") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            ref: REF_ARG,
+            to: z.string().describe("The teammate's name as the roster has it."),
+            founder_approval: z.string().describe("The founder's words in this conversation approving the hand-off, quoted exactly (2 to 500 characters)."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => handTaskToTeammate(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, fields: r.changes.map((c) => c.field) }), args.assistant))
       } else if (tool.name === "log_email") {
         server.registerTool(tool.name, {
           ...meta,
-          inputSchema: z.object({
+          inputSchema: shapeOf(taskTools, {
             to: z.array(z.string()).describe("The recipients' addresses, as sent. The first is the contact it is logged on."),
             cc: z.array(z.string()).optional(),
             subject: z.string(),
@@ -347,8 +428,8 @@ function serverFor(p: Person) {
             gmail_message_id: z.string().describe("The sent message's id from Gmail."),
             thread_url: z.string().optional().describe("The Gmail thread's https://mail.google.com/ link."),
             skill_version: VERSION_ARG,
-          }),
-        }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(published), w, args), (r) => ({ repeat: r.repeat, flags: r.flags })))
+          }, { assistant: ASSISTANT_ARG.optional() }),
+        }, async (args) => work(tool.name, p, async (w) => logEmail(await liveWorkDeps(published), w, args), (r) => ({ repeat: r.repeat, flags: r.flags }), args.assistant))
       } else if (tool.name === READ_SKILL_FILE) {
         server.registerTool(tool.name, {
           ...meta,
@@ -396,7 +477,7 @@ async function gated(req: Request) {
   return withMcpAuth(async (authed: Request) => {
     const caller = callerOf(authed.auth as AuthInfo & { extra?: Record<string, unknown> })
     if (!caller) return Response.json({ error: "Not signed in to the 434 connector" }, { status: 401 })
-    return serverFor(await personOf(caller))(authed)
+    return (await serverFor(await personOf(caller)))(authed)
   }, (_req, bearer) => verifyConnectorToken(bearer, {
     config, jwks: keys.get, scopes: [CONNECTOR_434_SCOPE],
     authorize: (email) => authorizeAdminSignIn(email, "google"),

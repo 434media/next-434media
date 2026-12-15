@@ -2,6 +2,7 @@
 // Migrated from Airtable Base: app6lXqEqHFG9ZJ20
 
 import type { SquadKey } from "../components/crm/types"
+import type { NextOwner } from "../lib/next-owner"
 
 // Base record interface with common fields
 export interface BaseRecord {
@@ -391,6 +392,8 @@ export interface Task extends BaseRecord {
   attachments?: TaskAttachment[]
   comments?: TaskComment[]
   tagged_users?: string[] // Array of user emails
+  /** Who acts next (lib/next-owner.ts). Absent: the owner (`assigned_to`). Set by the server's checked paths only. */
+  next_owner?: NextOwner
 
   // Opportunity fields. A task can be promoted onto the opportunities kanban,
   // where it sits in the same columns as a ClientRecord — so it carries the

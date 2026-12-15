@@ -30,7 +30,8 @@ export async function POST(req: Request) {
     if (!person.actor) return NextResponse.json({ error: "Only a roster member can undo." }, { status: 403 })
     const now = new Date().toISOString()
     if (kind === "task") {
-      const out = await edits.undoTaskEdit({ db: firestoreAgentDb(), activityId: id, by: person.email, founder: person.founder, actor: person.actor, now })
+      // Ask's edit ids only: a connector edit is put back with the connector's undo_task_edit, never here (review M5).
+      const out = await edits.undoTaskEdit({ db: firestoreAgentDb(), activityId: id, by: person.email, founder: person.founder, actor: person.actor, now, source: "ask" })
       await afterAskWrite()
       return NextResponse.json({ ok: true, undone: out })
     }
