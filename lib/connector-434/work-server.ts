@@ -60,7 +60,7 @@ import { UNDO_WINDOW_MS } from "../ask/policy"
 import { contentHash } from "../send-approval"
 import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
 import type { VisibilityViewer } from "../core-model/visibility"
-import { maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
+import { createdHisRow, maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
 import { assistantReplyMessage } from "../core-model/message-paths"
@@ -227,8 +227,10 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
   if (ref && offered) {
     // The one-row read (any status, the whole description, the notes) comes with the 1.11.0 floor, like the tools that
     // act on it; below it a ref reads one open row exactly as before.
+    // A row of his that the caller created is theirs to read here too (founder, 2026-12-15), though it is not on their list.
+    const created = closerOf(caller, viewer).createdBy
     const one = [...new Map([...byRef.filter((d) => maySeeTask(d.data, viewer)), ...listed].map((d) => [d.id, d])).values()]
-      .filter(({ data }) => want !== null && data.ref === want && isListedFor(data, caller.assignee, sources) && (!f || matchesNextOwner(data, f)))
+      .filter(({ data }) => want !== null && data.ref === want && (isListedFor(data, caller.assignee, sources) || !!created?.(data)) && (!f || matchesNextOwner(data, f)))
       .map(({ id, data }) => taskDetailRow(id, data, { founder }))
     page = { total_open: one.length, returned: one.length, left_out: 0, tasks: one }
     const closed = one.filter((t) => t.status === "completed" || t.status === "deferred")
@@ -351,17 +353,25 @@ async function rowViewerOf(deps: WorkDeps, caller: WorkCaller): Promise<TaskView
   const unavailable = () => new WorkRefused("Tasks cannot be read right now: the founder's rows could not be told apart. Nothing was read or written; try again.", "unavailable")
   if (!deps.founderRowKeys) throw unavailable()
   try {
-    return { founder: false, name: caller.assignee, keys: await deps.founderRowKeys() }
+    return { founder: false, name: caller.assignee, email: caller.email, keys: await deps.founderRowKeys() }
   } catch {
     throw unavailable()
   }
 }
 
-/** A founder's row is not there for anyone he has not named as its next owner: it reads as no task, so says nothing. */
+/** A founder's row is not there for anyone but its creator and his named next owner: it reads as no task, so says nothing. */
 const shown = (row: Record<string, unknown> | null | undefined, viewer: TaskViewer) => (row && maySeeTask(row, viewer) ? row : null)
 
-/** Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. */
-const closerOf = (caller: WorkCaller): Closer => ({ assignee: caller.assignee, admin: !!caller.admin, founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [] })
+/**
+ * Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. A row of his that the caller
+ * created is theirs too (founder, 2026-12-15; lib/founder-rows.ts isRowCreator): they close, note and update it.
+ */
+const closerOf = (caller: WorkCaller, viewer?: TaskViewer): Closer => ({
+  assignee: caller.assignee,
+  admin: !!caller.admin,
+  founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [],
+  ...(viewer && !viewer.founder ? { createdBy: (task: Record<string, unknown>) => createdHisRow(task, viewer) } : {}),
+})
 
 /**
  * close_task: complete one task with a note. The caller's own task; an admin's, anyone's. The note is kept on the task as
@@ -373,7 +383,7 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
   const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
-  const who = closerOf(caller)
+  const who = closerOf(caller, viewer)
   const refused = closeRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id
@@ -411,7 +421,7 @@ export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: Add
   const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
-  const who = closerOf(caller)
+  const who = closerOf(caller, viewer)
   const refused = noteRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id
@@ -532,7 +542,7 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const viewer = await rowViewerOf(deps, caller)
   const found = await deps.tasksWhere("ref", c.ref, 2)
   if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
-  const who = closerOf(caller)
+  const who = closerOf(caller, viewer)
   const first = updateRefusal(shown(found[0]?.data, viewer), c, who)
   if (first) throw first
   const id = found[0].id

@@ -1352,3 +1352,49 @@ test("mergeDoc replaces each named field whole, so a new next_owner keeps none o
   assert.doesNotMatch(src, /merge: true \}\)/)
 })
 
+
+test("the founder's ruling (2026-12-15): a teammate who created a row of his keeps it on the connector; no one else, and never a Polí, security or unattributed row", async () => {
+  // "If someone opens a task, they should also be able to edit, close, reassign and delete. It is their task."
+  const db = new MemoryAgentDb()
+  const ANA = { actor: "member:ana01", assignee: "Ana Teammate", email: "ana@434media.com" }
+  db.col("crm_tasks").set("r1", { ref: "TSK-41", title: "Approve the studio budget", assigned_to: "Marcos", created_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("r2", { ref: "TSK-42", title: "Sign the venue contract", assigned_to: "Marcos", created_by: " STAFF@434media.com", status: "not_started" })
+  db.col("crm_tasks").set("never-poli", { ref: "TSK-43", title: "From Polí", source: "poli", created_by: "Staff Person", assigned_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("never-sec", { ref: "TSK-44", title: "Rotate a key", source: "security-check", created_by: "Staff Person", assigned_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("never-unattributed", { ref: "TSK-45", title: "An older request", assigned_to: "Marcos", assigned_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("never-his", { ref: "TSK-46", title: "His own", assigned_to: "Marcos", created_by: "Marcos", status: "not_started" })
+  const d = (s: number) => taskDeps(db, { now: () => at(s) })
+  // See: their row of his reads by its reference, though it is not on their list (that is still their own rows).
+  assert.deepEqual((await listMyOpenTasks(d(0), STAFF, "TSK-41")).tasks.map((t) => t.ref), ["TSK-41"])
+  assert.deepEqual((await listMyOpenTasks(d(0), STAFF)).tasks.map((t) => t.ref), [])
+  // Note, update (here and by address), close.
+  await addTaskNote(d(1), STAFF, { ref: "TSK-41", note: "Sent the numbers over.", skill_version: V11 })
+  await updateConnectorTask(d(2), STAFF, upd("TSK-41", { priority: "high" }))
+  await updateConnectorTask(d(3), STAFF, upd("TSK-42", { due_date: "2026-12-30" }))
+  assert.equal(task(db, "r1").priority, "high")
+  assert.equal(task(db, "r2").due_date, "2026-12-30")
+  assert.deepEqual(await closeConnectorTask(d(4), STAFF, { ref: "TSK-42", note: "Signed and returned.", skill_version: V11 }), { ref: "TSK-42", closed: true, for_other: false })
+  assert.equal(task(db, "r2").status, "completed")
+  // Another teammate: not there at all.
+  assert.deepEqual((await listMyOpenTasks(d(5), ANA, "TSK-41")).tasks, [])
+  await assert.rejects(addTaskNote(d(6), ANA, { ref: "TSK-41", note: "Checking in.", skill_version: V11 }), refusedWith("not-found"))
+  await assert.rejects(updateConnectorTask(d(7), ANA, upd("TSK-41", { priority: "low" })), refusedWith("not-found"))
+  await assert.rejects(closeConnectorTask(d(8), { ...ANA, admin: true }, { ref: "TSK-41", note: "Done, I think.", skill_version: V11 }), refusedWith("not-found"))
+  // Never a Polí or security row whatever it names, a row with no creator, or his own.
+  for (const ref of ["TSK-43", "TSK-44", "TSK-45", "TSK-46"]) {
+    assert.deepEqual((await listMyOpenTasks(d(9), STAFF, ref)).tasks, [], ref)
+    await assert.rejects(addTaskNote(d(10), STAFF, { ref, note: "Mine, surely.", skill_version: V11 }), refusedWith("not-found"), ref)
+    await assert.rejects(updateConnectorTask(d(11), STAFF, upd(ref, { priority: "low" })), refusedWith("not-found"), ref)
+    await assert.rejects(closeConnectorTask(d(12), { ...STAFF, admin: true }, { ref, note: "Closing it.", skill_version: V11 }), refusedWith("not-found"), ref)
+  }
+  assert.equal(task(db, "never-sec").status, "not_started")
+  assert.equal(task(db, "r1").priority, "high", "another teammate's update wrote nothing")
+})
+
+test("create_task stamps created_by: the caller, so a task they later put on the founder's list stays theirs", async () => {
+  const db = new MemoryAgentDb()
+  const out = await createConnectorTask(workDeps(db), STAFF, { title: "Ask the founder about the van", skill_version: PUBLISHED })
+  const row = [...db.col("crm_tasks").values()].find((t) => (t as { ref?: string }).ref === out.ref) as Record<string, unknown>
+  assert.equal(row.created_by, "Staff Person")
+  assert.equal(row.assigned_by, "Staff Person")
+})

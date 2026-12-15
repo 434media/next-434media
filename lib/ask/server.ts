@@ -145,7 +145,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
           out.opportunities = c ? [{ id: c.id, ref: c.ref, name: c.title || c.company_name || c.name, company: c.company_name || c.name, stage: c.disposition ?? null, brand: c.brand, archived: c.is_archived || undefined, from_ref: c.from_ref }] : []
         } else if (asRef.type === "TSK") {
           const { getTaskByRef } = await import("../firestore-crm")
-          // A founder's row is not there for anyone he has not named as its next owner (lib/ask/task-find.ts).
+          // A founder's row is not there for anyone but its creator and his named next owner (lib/ask/task-find.ts).
           const t = taskByRefFor(await getTaskByRef(asRef.ref), await tasksViewer())
           out.tasks = t ? [{ id: t.id, ref: t.ref, title: t.title, assigned_to: t.assigned_to, status: t.status, due_date: t.due_date || null }] : []
         } else {

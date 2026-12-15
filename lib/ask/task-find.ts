@@ -1,6 +1,6 @@
 /**
  * Ask's task lookups, pure (lib/ask/server.ts find and resolveRef read the tasks; this decides what is returned). A
- * founder's row is not there for anyone he has not named as its next owner (TSK-113; lib/founder-rows.ts): a search by
+ * founder's row is not there for anyone but its creator and his named next owner (TSK-113; lib/founder-rows.ts): a search by
  * words leaves it out, and a reference to it reads as no task.
  */
 import { maySeeTask, visibleTasks, type TaskViewer } from "../founder-rows"

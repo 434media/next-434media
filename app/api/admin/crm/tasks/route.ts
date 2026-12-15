@@ -23,8 +23,8 @@ import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { readRosterEntry } from "@/lib/connector-434/permissions"
 import { askActor } from "@/lib/ask/policy"
 import { viewerOf } from "@/lib/core-model/route-helpers"
-import { maySeeTask, visibleTasks, type TaskViewer } from "@/lib/founder-rows"
-import { taskViewerOf } from "@/lib/founder-rows-server"
+import { createdHisRow, maySeeTask, visibleTasks, type TaskViewer } from "@/lib/founder-rows"
+import { creatorStampOf, taskViewerOf } from "@/lib/founder-rows-server"
 import type { Task } from "@/types/crm-types"
 
 async function requireAdmin() {
@@ -113,7 +113,8 @@ export async function POST(request: NextRequest) {
       assigned_to: body.assigned_to || "Unassigned",
       secondary_assigned_to: body.secondary_assigned_to || [],
       assigned_by: body.assigned_by || "",
-      created_by: body.created_by || "",
+      // Who made it, from the session (lib/founder-rows-server.ts): a teammate keeps a task they put on his list.
+      created_by: await creatorStampOf(authResult.session),
       brand: body.brand || undefined,
       status: body.status || "not_started",
       priority: body.priority || "medium",
@@ -157,7 +158,7 @@ export async function PUT(request: NextRequest) {
     // Refuses a whole `comments` array and every system-owned field (TASK_SYSTEM_FIELDS), naming the key.
     const put = checkTaskPut(await request.json().catch(() => null))
 
-    // Writes follow reads (TSK-113): a founder's row is not there for anyone he has not named as its next owner. Checked
+    // Writes follow reads (TSK-113): a founder's row is not there for anyone but its creator and his named next owner. Checked
     // before anything else, so no other refusal says the row exists.
     const viewer = await taskViewerOf(session)
     if (await hiddenFrom(viewer, put.id)) return NOT_FOUND()
@@ -187,8 +188,9 @@ export async function PUT(request: NextRequest) {
       const current = await getUnifiedTaskById(id)
       // The stored task carries secondary_assigned_to and created_by, which the Task type leaves out.
       const owners = current as unknown as Record<string, unknown> | null
+      // A row of the founder's that this person created stays theirs to reassign (founder, 2026-12-15).
       if (owners && changesAny(owners, updates, TASK_OWNER_FIELDS) &&
-          !ownsRecord(session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by)) {
+          !ownsRecord(session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
         return NextResponse.json({ error: "Forbidden: you can reassign only your own tasks" }, { status: 403 })
       }
     }
@@ -273,8 +275,10 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Task ID is required" }, { status: 400 })
     }
 
-    // The founder's rows are his alone (TSK-113): to anyone else, his row is not there to delete.
-    if (await hiddenFrom(await taskViewerOf(authResult.session), id)) return NOT_FOUND()
+    // The founder's rows are his alone (TSK-113): to anyone else, his row is not there to delete. The teammate who
+    // created one keeps it, and may delete it as their own (founder, 2026-12-15).
+    const viewer = await taskViewerOf(authResult.session)
+    if (await hiddenFrom(viewer, id)) return NOT_FOUND()
 
     // Role matrix (security log ADM-5): full admins delete any task; crm_only and interns only their own.
     const fullAdmin = await hasFullAdmin(authResult.session)
@@ -303,7 +307,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Task not found" }, { status: 404 })
     }
     const owners = existing as unknown as Record<string, unknown>
-    if (!fullAdmin && !ownsRecord(authResult.session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by)) {
+    if (!fullAdmin && !ownsRecord(authResult.session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
       return NextResponse.json({ error: "Forbidden: you can delete only your own tasks" }, { status: 403 })
     }
     await deleteUnifiedTask(id)
