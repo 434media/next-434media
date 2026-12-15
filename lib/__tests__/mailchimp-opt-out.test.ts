@@ -76,14 +76,14 @@ test(
   "an error answer is returned, not swallowed; a thrown request is failed",
   withEnv(configured, async () => {
     const answer = (status: number) => (async () => new Response("{}", { status })) as unknown as typeof fetch
-    assert.equal(await writeOptOutToMailchimp("a@b.co", answer(404)), "not-member")
-    assert.equal(await writeOptOutToMailchimp("a@b.co", answer(400)), "refused")
-    assert.equal(await writeOptOutToMailchimp("a@b.co", answer(401)), "failed")
-    assert.equal(await writeOptOutToMailchimp("a@b.co", answer(503)), "failed")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", answer(404)), "not-member")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", answer(400)), "refused")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", answer(401)), "failed")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", answer(503)), "failed")
     const thrower = (async () => {
       throw new TypeError("network")
     }) as unknown as typeof fetch
-    assert.equal(await writeOptOutToMailchimp("a@b.co", thrower), "failed")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", thrower), "failed")
   }),
 )
 
@@ -95,10 +95,10 @@ test(
       sent++
       return new Response("{}", { status: 200 })
     }) as unknown as typeof fetch
-    assert.equal(await writeOptOutToMailchimp("a@b.co", fake), "not-configured")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", fake), "not-configured")
     process.env.MAILCHIMP_API_KEY = KEY
     delete process.env.MAILCHIMP_AUDIENCE_ID_434MEDIA
-    assert.equal(await writeOptOutToMailchimp("a@b.co", fake), "not-configured")
+    assert.equal(await writeOptOutToMailchimp("a@example.com", fake), "not-configured")
     assert.equal(sent, 0)
   }),
 )
@@ -124,7 +124,7 @@ test(
         if ((init.method ?? "GET") === "GET") return new Response(JSON.stringify(member), { status: readStatus })
         return new Response("{}", { status: 200 })
       }) as unknown as typeof fetch
-      const outcome = await writeOptOutToMailchimp("a@b.co", fake, { unlessOptedInAfter: since })
+      const outcome = await writeOptOutToMailchimp("a@example.com", fake, { unlessOptedInAfter: since })
       return { outcome, methods }
     }
     assert.deepEqual(await run({ status: "subscribed", timestamp_opt: "2026-08-01T00:00:00+00:00" }), {
@@ -141,12 +141,12 @@ test(
 )
 
 test("the hourly retry writes each pending opt-out, records every outcome, and stops at its budget", async () => {
-  const outcomes: Record<string, OptOutOutcome> = { "a@x.co": "unsubscribed", "b@x.co": "failed", "c@x.co": "not-member" }
+  const outcomes: Record<string, OptOutOutcome> = { "a@example.com": "unsubscribed", "b@example.com": "failed", "c@example.com": "not-member" }
   const recorded: Array<[string, OptOutOutcome]> = []
   const sinces: string[] = []
   let clock = 0
   const deps = {
-    pending: async () => ["a@x.co", "b@x.co", "c@x.co", "d@x.co"].map((email, i) => ({ email, since: `t${i}` })),
+    pending: async () => ["a@example.com", "b@example.com", "c@example.com", "d@example.com"].map((email, i) => ({ email, since: `t${i}` })),
     write: async (e: string, since: string) => {
       sinces.push(since)
       clock += 10
@@ -160,9 +160,9 @@ test("the hourly retry writes each pending opt-out, records every outcome, and s
   const r = await syncOptOuts(deps, { budgetMs: 30 })
   assert.deepEqual(r, { pending: 4, written: 3, settled: 2, failed: 1, deferred: 1 })
   assert.deepEqual(recorded, [
-    ["a@x.co", "unsubscribed"],
-    ["b@x.co", "failed"],
-    ["c@x.co", "not-member"],
+    ["a@example.com", "unsubscribed"],
+    ["b@example.com", "failed"],
+    ["c@example.com", "not-member"],
   ])
   assert.deepEqual(sinces, ["t0", "t1", "t2"])
 })
@@ -172,8 +172,8 @@ test("a dry run only counts", async () => {
   const r = await syncOptOuts(
     {
       pending: async () => [
-        { email: "a@x.co", since: "t0" },
-        { email: "b@x.co", since: "t1" },
+        { email: "a@example.com", since: "t0" },
+        { email: "b@example.com", since: "t1" },
       ],
       write: async () => {
         writes++
