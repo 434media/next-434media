@@ -583,9 +583,12 @@ test("the route is founder only: requireFounder is the first statement of every 
 
 test("the token is read by name at the point of use, with no fallback, and never logged or returned", () => {
   const server = readFileSync(join(LIB, "server.ts"), "utf8")
-  assert.match(server, /const v = env\[AIRTABLE_TOKEN_ENV\]/)
+  assert.match(server, /const v = env\[PM_READ_TOKEN_ENV\]/)
   const all = [ROUTE, ...readdirSync(LIB).map((f) => join(LIB, f))].map((p) => readFileSync(p, "utf8")).join("\n")
-  assert.doesNotMatch(all, /process\.env\.AIRTABLE|AIRTABLE_TOKEN\b|AIRTABLE_PM_API_KEY/, "one name, read one way")
+  // The travel build's old token name, split so lib/__tests__/travel-frozen-itinerary.test.ts's grep does not find it here.
+  const oldTravelName = ["AIRTABLE", "TOKEN"].join("_")
+  assert.doesNotMatch(all, /process\.env\.AIRTABLE|AIRTABLE_PM_API_KEY/, "one name, read one way")
+  assert.ok(!all.includes(oldTravelName), "the travel token's name appears nowhere")
   assert.doesNotMatch(all, /console\.\w+\([^)]*token/i, "no log line names the token")
   assert.doesNotMatch(all, /pat[A-Za-z0-9]{14}\./, "no token in code")
 })

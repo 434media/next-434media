@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
 import { AirtableError } from "@/lib/airtable-rehost/airtable"
-import { AIRTABLE_TOKEN_ENV } from "@/lib/airtable-rehost/plan"
+import { PM_READ_TOKEN_ENV } from "@/lib/airtable-rehost/plan"
 import { dryRun, RehostRefusal, writeBatch } from "@/lib/airtable-rehost/run"
 import { airtableToken, rehostDeps, setRehostSwitch } from "@/lib/airtable-rehost/server"
 
@@ -63,7 +63,7 @@ export async function POST(req: NextRequest) {
   }
 
   const token = airtableToken()
-  if (!token) return NextResponse.json({ error: `${AIRTABLE_TOKEN_ENV} is not set: the re-host is off` }, { status: 503 })
+  if (!token) return NextResponse.json({ error: `${PM_READ_TOKEN_ENV} is not set: the re-host is off` }, { status: 503 })
 
   try {
     if (mode === "dry") {

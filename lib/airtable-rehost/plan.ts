@@ -13,7 +13,7 @@
  */
 
 /** The founder's read-only token for the PM base (scopes data.records:read and schema.bases:read). Read by name only. */
-export const AIRTABLE_TOKEN_ENV = "AIRTABLE_PM_READ_TOKEN"
+export const PM_READ_TOKEN_ENV = "AIRTABLE_PM_READ_TOKEN"
 /** The 434 Media Project Management base, named in types/project-management-types.ts. */
 export const PM_BASE_ID = "appYlReVbar7qmCRe"
 

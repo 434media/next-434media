@@ -4,7 +4,7 @@ import { getDb } from "../firebase-admin"
 import { readAgentControls } from "../agent/controls"
 import { invalidatePMCache } from "../firestore-project-management"
 import { airtableReader, downloadAttachment } from "./airtable"
-import { AIRTABLE_TOKEN_ENV, REHOST_COLLECTIONS, text, type SlotRef } from "./plan"
+import { PM_READ_TOKEN_ENV, REHOST_COLLECTIONS, text, type SlotRef } from "./plan"
 import type { LedgerEntry, LedgerStatus, RehostDeps, RewriteResult, StoredDryRun } from "./run"
 
 /**
@@ -15,7 +15,7 @@ import type { LedgerEntry, LedgerStatus, RehostDeps, RewriteResult, StoredDryRun
 
 /** The token, or null when the founder has not set it (or has removed it, which turns the route off). */
 export function airtableToken(env: Record<string, string | undefined> = process.env): string | null {
-  const v = env[AIRTABLE_TOKEN_ENV]
+  const v = env[PM_READ_TOKEN_ENV]
   return v && v.trim() ? v.trim() : null
 }
 
