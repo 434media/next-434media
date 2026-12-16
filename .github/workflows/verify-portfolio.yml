@@ -337,6 +337,10 @@ jobs:
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
       - run: tsx --test lib/__tests__/admin-route-roles.test.ts
+      # TSK-78, the Airtable file re-host: founder only; the dry run uploads and rewrites nothing; the write run reads
+      # each upload back before it changes a link, changes only links still on Airtable, re-runs safely and stops on
+      # either switch; signed and financial documents never upload; nothing deletes from Airtable or Blob.
+      - run: tsx --test lib/__tests__/airtable-rehost.test.ts
       # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
       # applies the viewer filter, or is listed with a reason.
       - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts

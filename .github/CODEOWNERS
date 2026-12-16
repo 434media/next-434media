@@ -387,6 +387,11 @@
 /app/api/admin/pilot-migration/              @434media/founder
 /lib/pilot-migration*.ts                     @434media/founder
 /lib/__tests__/pilot-migration.test.ts       @434media/founder
+# TSK-78, the Airtable file re-host: holds the founder's Airtable token, uploads to the public Blob store and rewrites
+# production links in bulk. One-shot; deleted with its variable after the run is verified.
+/app/api/admin/project-management/airtable-rehost/ @434media/founder
+/lib/airtable-rehost/                        @434media/founder
+/lib/__tests__/airtable-rehost.test.ts       @434media/founder
 # Backdoor scan (2026-12-14, Security Policy §10.2): files that govern agents or access, found outside the lane map.
 # The system-of-record connector's scope rules: which fields and rows an outward-facing (public) caller may never
 # receive, such as rates and thresholds.
