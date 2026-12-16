@@ -19,7 +19,7 @@ import type { Activity, Organization, Person } from "@/types/core-model"
 import { adaptClient, adaptContactForm, adaptLead, type CoreBundle } from "./adapters"
 import { assembleCoreView, onPersonTimeline, type CoreView } from "./assemble"
 import { scoreOrganization } from "./score"
-import { filterViewFor, type Viewer } from "./view-filter"
+import { filterViewFor, lookupViewFor, type Viewer } from "./view-filter"
 import { listArrivalActivities } from "@/lib/google-contacts/server"
 
 export interface BuiltCoreView extends CoreView {
@@ -111,6 +111,14 @@ export type { Viewer } from "./view-filter"
 /** The view a viewer may see (filterViewFor over the cached whole view). */
 export async function getVisibleCoreView(viewer: Viewer): Promise<BuiltCoreView> {
   return filterViewFor(await getCoreView(), viewer)
+}
+
+/**
+ * The Lookup a viewer may see (TSK-117): only the records marked `archived`, under the same visibility rules as the
+ * CRM. Nothing reads it for outreach, Ask, prospecting or lists; it is for the Lookup screen and a person's restore.
+ */
+export async function getLookupView(viewer: Viewer): Promise<BuiltCoreView> {
+  return lookupViewFor(await getCoreView(), viewer)
 }
 
 /**

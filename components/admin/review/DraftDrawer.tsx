@@ -11,6 +11,7 @@ import { useEffect, useState } from "react"
 import { AlertTriangle, Pencil } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { shortFlag, type ReviewItem } from "@/lib/agent/review"
+import { withStepUp } from "@/components/admin/agents/step-up"
 
 /** One draft as "Waiting on you" reads it (lib/agent/review-server.ts WaitingItem). */
 export type DraftItem = ReviewItem & {
@@ -114,7 +115,8 @@ export function dismissOutcome(body: Record<string, unknown>): DraftOutcome {
 }
 
 async function call(url: string, method: "POST" | "PATCH", body: unknown): Promise<{ ok: boolean; body: Record<string, unknown> }> {
-  const res = await fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  // An approval needs Touch ID (TSK-114, H8): when the server asks for it, this confirms once and retries.
+  const res = await withStepUp(() => fetch(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))
   return { ok: res.ok, body: (await res.json().catch(() => ({}))) as Record<string, unknown> }
 }
 

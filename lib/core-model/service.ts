@@ -17,6 +17,12 @@
 //   - clients never revert: no write moves a stage back from `customer` (lib/core-model/lifecycle.ts).
 //   - automation never edits address-book fields (name, emails, phones, title, notes, the Google record): enrichment
 //     writes to the Organization only, so only people make the edits that sync to the phone.
+//   - the Lookup (TSK-117; lib/core-model/lookup-mark.ts): a record carrying the `archived` mark is out of the CRM.
+//     Only setLookupMark writes the mark (NewPerson and NewOrganization leave it out, so no ordinary update, sync
+//     merge or edit can set or clear it), and nothing here brings a marked Person back: an arrival that matches one by
+//     email is refused until someone restores them. The phone sync alone may match one, to keep its link.
+//   - the company rule (TSK-117; lib/core-model/company-rule.ts): a contact from the phone gets its Organization from
+//     a business email domain or a card the person supplied, never from the phone's company or notes field.
 
 import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import { COLD_LEAD_SOURCES } from "@/lib/prospecting/scorer"
@@ -31,6 +37,7 @@ import type {
   CoreSource,
   LifecycleStage,
   MergeRecord,
+  LookupMark,
   Organization,
   Person,
   Relationship,
@@ -47,9 +54,12 @@ import { stageMoveRefusal } from "./lifecycle"
 import { scoreOrganization } from "./score"
 import { affiliationRoleForDomain, rolesForDomain } from "./own-company"
 import { effectiveVisibility } from "./visibility"
+import { companyFromContact, type CompanyChoice, type SuppliedCard } from "./company-rule"
+import { isInLookup } from "./lookup-mark"
 
-export type NewPerson = Omit<Person, "id" | "created_at" | "updated_at" | "read_only">
-export type NewOrganization = Omit<Organization, "id" | "created_at" | "updated_at" | "read_only">
+// `archived` (the Lookup mark) is written only by CoreStore.setLookupMark, never by a create or an update.
+export type NewPerson = Omit<Person, "id" | "created_at" | "updated_at" | "read_only" | "archived">
+export type NewOrganization = Omit<Organization, "id" | "created_at" | "updated_at" | "read_only" | "archived">
 export type NewAffiliation = Omit<Affiliation, "id" | "created_at" | "updated_at" | "read_only">
 
 export interface CoreStore {
@@ -84,6 +94,24 @@ export interface CoreStore {
    * record together. A patch key whose value is undefined clears the field. Returns the kept Person as written.
    */
   mergePeopleAtomically(keepId: string, absorbId: string, plan: (keep: Person | null, absorb: Person | null) => PersonMergePlan): Promise<Person>
+  /**
+   * The only writer of the Lookup mark (TSK-117). One transaction, on its own read: a mark is set only on a record that
+   * has none, and cleared only from one that has one; a missing or merged record is refused. Refusals are
+   * CoreRuleError: 404 `not_found`, 409 `merged`, `already_in_lookup` or `not_in_lookup`.
+   */
+  setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null): Promise<void>
+}
+
+/**
+ * The check setLookupMark makes on its transaction's read (shared by the Firestore and in-memory stores). Throws
+ * CoreRuleError to refuse.
+ */
+export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: string } | null, mark: LookupMark | null): void {
+  if (!current) throw new CoreRuleError("Not found", 404, "not_found")
+  if (current.merged_into) throw new CoreRuleError("That record was merged into another; move the one it was merged into.", 409, "merged")
+  const marked = isInLookup(current)
+  if (mark && marked) throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
+  if (!mark && !marked) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
 }
 
 /** What a merge writes, decided by planPersonMerge on the transaction's own reads. */
@@ -144,7 +172,15 @@ export interface PersonArrival {
   address_book?: AddressBook
   /** The Google link, written with a new Person in the same write (the sync's import). */
   google?: GoogleLink
+  /**
+   * The phone sync only: an address-book contact may match a Person in the Lookup by email, to keep its link (the mark
+   * stays). Everything else that matches one is refused (`in_lookup`) until someone restores them.
+   */
+  allowLookup?: boolean
 }
+
+/** The message every refused arrival for a Lookup record carries. Says nothing a viewer could not already see. */
+export const IN_LOOKUP_MESSAGE = "That person is in the Lookup. Restore them first, or dismiss this."
 
 /** The relationship and visibility a new record gets. Personal is always `private`. */
 export function relationshipAndVisibility(input: { relationship?: Relationship; visibility?: Visibility }): {
@@ -172,6 +208,7 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
     const existing = await store.findPersonByEmail(email)
     if (existing) {
       assertMayTouch(existing, input.allowPrivate)
+      if (isInLookup(existing) && !input.allowLookup) throw new CoreRuleError(IN_LOOKUP_MESSAGE, 409, "in_lookup")
       const consent = mergeConsent(existing.consent, consentFromSource(input.source, input.at))
       const nextStage = laterStage(existing.lifecycle_stage, stage)
       const roles = Array.from(new Set([...existing.roles, ...(input.roles ?? [])]))
@@ -220,7 +257,8 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
 
 /**
  * Match the Organization by domain, or create and score it (scoring on arrival). An arrival with no company
- * domain (a free-mail address and no website) makes no Organization, because nothing could match it again.
+ * domain (a free-mail address and no website) makes no Organization, because nothing could match it again. One that
+ * matches an Organization in the Lookup gets none either.
  */
 export async function ensureOrganization(
   store: CoreStore,
@@ -242,6 +280,9 @@ export async function ensureOrganization(
   const name = (input.name ?? "").trim()
   if (!domain && !(input.byName && organizationNameKey(name))) return null
   const existing = domain ? await store.findOrganizationByDomain(domain) : await store.findOrganizationByName(name)
+  // A company in the Lookup keeps its domain claim, and nothing brings it back but a person's restore: the arrival is
+  // left without a company rather than linked to a record no CRM view shows.
+  if (existing && isInLookup(existing)) return null
   if (existing) {
     // A company first seen only through a personal contact becomes business once a business arrival names it.
     if (existing.visibility === "private" && visibility !== "private") {
@@ -293,10 +334,13 @@ export async function recordArrival(
     allowPrivate?: boolean
     address_book?: AddressBook
     google?: GoogleLink
+    allowLookup?: boolean
+    /** A card the person supplied (email signature, contact card): step 2 of the company rule for a phone contact. */
+    card?: SuppliedCard
   },
   cohorts: CohortLike[],
-): Promise<{ person: Person; organization: Organization | null; activity: Activity; created: boolean }> {
-  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, ...activityInput } = input
+): Promise<{ person: Person; organization: Organization | null; activity: Activity; created: boolean; company?: CompanyChoice }> {
+  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, card, ...activityInput } = input
   const problem = validateActivity({ ...activityInput })
   if (problem) throw new CoreRuleError(problem)
   const { person, created } = await ensurePerson(store, {
@@ -311,21 +355,43 @@ export async function recordArrival(
     allowPrivate,
     address_book,
     google,
+    allowLookup,
   })
   const fromAddressBook = Boolean(address_book) || input.source === "google_contacts"
-  const organization = await ensureOrganization(
-    store,
-    {
-      name: input.contact.company,
-      website: input.contact.website,
-      // A personal address names a person, not a company: only a business email's domain makes an Organization.
-      email: person.relationship === "personal" ? undefined : input.contact.email,
-      location: input.contact.location,
-      visibility: person.relationship === "personal" ? "private" : "business",
-      byName: fromAddressBook,
-    },
-    cohorts,
-  )
+  let organization: Organization | null
+  let company: CompanyChoice | undefined
+  if (fromAddressBook) {
+    // The company rule: a business email domain, else a card the person supplied, else nothing (the founder is asked
+    // when he marks the contact business). Never the phone's company or notes field (contact.company here). A personal
+    // contact gets no Organization at all.
+    company =
+      person.relationship === "personal"
+        ? undefined
+        : companyFromContact({ emails: [...(address_book?.emails ?? []).map((e) => e.value), input.contact.email], card })
+    organization =
+      company?.from === "email_domain"
+        ? await ensureOrganization(store, { website: company.domain, location: input.contact.location }, cohorts)
+        : company?.from === "supplied_card"
+          ? await ensureOrganization(
+              store,
+              { name: company.name, website: company.domain, location: input.contact.location, byName: !company.domain },
+              cohorts,
+            )
+          : null
+  } else {
+    organization = await ensureOrganization(
+      store,
+      {
+        name: input.contact.company,
+        website: input.contact.website,
+        // A personal address names a person, not a company: only a business email's domain makes an Organization.
+        email: person.relationship === "personal" ? undefined : input.contact.email,
+        location: input.contact.location,
+        visibility: person.relationship === "personal" ? "private" : "business",
+      },
+      cohorts,
+    )
+  }
   const role: AffiliationRole = roles?.[0] ?? (fromAddressBook ? "works_at" : "prospect")
   if (organization) {
     await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, role), input.contact.title)
@@ -337,7 +403,7 @@ export async function recordArrival(
     person_id: person.id,
     organization_id: organization?.id,
   })
-  return { person, organization, activity, created }
+  return { person, organization, activity, created, ...(company ? { company } : {}) }
 }
 
 // ── Triage ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -576,6 +642,8 @@ export async function editPerson(
   const current = await store.getPerson(id)
   if (!current || current.merged_into) throw new CoreRuleError("Not found", 404)
   if (effectiveVisibility(current) === "private" && !opts.founder) throw new CoreRuleError("Not found", 404)
+  // A Lookup record is out of the CRM: it is restored first, then edited.
+  if (isInLookup(current)) throw new CoreRuleError("Not found", 404, "in_lookup")
   if (!opts.byPerson) {
     const refusal = automationPatchRefusal(patch as Record<string, unknown>)
     if (refusal) throw new CoreRuleError(refusal)
@@ -639,6 +707,8 @@ export function planPersonMerge(keep: Person | null, absorb: Person | null, acto
     throw new CoreRuleError("A personal and a business contact cannot be merged; make the personal one business first.", 409)
   }
   if (keep.merged_into || absorb.merged_into) throw new CoreRuleError("One of these people was already merged.", 409)
+  // A Lookup record is out of the CRM: restore it first, then merge.
+  if (isInLookup(keep) || isInLookup(absorb)) throw new CoreRuleError("Both people must be stored records.", 404, "in_lookup")
 
   const emails = Array.from(new Set([...keep.emails, ...absorb.emails]))
   const moved = absorb.emails.filter((e) => !keep.emails.includes(e))

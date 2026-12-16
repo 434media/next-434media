@@ -10,7 +10,7 @@ import {
 import { suppressionReason } from "@/lib/firestore-suppression"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
-import { assertSendsRunning, isSendsStopped, outreachConsentDecision, type OutreachConsentReaders } from "@/lib/outbound-gates"
+import { assertSendsRunning, isSendsStopped, lookupWall, outreachConsentDecision, type OutreachConsentReaders } from "@/lib/outbound-gates"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { leadOutreachMessage } from "@/lib/core-model/message-paths"
 
@@ -97,6 +97,19 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json(
       { error: `Not sent. ${jurisdiction.reason}`, code: "jurisdiction" },
       { status: 403 },
+    )
+  }
+
+  // The Lookup wall (TSK-117): no outreach to a person in the Lookup, and no override. An unreadable answer refuses.
+  const lookup = await lookupWall(lead.email)
+  if (lookup.kind !== "send") {
+    if (lookup.kind === "hold") console.error(`[send-outreach] lead ${id}: ${lookup.why}`)
+    return NextResponse.json(
+      {
+        error: lookup.kind === "refuse" ? `Not sent: ${lookup.why}.` : `Not sent: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+        code: lookup.code,
+      },
+      { status: 409 },
     )
   }
 

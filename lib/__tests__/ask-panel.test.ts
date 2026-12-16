@@ -13,7 +13,7 @@ import { checkFields, newTask, verifyChain } from "../agent/ledger"
 import { createTask } from "../agent/ledger-server"
 import { refusal } from "../engine/tool-policy"
 import { ASK_DECLARATIONS, OPPORTUNITY_STAGE_LABEL, UNDO_WINDOW_MS, askActor, askPermitted, askSelectionOf, classifyAsk, proposalHash, renderAskPrompt, stageMoveProblem, boundedHistory } from "../ask/policy"
-import { AskRefused, TASKS_COLLECTION, applyTaskEdit, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
+import { ASK_TASK_FIELDS, AskRefused, TASKS_COLLECTION, applyTaskEdit, checkTaskPatch, recordStageEdit, stageUndoable, undoStageEdit, undoTaskEdit } from "../ask/edits"
 import { parseSendCard, sendFromCard, type SendCardDeps } from "../ask/send"
 import { step } from "../agent/ledger-server"
 import { confirmStageChange, parseConfirm, type ConfirmDeps } from "../ask/confirm"
@@ -23,6 +23,8 @@ import { MemoryAgentDb } from "./helpers/agent-db"
 import { ASK_COST_KIND, ASK_MODEL, ASK_MONTHLY_CAP_USD, askCapMessage, askMonthlyCapUsd, askSpendOf, monthStartOf } from "../ask/limits"
 import { modelAllowed } from "../engine/models"
 
+/** A staff member, for whether they may see a task: the founder's rows are an invented founder's (lib/founder-rows.ts). */
+const STAFF = { founder: false as const, name: "Barb", keys: { assignees: ["founder@example.test", "invented founder"] } }
 const NOW = "2026-11-18T15:00:00.000Z"
 const at = (ms = 0) => new Date(Date.parse(NOW) + ms).toISOString()
 const COMMIT = "b".repeat(40)
@@ -128,7 +130,7 @@ async function editSetup() {
 
 test("a task edit writes the task, a record_edit Activity with the value before, and edit_applied, together", async () => {
   const { db, turn } = await editSetup()
-  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { due_date: "2026-11-21", status: "completed" }, by: MEMBER.email, actor: MEMBER.actor!, now: at(1000) })
+  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { due_date: "2026-11-21", status: "completed" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: at(1000) })
   const task = db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!
   assert.equal(task.due_date, "2026-11-21")
   assert.equal(task.status, "completed")
@@ -148,7 +150,7 @@ test("a task edit writes the task, a record_edit Activity with the value before,
 
 test("Undo puts the values back once, for the maker or the founder, inside the window only", async () => {
   const { db, turn } = await editSetup()
-  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: MEMBER.email, fullAdmin: true, actor: MEMBER.actor!, now: at(0) })
+  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: MEMBER.email, fullAdmin: true, actor: MEMBER.actor!, viewer: STAFF, now: at(0) })
   // Someone else, not the founder: refused.
   await assert.rejects(undoTaskEdit({ db, activityId: e.activityId, by: "other@example.test", founder: false, actor: "member:zzz", now: at(1000) }), (err: AskRefused) => err.status === 403)
   // After the window: refused, even for the maker.
@@ -164,7 +166,7 @@ test("Undo puts the values back once, for the maker or the founder, inside the w
 
 test("the founder may undo another person's edit; a field changed again since is never overwritten", async () => {
   const { db, turn } = await editSetup()
-  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, now: at(0) })
+  const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: at(0) })
   db.col(TASKS_COLLECTION).set("task9", { ...db.get<object>(TASKS_COLLECTION, "task9"), status: "deferred" })
   await assert.rejects(undoTaskEdit({ db, activityId: e.activityId, by: FOUNDER.email, founder: true, actor: "founder", now: at(1000) }), /changed since/)
   db.col(TASKS_COLLECTION).set("task9", { ...db.get<object>(TASKS_COLLECTION, "task9"), status: "blocked" })
@@ -175,9 +177,9 @@ test("the founder may undo another person's edit; a field changed again since is
 test("a task edit with nothing to change, a bad date or an unknown task writes nothing", async () => {
   const { db, turn } = await editSetup()
   const seq = db.task(turn)!.seq
-  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { due_date: "Friday" }, by: MEMBER.email, actor: MEMBER.actor!, now: NOW }), /YYYY-MM-DD/)
-  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { status: "in_progress" }, by: MEMBER.email, actor: MEMBER.actor!, now: NOW }), /already has/)
-  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "nope", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, now: NOW }), /not found/)
+  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { due_date: "Friday" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: NOW }), /YYYY-MM-DD/)
+  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { status: "in_progress" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: NOW }), /already has/)
+  await assert.rejects(applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "nope", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: NOW }), /not found/)
   assert.equal(db.task(turn)!.seq, seq)
   assert.equal(db.col("crm_activities").size, 0)
 })
@@ -260,6 +262,8 @@ function turnSetup(opts: { controls?: AgentControls; pin?: SkillPin | null; step
     triage: async (id) => ({ activityId: id, label: "Lee: made a lead" }),
     stageTarget: async () => ({ name: "Riverwalk Events", from: "proposal", revision: "r1" }),
     resolveRef: async (ref) => (ref === "TSK-9" ? { kind: "task", id: "task9" } : ref === "OPP-1045" ? { kind: "opportunity", id: "opp1" } : null),
+    // A staff member; the founder's rows are an invented founder's (lib/founder-rows.ts).
+    taskViewer: async () => ({ founder: false, name: "Barb", keys: { assignees: ["founder@example.test", "invented founder"] } }),
     ...opts.data,
   }
   let clock = 0, n = 0
@@ -543,20 +547,20 @@ test("M8: a crm_only or intern holder of Ask cannot take over someone else's tas
   // Not the owner, not a full admin: refused, and nothing written.
   const a = await editSetup()
   await assert.rejects(
-    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, now: NOW }),
+    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, viewer: STAFF, now: NOW }),
     (err: AskRefused) => err.status === 403 && /only your own/.test(err.message),
   )
   assert.equal(a.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
   assert.equal(a.db.entries(a.turn).filter((x) => x.kind === "edit_applied").length, 0)
   // A field that is not an owner field: allowed for anyone, as the route allows it.
-  await applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 2, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, now: NOW })
+  await applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 2, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, viewer: STAFF, now: NOW })
   // The owner, named by display name: may hand it on.
   const b = await editSetup()
-  await applyTaskEdit({ db: b.db, turnTaskId: b.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: "barb@example.test", byName: "Barb", actor: MEMBER.actor!, now: NOW })
+  await applyTaskEdit({ db: b.db, turnTaskId: b.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: "barb@example.test", byName: "Barb", actor: MEMBER.actor!, viewer: STAFF, now: NOW })
   assert.equal(b.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Jesse")
   // A full admin: may reassign anyone's.
   const c = await editSetup()
-  await applyTaskEdit({ db: c.db, turnTaskId: c.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: FOUNDER.email, fullAdmin: true, actor: "founder", now: NOW })
+  await applyTaskEdit({ db: c.db, turnTaskId: c.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: FOUNDER.email, fullAdmin: true, actor: "founder", viewer: { founder: true }, now: NOW })
   assert.equal(c.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Jesse")
 })
 
@@ -572,4 +576,15 @@ test("M8: the Ask tool passes who is asking, and the session's full-admin answer
   const turn = turnSetup({ steps: [{ tool: "update_task", input: { task_id: "task9", assigned_to: "Member" } }, { text: "Done." }] })
   await runAskTurn({ question: "Give me Barb's deck task", history: [] }, { ...MEMBER, name: "Member" }, turn.deps)
   assert.equal(turn.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
+})
+
+test("Ask's task edit keeps its three fields: the connector's wider list is not Ask's, and a connector edit id is not Ask's to undo", async () => {
+  assert.deepEqual(ASK_TASK_FIELDS, ["due_date", "status", "assigned_to"])
+  assert.deepEqual(checkTaskPatch({ due_date: "2026-12-05", status: "blocked", assigned_to: " Staff Person " }), { due_date: "2026-12-05", status: "blocked", assigned_to: "Staff Person" })
+  for (const k of ["priority", "title", "description", "web_links", "next_owner", "opportunity_id", "brand"]) {
+    assert.throws(() => checkTaskPatch({ [k]: "x" } as never), (e: unknown) => e instanceof AskRefused && e.message === `${k} cannot be changed here.`, k)
+  }
+  assert.throws(() => checkTaskPatch({}), /Nothing to change: a due date, a status or an assignee\./)
+  const db = new MemoryAgentDb()
+  await assert.rejects(undoTaskEdit({ db, activityId: "connector-edit-t1-1796061600000-e1", by: "founder@434media.com", founder: true, actor: "founder", now: "2026-12-14T18:00:00.000Z" }), (e: unknown) => e instanceof AskRefused && e.status === 404)
 })

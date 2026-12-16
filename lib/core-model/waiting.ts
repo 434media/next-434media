@@ -8,6 +8,7 @@
 
 import type { InboxItem } from "@/types/core-model"
 import { inboxOf, type CoreView } from "./assemble"
+import { nextOwnerLabel, normalizeNextOwner } from "../next-owner"
 
 /** The inbox: untriaged activities with their Person and Organization (fit and grade). */
 export function inboxItems(view: CoreView): InboxItem[] {
@@ -71,6 +72,11 @@ export interface AssignedTaskRow {
   source?: string
   createdAt: string | null
   overdue: boolean
+  /**
+   * Who acts next, in words ("Coordinator", "Polí", a name), or null when the row's owner does (no pill). Worked out
+   * here, on the server, with the viewer's founder flag, so a private Person's name never reaches anyone else.
+   */
+  nextOwner: string | null
 }
 
 const OPEN_TASK = (status: unknown) => status !== "completed" && status !== "deferred"
@@ -81,12 +87,14 @@ const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined)
  * roster name or their email, compared without case or outer spaces, as the 434 connector compares it. Each task once;
  * any id in `exclude` (the founder's Polí, security and saved-draft rows, already on To do) is left out, so a row is
  * never shown twice. Overdue first, then by due date, then those with no due date, oldest first. `today` is YYYY-MM-DD.
+ * `viewer.founder` decides whether a private Person named as the next owner is shown by name; absent, it is not.
  */
 export function assignedTaskRows(
   docs: { id: string; data: Record<string, unknown>; createdAt?: string | null }[],
   who: { name?: string; email?: string },
   exclude: ReadonlySet<string>,
   today: string,
+  viewer: { founder?: boolean } = {},
 ): AssignedTaskRow[] {
   const mine = new Set([who.name, who.email].map((v) => (v ?? "").trim().toLowerCase()).filter(Boolean))
   if (mine.size === 0) return []
@@ -106,6 +114,7 @@ export function assignedTaskRows(
         ...(str(data.source) ? { source: str(data.source) } : {}),
         createdAt: createdAt ?? null,
         overdue: !!due && due < today,
+        nextOwner: nextOwnerLabel(normalizeNextOwner(data.next_owner), viewer),
       }
     })
   return rows.sort(

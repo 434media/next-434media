@@ -2,6 +2,7 @@
 // Migrated from Airtable Base: app6lXqEqHFG9ZJ20
 
 import type { SquadKey } from "../components/crm/types"
+import type { NextOwner } from "../lib/next-owner"
 
 // Base record interface with common fields
 export interface BaseRecord {
@@ -391,6 +392,8 @@ export interface Task extends BaseRecord {
   attachments?: TaskAttachment[]
   comments?: TaskComment[]
   tagged_users?: string[] // Array of user emails
+  /** Who acts next (lib/next-owner.ts). Absent: the owner (`assigned_to`). Set by the server's checked paths only. */
+  next_owner?: NextOwner
 
   // Opportunity fields. A task can be promoted onto the opportunities kanban,
   // where it sits in the same columns as a ClientRecord — so it carries the
@@ -648,6 +651,14 @@ export const CRM_COLLECTIONS = {
   COMPANY_LOOKUPS: "crm_company_lookups",
   /** The company lookup's daily count, one doc per UTC day, reserved in a transaction against the daily cap. */
   COMPANY_LOOKUP_DAYS: "crm_company_lookup_days",
+  /**
+   * The founder step-up (TSK-114, H8; lib/founder-step-up-server.ts). Server-only: the founder's passkeys (public keys
+   * and sign counts, no secret), single-use two-minute challenges, and ten-minute step-up records keyed by a hash of
+   * the cookie's id and bound to the session.
+   */
+  FOUNDER_PASSKEYS: "founder_passkeys",
+  FOUNDER_STEP_UP_CHALLENGES: "founder_step_up_challenges",
+  FOUNDER_STEP_UPS: "founder_step_ups",
 } as const
 
 // ============================================
@@ -1019,6 +1030,8 @@ export type OutreachSequenceStopReason =
   // A cold (prospected or partner) lead that can't be confirmed as in the United States
   // (master 5.3; lib/prospecting/scorer.ts coldOutreachGateForLead).
   | "jurisdiction"
+  // The person was moved to the Lookup (TSK-117; lib/outbound-gates.ts lookupWall). Restore them to send again.
+  | "in_lookup"
   | "manual"
   | "completed"
 

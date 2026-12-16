@@ -3,6 +3,7 @@ import { requireAdmin } from "@/lib/auth"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { ensureAffiliation } from "@/lib/core-model/service"
 import { canSee } from "@/lib/core-model/visibility"
+import { isInLookup } from "@/lib/core-model/lookup-mark"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
 import { CORE_ROLES, type CoreRole } from "@/types/core-model"
 
@@ -25,6 +26,10 @@ export async function POST(request: NextRequest) {
     const [person, org] = await Promise.all([firestoreCoreStore.getPerson(personId), firestoreCoreStore.getOrganization(organizationId)])
     if (!person || !org || !canSee(person, viewer) || !canSee(org, viewer)) {
       return NextResponse.json({ error: "Both must be stored records you can see" }, { status: 404 })
+    }
+    // A record in the Lookup (TSK-117) is out of the CRM: restore it before linking it.
+    if (isInLookup(person) || isInLookup(org)) {
+      return NextResponse.json({ error: "One of these is in the Lookup; restore it first", code: "in_lookup" }, { status: 409 })
     }
     const link = await ensureAffiliation(firestoreCoreStore, person.id, org.id, role, optString(body?.title, 200))
     return NextResponse.json({ success: true, data: link }, { status: 201 })

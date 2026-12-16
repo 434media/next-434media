@@ -10,7 +10,8 @@ import { brandName, buildWelcomeEmail, type WelcomeBrand } from "./email-templat
  * Sends the sign-up welcome (SP-7). The one sender for every owned brand's sign-up form, so suppression, dedupe and
  * the unsubscribe link live in one place (.claude/skills/outbound-compliance). Its callers: the Mailchimp webhook once a
  * double opt-in is confirmed (lib/mailchimp-welcome-on-confirm.ts), for the 434media.com forms and the AMPD Project,
- * Salute to Troops and TXMX Boxing sites alike; and POST /api/public/welcome for a TXMX Boxing fan account.
+ * Salute to Troops and TXMX Boxing sites alike. (POST /api/public/welcome, for the other sites, had no caller left and
+ * was retired with its key, TSK-49.)
  *
  * - Suppression: an address on `email_suppression` is never sent to.
  * - Dedupe: one welcome per brand per address, ever. The ledger campaign is `welcome:<brand>`; its row is claimed in a
@@ -19,15 +20,14 @@ import { brandName, buildWelcomeEmail, type WelcomeBrand } from "./email-templat
  * - Unsubscribe: an HMAC-signed link in the body, and List-Unsubscribe / List-Unsubscribe-Post headers for one-click.
  *   The link is the 434media.com unsubscribe route, which suppresses the address and unsubscribes it in Mailchimp.
  * - Consent: only called once a double opt-in is confirmed: the member reads "subscribed" in Mailchimp
- *   (lib/mailchimp-welcome-on-confirm.ts), or, for a TXMX Boxing fan account (`txmxfan`), the account itself. A report
- *   download without the newsletter box ticked gets no welcome.
+ *   (lib/mailchimp-welcome-on-confirm.ts). A report download without the newsletter box ticked gets no welcome.
  *
  * Never throws: a failed welcome is logged and reported, and never fails the sign-up that triggered it.
  *
  * Kill switch: nothing is sent unless WELCOME_EMAIL_ENABLED is exactly "true". Unset, empty or any other value means
- * off, so the welcome is off by default and a deploy without the variable sends nothing. It is off while the postal
- * address in the template is out of date (founder, 2026-12-03). When off, the sign-up still succeeds and the outcome is
- * "disabled"; /api/public/welcome still answers 200, so the brand sites that call it behave the same either way.
+ * off, so the welcome is off by default and a deploy without the variable sends nothing. It was off until the postal
+ * address in the template was brought up to date (founder, 2026-12-03; TSK-46). When off, the sign-up still succeeds
+ * and the outcome is "disabled".
  */
 
 const REPLY_TO = "hello@434media.com"

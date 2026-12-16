@@ -7,6 +7,8 @@
 // The rules, each tested in lib/__tests__/company-lookup.test.ts:
 //   - business arrivals only: a personal or private contact, and anything from the founder's Google Contacts, is
 //     never looked up;
+//   - nothing in the Lookup (TSK-117): an arrival from a person there, and a domain whose Organization is there, are
+//     never looked up, so no credit is spent on a record nobody restored;
 //   - free-mail and 434's own domains are skipped (lib/core-model/identity.ts);
 //   - once per domain: the result is stored on the Organization (claimed by domain in `crm_org_domains`) as
 //     `company_lookup`, reserved in a transaction before the call, so two runs never both pay for one domain;
@@ -24,6 +26,7 @@ import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import type { ApolloPerson } from "@/lib/prospecting/apollo"
 import type { CompanyLookupMark, InboxItem, Organization, Relationship, Visibility } from "@/types/core-model"
 import { FREE_MAIL_DOMAINS, isOwnDomain, normalizeDomain, normalizeEmail } from "./identity"
+import { isInLookup } from "./lookup-mark"
 import { scoreOrganization } from "./score"
 import type { NewOrganization } from "./service"
 
@@ -51,6 +54,8 @@ export interface LookupCandidate {
   visibility?: Visibility
   /** The inbox activity it came from, for the log. */
   activity_id?: string
+  /** The arrival's person, or its company, is in the Lookup (TSK-117). */
+  in_lookup?: boolean
 }
 
 export type LookupSkip =
@@ -60,6 +65,8 @@ export type LookupSkip =
   | "personal"
   | "google_contacts"
   | "private_organization"
+  | "in_lookup"
+  | "lookup_organization"
   | "not_thin"
   | "already_looked_up"
   | "in_progress"
@@ -75,6 +82,7 @@ export function lookupGate(c: LookupCandidate): { domain: string } | { reason: L
   // Personal first: a personal contact is never looked up, whatever its address.
   if (c.relationship === "personal" || c.visibility === "private") return { reason: "personal", domain: "" }
   if (c.source === "google_contacts") return { reason: "google_contacts", domain: "" }
+  if (c.in_lookup) return { reason: "in_lookup", domain: "" }
   const email = normalizeEmail(c.email)
   if (!email) return { reason: "no_email", domain: "" }
   const domain = normalizeDomain(email.split("@")[1])
@@ -179,6 +187,7 @@ export async function lookupCompany(deps: CompanyLookupDeps, c: LookupCandidate,
   // The Organization for this domain: the stored one, or a new one named for what the arrival said.
   let org = await deps.store.findOrganizationByDomain(domain)
   if (org?.visibility === "private") return { domain, status: "skipped", reason: "private_organization" }
+  if (org && isInLookup(org)) return { domain, status: "skipped", reason: "lookup_organization" }
   const done = lookupDone(org?.company_lookup, Date.parse(at))
   if (done) return { domain, status: "skipped", reason: done === "done" ? "already_looked_up" : "in_progress" }
   if (org && !isThin(org)) return { domain, status: "skipped", reason: "not_thin" }
@@ -297,5 +306,6 @@ export function candidatesFromInbox(items: InboxItem[]): LookupCandidate[] {
       relationship: i.person?.relationship ?? i.activity.relationship,
       visibility: i.activity.visibility === "private" || i.person?.visibility === "private" ? "private" : undefined,
       activity_id: i.activity.id,
+      ...(i.activity.in_lookup || isInLookup(i.person) || isInLookup(i.organization) ? { in_lookup: true } : {}),
     }))
 }

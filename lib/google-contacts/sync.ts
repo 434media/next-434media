@@ -1,5 +1,6 @@
-// The Google Contacts sync: the CRM is the system of record, Google is the pipe that feeds the founder's phone
-// (spec, "The Google Contacts sync: the CRM is the master").
+// The Google Contacts sync: the CRM is the system of record, and the sync reads the founder's phone (spec, "The Google
+// Contacts sync: one way, from the phone"). Write-back, step 3 below, is retired and switched off (founder, 2026-12-15);
+// its code goes with TSK-117's third pull request.
 //
 //   1. Import, once: every current contact is saved as a Person, `personal` unless it carries the "Business" label
 //      (or its email already belongs to a business record here, which an import must never hide). Saved directly:
@@ -14,8 +15,16 @@
 //      tried once more. Writes go only to contacts in the "434" group, which the CRM puts its saved contacts into.
 //      Nothing is ever deleted in Google, and every write is logged.
 //
+// The Lookup and the company rule (TSK-117):
+//   - a Person in the Lookup (lib/core-model/lookup-mark.ts) stays in every index a run builds (`all()` includes them),
+//     so a contact that matches one by email or link is linked to it, never imported again as a new Person, and the
+//     run never clears the mark: no patch here carries `archived` (NewPerson leaves it out).
+//   - the phone's company field never makes an Organization (lib/core-model/company-rule.ts). The import takes a
+//     business contact's company from a business email domain only; a change to the field on the phone updates the
+//     job title and the address-book copy, nothing else.
+//
 // Every dependency is injected (lib/google-contacts/server.ts wires Firestore and the People API), so the rules are
-// tested offline in lib/__tests__/google-contacts.test.ts.
+// tested offline in lib/__tests__/google-contacts.test.ts and lib/__tests__/core-model-lookup.test.ts.
 
 import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import type { AddressBookField, GoogleLink, Person, Relationship } from "@/types/core-model"
@@ -28,14 +37,7 @@ import {
 } from "@/lib/core-model/address-book"
 import { normalizeEmail } from "@/lib/core-model/identity"
 import { effectiveVisibility } from "@/lib/core-model/visibility"
-import {
-  DuplicateError,
-  ensureAffiliation,
-  ensureOrganization,
-  recordArrival,
-  type CoreStore,
-  type NewPerson,
-} from "@/lib/core-model/service"
+import { DuplicateError, recordArrival, type CoreStore, type NewPerson } from "@/lib/core-model/service"
 import { GcError } from "./client"
 import {
   contactFromBook,
@@ -122,7 +124,10 @@ export interface WriteLog {
 export interface PeopleIndex {
   /** Kept for single lookups outside a run; a run uses its own index built once from `all()`. */
   byResourceName(resourceName: string): Promise<Person | null>
-  /** Every stored Person, read once at the start of a run to build its indexes. */
+  /**
+   * Every stored Person, read once at the start of a run to build its indexes. Includes People in the Lookup, so the
+   * phone never re-imports someone who was moved there.
+   */
   all(): Promise<Person[]>
   /** Every stored Person linked to a Google contact. */
   linked(): Promise<Person[]>
@@ -254,6 +259,8 @@ async function importOne(deps: SyncDeps, m: MappedContact, ctx: RunCtx): Promise
         stage: "contact",
         relationship,
         allowPrivate: true,
+        // A Person in the Lookup claimed this address after the run read its index: link to them, keep the mark.
+        allowLookup: true,
         address_book: m.book,
         google: linkOf(m, ctx.groupRn, now),
       },
@@ -375,14 +382,8 @@ async function mergeIntoPerson(deps: SyncDeps, person: Person, m: MappedContact,
     const { emails: _e, ...rest } = patch
     updated = await deps.store.updatePerson(person.id, rest)
   }
-  if (googleWon.includes("organizations")) {
-    const org = r.book.organizations[0]
-    if (org?.name) {
-      const visibility = effectiveVisibility(updated) === "private" ? "private" : "business"
-      const o = await ensureOrganization(deps.store, { name: org.name, byName: true, visibility }, deps.cohorts)
-      if (o) await ensureAffiliation(deps.store, updated.id, o.id, "works_at", org.title)
-    }
-  }
+  // The phone's company field is the founder's note, never a company (the company rule): a change to it updates the
+  // title and the address-book copy above, and makes no Organization or link.
   if (r.changes.length) {
     const winners = new Set(r.changes.map((c) => c.winner))
     const who = winners.size === 2 ? "phone and CRM" : winners.has("google") ? "phone" : "CRM"

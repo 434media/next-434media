@@ -1,3 +1,5 @@
+import type { NextOwner } from "@/lib/next-owner"
+
 // CRM Types & Constants
 
 export interface CRMTag {
@@ -243,6 +245,8 @@ export interface Task {
   attachments?: TaskAttachment[]
   comments?: TaskComment[]
   tagged_users?: string[]
+  /** Who acts next (lib/next-owner.ts). Absent: the owner (`assigned_to`). */
+  next_owner?: NextOwner
   // Social Media Calendar fields
   is_social_post?: boolean  // Whether this task is linked to social media calendar
   social_post_date?: string  // Scheduled date for social media post

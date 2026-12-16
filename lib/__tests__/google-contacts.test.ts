@@ -1,7 +1,9 @@
 /**
  * Offline. The Google Contacts sync (434-context `04 Build/434_Core_Data_Model_Spec.md`, "The Google Contacts sync:
- * the CRM is the master"; interface contract 1.5 §2), against a fake People API and the in-memory core store:
- *   1. the import mapping: the whole record, company and title as an Affiliation, personal unless labeled Business;
+ * one way, from the phone"; interface contract 1.5 §2), against a fake People API and the in-memory core store:
+ *   1. the import mapping: the whole record, personal unless labeled Business; a business contact's company comes from
+ *      a business email domain, never from the phone's company field (TSK-117's company rule), and a personal contact
+ *      gets none;
  *   2. the import saves directly (nothing waits in the inbox) and hands over to the sync token;
  *   3. incremental: a new phone contact waits in the inbox as personal (business when labeled); a deletion in Google
  *      deletes nothing here; an expired token resyncs, and only contacts changed since the last pass arrive;
@@ -299,16 +301,19 @@ test("import: every contact is saved directly, personal unless labeled Business,
   const pat = h.person("people/c200")
   assert.equal(pat.relationship, "personal")
   assert.equal(pat.visibility, "private")
-  // Company and title become an Affiliation to an Organization, private when only a personal contact names it.
-  const aff = [...h.store.affs.values()].find((a) => a.person_id === pat.id)
-  assert.equal(aff?.role, "works_at")
-  assert.equal(aff?.title, "Owner")
-  const org = h.store.orgs.get(aff!.organization_id)
-  assert.equal(org?.name, "Sunrise Bakery")
-  assert.equal(org?.visibility, "private")
-  // A business contact's company is business.
+  // The company rule (TSK-117): a personal contact gets no Organization, whatever the phone's company field says; the
+  // field stays in the address-book copy as the founder wrote it.
+  assert.equal([...h.store.affs.values()].find((a) => a.person_id === pat.id), undefined)
+  assert.equal([...h.store.orgs.values()].some((o) => o.name === "Sunrise Bakery"), false)
+  assert.equal(pat.address_book?.organizations[0]?.name, "Sunrise Bakery")
+  // A business contact's company comes from their business email domain, never the phone's company field.
   const anaAff = [...h.store.affs.values()].find((a) => a.person_id === ana.id)
-  assert.equal(h.store.orgs.get(anaAff!.organization_id)?.visibility, "business")
+  assert.equal(anaAff?.role, "works_at")
+  const anaOrg = h.store.orgs.get(anaAff!.organization_id)
+  assert.equal(anaOrg?.domain, "alamolabs.example")
+  assert.equal(anaOrg?.name, "alamolabs.example", "named for its domain until a person or the lookup names it")
+  assert.equal(anaOrg?.visibility, "business")
+  assert.equal(h.store.orgs.size, 1, "no Organization made by name")
 
   assert.equal(h.state().phase, "sync")
   assert.equal(h.state().sync_token, "sync-1")

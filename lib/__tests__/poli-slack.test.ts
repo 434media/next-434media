@@ -5,6 +5,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { founderRowKeys } from "../founder-rows"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
 import { slackPersonOf, type SlackPerson } from "../connector-434/dispatch"
 import { SLACK_VIA, WorkRefused, checkNote } from "../connector-434/work"
@@ -41,6 +42,8 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
     controls: async () => ON,
     // Slack never asks for the version; a call would mean the D2 exception leaked.
     publishedVersion: async () => { throw new Error("Slack must not read the published version") },
+    // The founder's rows reach no one else (lib/founder-rows.ts): his keys, read for any other caller.
+    founderRowKeys: async () => founderRowKeys([FOUNDER_EMAIL], ["Marcos"]),
     recentTasks: async (since) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.createdAt >= since),
     tasksWhere: async (field, value, limit) =>
       [...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })).filter(({ data }) => field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), data) === value)
@@ -322,7 +325,9 @@ test("a failure replies that it didn't go through and marks the event failed; ca
 test("add_task_note: on a task the caller owns or assigned; kept as their comment with an edit_applied entry and the note's hash", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("mine", { ref: "TSK-5", title: "Theirs to do", assigned_to: "Staff Person", status: "in_progress" })
-  db.col("crm_tasks").set("byme", { ref: "TSK-6", title: "Assigned by staff", assigned_to: "Marcos", assigned_by: "Staff Person", status: "not_started" })
+  db.col("crm_tasks").set("byme", { ref: "TSK-6", title: "Assigned by staff", assigned_to: "Ana Teammate", assigned_by: "Staff Person", status: "not_started" })
+  // A row staff put on the founder's list is his once it is there (TSK-113): not theirs to note.
+  db.col("crm_tasks").set("forhim", { ref: "TSK-9", title: "Asked of the founder", assigned_to: "Marcos", assigned_by: "Staff Person", status: "not_started" })
   db.col("crm_tasks").set("other", { ref: "TSK-7", title: "Not theirs", assigned_to: "Marcos", status: "not_started" })
   db.col("crm_tasks").set("shut", { ref: "TSK-8", title: "Closed", assigned_to: "Staff Person", status: "completed" })
   const { d } = slackDeps(db)
@@ -338,7 +343,10 @@ test("add_task_note: on a task the caller owns or assigned; kept as their commen
   assert.equal(entry.hashes?.input, checkNote({ ref: "TSK-5", note: "Sent the deck", skill_version: SLACK_VIA }, SLACK_VIA).hash)
 
   assert.equal((await run(envelope(dm("USTAFF", "note TSK-6 result: done on my side")), d))?.code, "slack-note")
-  assert.equal((await run(envelope(dm("USTAFF", "note TSK-7 butting in")), d))?.code, "not-yours")
+  // The founder's rows read as no task at all to anyone else, so the answer says nothing about them.
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-7 butting in")), d))?.code, "not-found")
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-9 following up")), d))?.code, "not-found")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "forhim")!.comments, undefined)
   assert.equal((await run(envelope(dm("USTAFF", "note TSK-8 too late")), d))?.code, "closed")
   assert.equal((await run(envelope(dm("USTAFF", "note TSK-99 nothing")), d))?.code, "not-found")
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "other")!.comments, undefined)

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server"
 import { requireFounder } from "@/lib/founder-guard"
+import { requireFounderStepUp } from "@/lib/founder-step-up-server"
 
 export const runtime = "nodejs"
 export const maxDuration = 60
@@ -49,6 +50,28 @@ export async function POST(req: Request) {
     if (body.scoutMode === "draft") return NextResponse.json({ error: "The skill scout's Draft waits for Polí's cut-over (build sequence item 5); Proof reports what it would propose" }, { status: 400 })
     if (body.scoutMode === "off" || body.scoutMode === "proof") change.scoutMode = body.scoutMode
     if (!Object.keys(change).length) return NextResponse.json({ error: "Nothing to change" }, { status: 400 })
+    // Loosening (a resume, a mode up, sends on, Ask on) needs Touch ID too (TSK-114, H8); tightening stays one click.
+    // The switch as stored decides which; when it cannot be read, the change counts as loosening.
+    const [{ controlsChangeLoosens }, { INTAKE_SKILL }, { POLI_SKILL }, { SCOUT_SKILL }] = await Promise.all([
+      import("@/lib/founder-step-up"),
+      import("@/lib/agent/intake"),
+      import("@/lib/agent/poli"),
+      import("@/lib/agent/scout"),
+    ])
+    const before = await server
+      .readStoredControls()
+      .then((c) => ({
+        intakeMode: c.skills[INTAKE_SKILL] ?? "off",
+        poliMode: c.skills[POLI_SKILL] ?? "off",
+        scoutMode: c.skills[SCOUT_SKILL] ?? "off",
+        intakeSends: c.sends.intake_reply === true,
+        ask: c.ask === true,
+      }))
+      .catch(() => null)
+    if (controlsChangeLoosens(before, change)) {
+      const step = await requireFounderStepUp("agents-loosen", "POST /api/admin/agent/controls")
+      if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
+    }
     return NextResponse.json({ controls: await server.setControls(change) })
   } catch (e) {
     console.error("[POST /api/admin/agent/controls]", e)

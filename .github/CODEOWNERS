@@ -55,9 +55,12 @@
 /app/api/admin/staging/                      @434media/founder
 /scripts/staging/                            @434media/founder
 /lib/founder-guard.ts                        @434media/founder
+/lib/founder-step-up.ts                      @434media/founder
+/lib/founder-step-up-server.ts               @434media/founder
 /lib/__tests__/admin-owners.test.ts          @434media/founder
 /lib/__tests__/firebase-signin.test.ts       @434media/founder
 /lib/__tests__/founder-guard.test.ts         @434media/founder
+/lib/__tests__/founder-step-up.test.ts       @434media/founder
 /lib/__tests__/finance-routes-guarded.test.ts @434media/founder
 /lib/brand-share-open.ts                     @434media/founder
 /lib/brand-asset-store.ts                    @434media/founder
@@ -70,6 +73,7 @@
 /lib/admin-roles.ts                          @434media/founder
 /lib/admin-page-gate.ts                      @434media/founder
 /lib/__tests__/admin-route-roles.test.ts     @434media/founder
+/lib/__tests__/viewer-filter-reads.test.ts   @434media/founder
 /lib/__tests__/sign-in-roles.test.ts         @434media/founder
 /app/admin/**/layout.tsx                     @434media/founder
 /app/api/blog/                               @434media/founder
@@ -109,6 +113,20 @@
 /lib/ask/                                    @434media/founder
 /app/api/admin/ask/                          @434media/founder
 /lib/__tests__/ask-panel.test.ts             @434media/founder
+# TSK-115: who may close a security-check row (the security check, or the founder in the drawer; no agent path).
+/lib/__tests__/security-row-close.test.ts    @434media/founder
+# To do hand-off fix: permission checks at paths the map did not cover (who may reassign a task, write its system fields,
+# edit or delete a comment, or point a row at a private Person).
+/app/api/admin/crm/tasks/route.ts            @434media/founder
+/app/api/admin/crm/route.ts                  @434media/founder
+/app/api/admin/todo/mine/route.ts            @434media/founder
+/lib/task-comments.ts                        @434media/founder
+/lib/next-owner.ts                           @434media/founder
+/lib/next-owner-server.ts                    @434media/founder
+# TSK-113: the founder's To do rows are his alone; which rows are his, and who may see or change one.
+/lib/founder-rows.ts                         @434media/founder
+/lib/founder-rows-server.ts                  @434media/founder
+/lib/__tests__/founder-rows.test.ts          @434media/founder
 /lib/agent/                                  @434media/founder
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder
@@ -135,6 +153,17 @@
 /lib/google-contacts/                        @434media/founder
 /lib/__tests__/core-model-personal.test.ts   @434media/founder
 /lib/__tests__/google-contacts.test.ts       @434media/founder
+# TSK-117: the Lookup (the `archived` mark that takes a record out of every CRM view and every outreach path), the
+# company rule, and the readers that must honour the mark. The Cleanup screen and its routes (cleanup.ts,
+# /app/api/admin/core/cleanup/, /app/api/admin/core/lookup/) come with TSK-117's second pull request.
+/lib/core-model/lookup-mark.ts               @434media/founder
+/lib/core-model/lookup-move.ts               @434media/founder
+/lib/core-model/company-rule.ts              @434media/founder
+/lib/core-model/assemble.ts                  @434media/founder
+/lib/firestore-organizations.ts              @434media/founder
+/lib/firestore-affiliations.ts               @434media/founder
+/lib/agent/intake-server.ts                  @434media/founder
+/lib/__tests__/core-model-lookup.test.ts     @434media/founder
 
 # Money
 /lib/shopify/                                @434media/founder
@@ -358,3 +387,47 @@
 /app/api/admin/pilot-migration/              @434media/founder
 /lib/pilot-migration*.ts                     @434media/founder
 /lib/__tests__/pilot-migration.test.ts       @434media/founder
+# Backdoor scan (2026-12-14, Security Policy §10.2): files that govern agents or access, found outside the lane map.
+# The system-of-record connector's scope rules: which fields and rows an outward-facing (public) caller may never
+# receive, such as rates and thresholds.
+/lib/sor/                                    @434media/founder
+# Brand profiles: the content engine's rules, their publish and restore paths, and the script helper that is the only
+# gate between a script and production Firestore (scriptDb).
+/app/api/admin/brand-profiles/               @434media/founder
+/lib/firestore-brand-profiles.ts             @434media/founder
+/scripts/brand-profiles/                     @434media/founder
+# Cold targeting: the ICP cohorts the prospecting translator reads, the translator's prompt and its context.
+/app/api/admin/crm/cohorts/                  @434media/founder
+/lib/firestore-icp-cohorts.ts                @434media/founder
+/lib/prospecting/translator.ts               @434media/founder
+/lib/prospecting/icp-context.ts              @434media/founder
+/lib/prospecting/cohort-match.ts             @434media/founder
+/lib/icp/                                    @434media/founder
+# Prompts the site sends to a model to draft and research outreach.
+/lib/lead-prompt.ts                          @434media/founder
+/lib/lead-research.ts                        @434media/founder
+/app/api/admin/leads/*/generate-draft/       @434media/founder
+/app/api/admin/leads/*/research/             @434media/founder
+# Secrets: verifying a shared secret, minting a keyless Google credential, and the build step that loads a token.
+/lib/require-secret.ts                       @434media/founder
+/lib/secret-compare.ts                       @434media/founder
+/lib/gcp-keyless.ts                          @434media/founder
+/scripts/fonts/fetch-private-fonts.mjs       @434media/founder
+# Request guards: same-origin checks on state changes, server-side fetch limits, and the bot check on public forms.
+/lib/request-origin.ts                       @434media/founder
+/lib/safe-fetch.ts                           @434media/founder
+/lib/safe-remote-fetch.ts                    @434media/founder
+/lib/botid-guard.ts                          @434media/founder
+# Viewer filters: what a signed-out reader of the blog may see, and the per-person lists on To do.
+/lib/blog-access.ts                          @434media/founder
+/lib/task-default-filter.ts                  @434media/founder
+/lib/core-model/mine-server.ts               @434media/founder
+/lib/core-model/waiting.ts                   @434media/founder
+# Tracking scope: the routes no third-party tracker loads on (admin, travel, shared brand books, children's pages),
+# and the Meta Pixel's country gate.
+/lib/tracking-scope.ts                       @434media/founder
+/lib/meta-pixel-gate.ts                      @434media/founder
+# Who is emailed by a notification route.
+/lib/firestore-notification-routes.ts        @434media/founder
+# Money: the exam runner spends Gateway credits (capability register CAP-77).
+/scripts/exam/                               @434media/founder

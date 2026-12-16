@@ -1,7 +1,7 @@
 import crypto from "crypto"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
 import { isSuppressed } from "@/lib/firestore-suppression"
-import { assertSendsRunning, consentDecision, isSendsStopped } from "@/lib/outbound-gates"
+import { assertSendsRunning, consentDecision, isSendsStopped, lookupWall, type LookupWallReaders } from "@/lib/outbound-gates"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
@@ -145,15 +145,22 @@ async function stopSequence(
  * what happened. Throws only on a hard Resend failure (caller decides whether
  * to retry next run).
  */
-export async function runSequenceStep(lead: Lead): Promise<SequenceStepResult> {
+export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Promise<SequenceStepResult> {
   const seq = lead.outreach_sequence
   if (!seq || seq.status !== "active" || seq.next_step == null) {
     return { action: "skipped" }
   }
 
-  // Stop conditions first — status, then jurisdiction, then consent.
+  // Stop conditions first — status, then jurisdiction, then the Lookup, then consent.
   const stop = sequenceStopByStatus(lead) ?? jurisdictionStop(lead)
   if (stop) return stopSequence(lead, seq, stop)
+  // The Lookup wall (TSK-117): a person in the Lookup gets no step. An unreadable answer holds the step.
+  const lookup = await lookupWall(lead.email, wall)
+  if (lookup.kind === "refuse") return stopSequence(lead, seq, "in_lookup")
+  if (lookup.kind === "hold") {
+    console.error(`[outreach-sequence] holding lead ${lead.id} step ${seq.next_step}: ${lookup.why}`)
+    return { action: "skipped", step: seq.next_step, skipReason: "lookup_unreadable" }
+  }
   const consent = await consentDecision(lead.email, consentReaders)
   if (consent.kind === "stop") return stopSequence(lead, seq, consent.reason)
   if (consent.kind === "hold") {

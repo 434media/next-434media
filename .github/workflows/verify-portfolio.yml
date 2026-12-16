@@ -93,6 +93,8 @@ jobs:
       - run: tsx --test lib/__tests__/shop-policies.test.ts
       # The Merchant Center supplemental feed: every link must land on the product page with no redirect in between.
       - run: tsx --test lib/__tests__/merchant-feed.test.ts
+      # A product Shopify does not carry is a 404, not an error line; real Shopify failures still log as errors (TSK-53).
+      - run: tsx --test lib/__tests__/shopify-get-product.test.ts
 
       # The outreach sequence sends each step at most once, however runs overlap
       # (2b fix 11). In-memory store with Firestore-style transaction retries.
@@ -113,6 +115,9 @@ jobs:
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
       - run: tsx --test lib/__tests__/unsubscribe-token.test.ts
+      # The unsubscribe link's opt-out reaches Mailchimp, and the hourly push retries one that did not; no module hides
+      # Node's `process` (the 2026-06-02 to 2026-12-15 gap).
+      - run: tsx --test lib/__tests__/mailchimp-opt-out.test.ts
 
       # The sign-up welcome (SP-7): unsubscribe link and postal address in every brand's message, and the server-side
       # shape check on every sign-up route. Offline.
@@ -151,6 +156,10 @@ jobs:
       # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
       # wins, never delete, write-back off by default (and, on, only the 434 group, with the etag, logged), OAuth scope.
       - run: tsx --test lib/__tests__/google-contacts.test.ts
+      # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
+      # reaches a Lookup person (suppression untouched), the sync never re-imports or unmarks one, and the company rule:
+      # a business email domain, then a card the person supplied, never a free provider or the phone's notes.
+      - run: tsx --test lib/__tests__/core-model-lookup.test.ts
       # The company lookup (V1 item 4): a business arrival's company is looked up once by its email domain, never for a
       # personal contact, the Google Contacts import, free-mail or 434's own domains; capped daily and per run, every
       # credit logged; it writes only the Organization and the grade is rescored on the real company. 434's own company
@@ -203,6 +212,10 @@ jobs:
       - run: tsx --test lib/__tests__/skill-scout.test.ts
       # To do = one work area (2026-12-08): Mine lists every open task assigned to the viewer, whoever opened it, once.
       - run: tsx --test lib/__tests__/todo-mine.test.ts
+      # To do hand-off fix (2026-12-14): on the admin task PUT a drawer comment never erases a note, only its author edits
+      # or deletes it, system-owned fields are refused, and a save that completes or reopens keeps its other fields.
+      - run: tsx --test lib/__tests__/task-comments.test.ts
+      - run: tsx --test lib/__tests__/founder-rows.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
       - run: tsx --test lib/__tests__/one-work-area.test.ts
       # A repeat inquiry from the same person reaches the inbox; only a double submit (same message within a minute) collapses (2026-11-17).
@@ -223,9 +236,13 @@ jobs:
       - run: tsx --test lib/__tests__/pilot-migration.test.ts
       # The Ask panel, slice 1 (2026-11-18): tools per person, money and send refusals, Undo, the hash-bound Confirm, a turn.
       - run: tsx --test lib/__tests__/ask-panel.test.ts
+      # TSK-115 (2026-12-15): no agent path closes an open security-check row (close_task, log_sent_email, Slack's done,
+      # the Ask panel's edit and Undo), on the first read and inside the transaction; ordinary rows close as before.
+      - run: tsx --test lib/__tests__/security-row-close.test.ts
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts
+      - run: tsx --test lib/__tests__/task-migration-flag.test.ts
       # Monthly spend caps on exams, image and video, and intake (2026-11-18): the caps, what counts, fails closed, estimates.
       - run: tsx --test lib/__tests__/spend-caps.test.ts
       # Spend holds (review 2026-12-09, M10): the generate-asset cap is checked and held in one transaction, so concurrent
@@ -278,6 +295,9 @@ jobs:
       - run: tsx --test lib/__tests__/personal-data.test.ts
       # The founder-only guard (V1 item 1, finance Phase 0): deny by default, one configured identity, a verified email.
       - run: tsx --test lib/__tests__/founder-guard.test.ts
+      # The founder step-up (TSK-114, H8): a passkey assertion with user verification, checked with keys made in the test;
+      # each refusal (origin, rpId, type, challenge, flags, signature, sign count, cookie, session) and tightening untouched.
+      - run: tsx --test lib/__tests__/founder-step-up.test.ts
       # Every finance API handler calls requireFounder first: the proxy guards the page only.
       - run: tsx --test lib/__tests__/finance-routes-guarded.test.ts
       # Finance Phase 1: the QuickBooks client reads only, keeps the newest refresh token, and parses the reports.
@@ -317,6 +337,9 @@ jobs:
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
       - run: tsx --test lib/__tests__/admin-route-roles.test.ts
+      # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
+      # applies the viewer filter, or is listed with a reason.
+      - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts
       # Review 2026-12-09, PR 2: every guard reads the session through lib/auth getSession (cross-site and "sign out
       # everywhere" checks, H1), and a travel viewer's itinerary leaves the server without editor notes (H3).
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts

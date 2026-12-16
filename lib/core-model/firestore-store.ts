@@ -8,7 +8,7 @@ import * as affs from "@/lib/firestore-affiliations"
 import * as acts from "@/lib/firestore-activities"
 import { removeTriage } from "@/lib/firestore-triage-undo"
 import type { LeadSource } from "@/types/crm-types"
-import type { Activity, Person } from "@/types/core-model"
+import type { Activity, LookupMark, Person } from "@/types/core-model"
 import { invalidateCoreView } from "./read"
 import { splitName } from "./identity"
 import type { CoreStore, LeadPath } from "./service"
@@ -43,6 +43,9 @@ export const firestoreCoreStore: CoreStore = {
   removeTriage: writes(removeTriage),
   recordMerge: writes(acts.recordMerge),
   mergePeopleAtomically: writes(people.mergePeopleAtomically),
+  setLookupMark: writes((kind: "person" | "organization", id: string, mark: LookupMark | null) =>
+    kind === "person" ? people.setPersonLookupMark(id, mark) : orgs.setOrganizationLookupMark(id, mark),
+  ),
 }
 
 /** A Person's first-touch source as a lead source. The address book has no lead source of its own: "manual". */

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react"
 import type { FinanceSnapshot as Snapshot } from "@/lib/quickbooks-snapshot"
+import { confirmWithPasskey } from "@/components/admin/agents/step-up"
 
 /**
  * The finance snapshot (V1 item 1, Phase 1), from the approved mockup (434-context#230): the four tiles, revenue and
@@ -152,7 +153,18 @@ function Panel({ title, body, action, onRetry }: { title: string; body: string; 
       <p className="text-sm font-semibold text-neutral-900">{title}</p>
       <p className="mt-1 text-sm text-neutral-500">{body}</p>
       {action && (
-        <a href={action.href} className="mt-3 inline-flex h-9 items-center rounded-full px-4 text-sm font-semibold text-white" style={{ background: C.actual }}>
+        <a
+          href={action.href}
+          // Connecting money data needs Touch ID first (TSK-114, H8); the server refuses the link without it.
+          onClick={async (e) => {
+            e.preventDefault()
+            const confirmed = await confirmWithPasskey()
+            if (confirmed.ok) window.location.assign(action.href)
+            else window.alert(confirmed.error)
+          }}
+          className="mt-3 inline-flex h-9 items-center rounded-full px-4 text-sm font-semibold text-white"
+          style={{ background: C.actual }}
+        >
           {action.label}
         </a>
       )}

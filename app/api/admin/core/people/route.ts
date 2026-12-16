@@ -4,7 +4,8 @@ import { getVisibleCoreView } from "@/lib/core-model/read"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { recordArrival } from "@/lib/core-model/service"
 import { normalizeEmail } from "@/lib/core-model/identity"
-import { canHandlePersonal, canSetVisibility, effectiveVisibility, normalizeVisibility } from "@/lib/core-model/visibility"
+import { canHandlePersonal, canSee, canSetVisibility, normalizeVisibility } from "@/lib/core-model/visibility"
+import { isInLookup } from "@/lib/core-model/lookup-mark"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { CORE_ROLES, CORE_SOURCES, LIFECYCLE_STAGES, type CoreRole, type CoreSource, type LifecycleStage } from "@/types/core-model"
@@ -79,8 +80,13 @@ export async function POST(request: NextRequest) {
     if (email) {
       const existing = await firestoreCoreStore.findPersonByEmail(email)
       if (existing) {
-        if (effectiveVisibility(existing) === "private" && !canHandlePersonal(viewer)) {
+        // A record the caller may not see (restricted or private) is named to nobody below its visibility.
+        if (!canSee(existing, viewer)) {
           return NextResponse.json({ error: "That email address is already on file" }, { status: 409 })
+        }
+        // In the Lookup (TSK-117): say so, so the person can restore them rather than add a copy.
+        if (isInLookup(existing)) {
+          return NextResponse.json({ error: `${email} belongs to a person in the Lookup; restore them instead`, existing_id: existing.id, in_lookup: true }, { status: 409 })
         }
         return NextResponse.json({ error: `${email} already belongs to ${existing.name}`, existing_id: existing.id }, { status: 409 })
       }

@@ -130,6 +130,9 @@ export async function closeArrivalAfterSend(approval: Pick<StoredApproval, "arri
   try {
     const activity = await deps.activity(activityId)
     if (!activity) return { closed: false, reason: "The arrival is not in the inbox view" }
+    // The sender is in the Lookup (TSK-117): saving would bring them back, which only a person's restore may do. The
+    // arrival stays in the inbox for a person to restore the sender or dismiss it.
+    if (activity.in_lookup && !activity.triaged) return { closed: false, reason: "The sender is in the Lookup; the arrival stays in the inbox for a person to decide" }
     if (!activity.triaged) await deps.triage(activity)
     return { closed: true, activityId }
   } catch (e) {
@@ -326,7 +329,7 @@ export async function readWaiting(viewer: Viewer, now = new Date().toISOString()
       console.error("[agent:waiting] the pre-check's holds could not be read:", e instanceof Error ? e.message : e)
       return null
     }),
-    readPoliRows(),
+    readPoliRows(undefined, { founder: viewer.founder === true }),
   ])
   const { rows: poliRows, notice: poliNotice } = poli
   const approvals = approvalsSnap.docs.map((x) => x.data() as StoredApproval)
@@ -380,6 +383,8 @@ export interface PoliRow {
    * To do shows it with Copy; he sends it from his own mail. Nothing here sends.
    */
   draft?: SavedDraftView
+  /** Who acts next, in words, or null when the owner does (lib/next-owner.ts nextOwnerLabel, the viewer's founder flag). */
+  nextOwner: string | null
 }
 
 /**
@@ -396,9 +401,10 @@ export interface PoliRow {
  * so no composite index is needed. Every task carries a status (each path that creates one sets it). To do's rows are
  * picked from that set. A read that reaches POLI_READ_LIMIT, or fails, returns a `notice` To do shows: never silent.
  */
-export async function readPoliRows(collection?: TasksCollection): Promise<{ rows: PoliRow[]; notice?: string }> {
+export async function readPoliRows(collection?: TasksCollection, viewer: { founder?: boolean } = {}): Promise<{ rows: PoliRow[]; notice?: string }> {
   try {
     const [{ taskView, toIso, POLI_READ_LIMIT }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("./poli-server"), import("./poli")])
+    const { nextOwnerLabel, normalizeNextOwner } = await import("../next-owner")
     const tasks = collection ?? (await import("../firebase-admin")).getDb().collection("crm_tasks")
     // One more than the limit, so reaching it is known rather than guessed.
     const snap = await tasks.where("status", "!=", "completed").limit(POLI_READ_LIMIT + 1).get()
@@ -411,15 +417,16 @@ export async function readPoliRows(collection?: TasksCollection): Promise<{ rows
       .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
       .filter(({ d, v }) => v.status !== "completed" && v.status !== "deferred" && mine(d))
       .map(({ d, v }): PoliRow => {
+        const nextOwner = nextOwnerLabel(normalizeNextOwner(d.next_owner), viewer)
         const poli = (d.poli ?? {}) as Record<string, unknown>
         const desc = typeof d.description === "string" ? d.description : ""
         if (d.source === SECURITY_SOURCE) {
           const security = securityFields(d.security)
-          return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Row: ")[0], path: "security", createdAt: toIso(d.created_at), ...(security ? { security } : {}) }
+          return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Row: ")[0], path: "security", createdAt: toIso(d.created_at), ...(security ? { security } : {}), nextOwner }
         }
         const draft = savedDraftOf(d.reply_draft)
         const path = typeof poli.path === "string" ? poli.path : d.source === POLI_SOURCE ? "" : "reply-draft"
-        return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path, ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at), ...(draft ? { draft } : {}) }
+        return { id: v.id, ...(v.ref ? { ref: v.ref } : {}), title: v.title ?? "", detail: desc.split(" Raised by Polí")[0], path, ...(typeof poli.record_ref === "string" ? { recordRef: poli.record_ref } : {}), createdAt: toIso(d.created_at), ...(draft ? { draft } : {}), nextOwner }
       })
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
     if (!capped) return { rows }

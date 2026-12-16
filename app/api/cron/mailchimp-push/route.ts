@@ -1,6 +1,14 @@
 import { type NextRequest } from "next/server"
 import { runCronJob } from "@/lib/cron-auth"
 import { runAutoSync } from "@/lib/mailchimp-autosync"
+import { recordMailchimpOptOut, suppressionsAwaitingMailchimpOptOut } from "@/lib/firestore-suppression"
+import {
+  UNSUBSCRIBE_LINK_REASON,
+  optOutSettled,
+  syncOptOuts,
+  writeOptOutToMailchimp,
+  type OptOutSyncResult,
+} from "@/lib/mailchimp-opt-out"
 
 export const runtime = "nodejs"
 export const maxDuration = 300
@@ -22,12 +30,38 @@ export const maxDuration = 300
 // Source value (434Media, Website) is sent again with Source set to 434MEDIA (staleSourceFix). A merge-field refusal is logged with the field
 // Mailchimp names, never the address.
 //
+// After the push, each unsubscribe-link opt-out that Mailchimp does not have yet is written there (syncOptOuts,
+// lib/mailchimp-opt-out.ts), within a 45-second budget (the push itself stops at 180 s): the backfill of the 2026-06-02 to 2026-12-15 gap, then a
+// retry for any that fails at click time. It only ever sets a member to unsubscribed, and never one who confirmed a
+// subscription after the opt-out (optedInAfter).
+//
 // Preview without writing: GET this route with `?dryRun=1` and the header
 // `Authorization: Bearer <CRON_SECRET>` (the `?secret=` form was removed in 2b fix 11).
 export async function GET(request: NextRequest) {
   return runCronJob("mailchimp-push", request, async () => {
     const dryRun = request.nextUrl.searchParams.get("dryRun") === "1"
     const result = await runAutoSync({ dryRun })
+    let optOuts: OptOutSyncResult | null = null
+    try {
+      optOuts = await syncOptOuts(
+        {
+          pending: () => suppressionsAwaitingMailchimpOptOut(UNSUBSCRIBE_LINK_REASON, optOutSettled),
+          write: (email, since) => writeOptOutToMailchimp(email, fetch, { unlessOptedInAfter: since }),
+          record: recordMailchimpOptOut,
+        },
+        { dryRun, budgetMs: 45_000 },
+      )
+    } catch (err) {
+      console.error("[mailchimp-push] opt-out sync failed:", err instanceof Error ? err.name : "unknown")
+    }
+    const optOutNote = !optOuts
+      ? " — opt-outs: not read"
+      : optOuts.pending === 0
+        ? ""
+        : dryRun
+          ? ` — ${optOuts.pending} opt-outs would be written to Mailchimp`
+          : ` — opt-outs: ${optOuts.settled} settled in Mailchimp, ${optOuts.failed} to retry` +
+            (optOuts.deferred ? `, ${optOuts.deferred} left for the next run` : "")
     const verb = result.dryRun ? "would sync" : "synced"
     return {
       message:
@@ -47,8 +81,9 @@ export async function GET(request: NextRequest) {
             (result.push.errorReasons.length
               ? ` — errors: ${result.push.errorReasons.map((r) => `${r.code}${r.field ? ` [${r.field}]` : ""} ×${r.count} ("${r.sample}")`).join("; ")}`
               : "")
-          : ""),
-      detail: result as unknown as Record<string, unknown>,
+          : "") +
+        optOutNote,
+      detail: { ...(result as unknown as Record<string, unknown>), optOuts },
     }
   })
 }

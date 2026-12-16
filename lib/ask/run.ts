@@ -47,6 +47,7 @@ import {
   type StageProposal,
 } from "./policy"
 import { parseRef } from "../record-refs"
+import type { TaskViewer } from "../founder-rows"
 import { ASK_MODEL, askCapMessage, monthStartOf } from "./limits"
 
 /** Writes one turn may make. A request for more is done in more turns, each with its own Undo. */
@@ -82,6 +83,8 @@ export interface AskData {
   numberReopenedTask?(taskId: string): Promise<void>
   /** The task or opportunity a short reference names, as this person may see it; null when they cannot or it is none. */
   resolveRef(ref: string): Promise<{ kind: "task" | "opportunity"; id: string } | null>
+  /** Who this person is for the founder's rows (lib/founder-rows.ts): an edit to one they may not see reads as not found. */
+  taskViewer(): Promise<TaskViewer>
   /** The record a stage change would move, as this person may see it; null when they cannot. */
   stageTarget(kind: StageProposal["kind"], id: string): Promise<{ name: string; from: string | null; revision: string } | null>
   /** The owner's: one draft waiting in To do, exactly as it would go, or null when there is none by that id. */
@@ -323,7 +326,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
         }),
     }),
     update_task: tool({
-      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo.",
+      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo. A security-check row is never completed or deferred here: the daily security check closes it, or the founder in the task drawer.",
       inputSchema: z.object({
         task_id: z.string().min(1).max(200),
         due_date: z.string().optional(),
@@ -333,7 +336,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
       execute: ({ task_id, ...patch }) =>
         guard(async () => {
           writesLeft()
-          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, byName: c.person.name, fullAdmin: c.person.fullAdmin === true, actor: c.actor, now: deps.now() })
+          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, byName: c.person.name, fullAdmin: c.person.fullAdmin === true, actor: c.actor, viewer: await deps.data.taskViewer(), now: deps.now() })
           const label = `${applied.title}: ${applied.changes.map((x) => `${x.field.replace(/_/g, " ")} ${fmt(x.before)} → ${fmt(x.after)}`).join(", ")}`
           // A task Ask moved off completed is reopened: it gets its reference, as an update anywhere else would give it.
           const status = applied.changes.find((x) => x.field === "status")

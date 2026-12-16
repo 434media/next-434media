@@ -120,3 +120,17 @@ export function changesAny(existing: Record<string, unknown> | null | undefined,
 /** The owner fields of a CRM task, a lead and a cohort task. */
 export const TASK_OWNER_FIELDS = ["assigned_to", "secondary_assigned_to", "created_by"]
 export const LEAD_OWNER_FIELDS = ["assigned_to", "created_by"]
+
+/**
+ * Fields of a CRM task that only the system writes. PUT /api/admin/crm/tasks refuses each by name, so no admin role can
+ * rewrite them (To do hand-off fix, plan 2a). `source` comes first: Polí's own-row rules key on it. Then the marks each
+ * writer stamps: the security check (`security`), the connector (`connector`, and `closed`, `sent`, `reply_draft` from
+ * close_task, log_sent_email and save_draft), who and when (`created_by`, `created_at`), Polí (`poli`), the skill scout
+ * (`scout`, keyed on by Polí's skip), the reference store (`ref`, `from_ref`) and the pilot migration (`pilot_task_id`,
+ * `pilot_created_at`, `migrated_at`, which its rollback reads). `created_by` stays in TASK_OWNER_FIELDS for the
+ * ownership check; a PUT just never writes it.
+ */
+export const TASK_SYSTEM_FIELDS = [
+  "source", "security", "connector", "closed", "sent", "reply_draft", "created_by", "created_at",
+  "poli", "scout", "ref", "from_ref", "pilot_task_id", "pilot_created_at", "migrated_at",
+]

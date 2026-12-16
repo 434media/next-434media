@@ -24,6 +24,8 @@ import type { AskData, AskDeps, AskPerson, FindKind, TriageDecisionValue } from 
 import type { ConfirmDeps } from "./confirm"
 import { askMonthlyCapUsd, askSpendOf } from "./limits"
 import { parseRef } from "../record-refs"
+import type { TaskViewer } from "../founder-rows"
+import { taskByRefFor, tasksMatching } from "./task-find"
 
 const LIMIT = 10
 const str = (v: unknown) => (typeof v === "string" ? v : "")
@@ -64,7 +66,13 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
 /** The admin's data as this person may see and change it. */
 export function liveAskData(session: User, viewer: Viewer, origin = "https://www.434media.com"): AskData {
   const crm = canAccessSection(session, "crm")
+  // Who this person is for the founder's rows (TSK-113): read once a turn, when a task is first looked at. Fails closed:
+  // when his rows cannot be told apart, the read throws and no task is returned.
+  let taskViewer: Promise<TaskViewer> | null = null
+  const tasksViewer = () => (taskViewer ??= import("../founder-rows-server").then((m) => m.taskViewerOf(session)))
   return {
+    taskViewer: tasksViewer,
+
     async context() {
       const [{ getOne }, ctx] = await Promise.all([import("../sor/read"), import("../connector-434/context")])
       let voice = null
@@ -137,7 +145,8 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
           out.opportunities = c ? [{ id: c.id, ref: c.ref, name: c.title || c.company_name || c.name, company: c.company_name || c.name, stage: c.disposition ?? null, brand: c.brand, archived: c.is_archived || undefined, from_ref: c.from_ref }] : []
         } else if (asRef.type === "TSK") {
           const { getTaskByRef } = await import("../firestore-crm")
-          const t = await getTaskByRef(asRef.ref)
+          // A founder's row is not there for anyone but its creator and his named next owner (lib/ask/task-find.ts).
+          const t = taskByRefFor(await getTaskByRef(asRef.ref), await tasksViewer())
           out.tasks = t ? [{ id: t.id, ref: t.ref, title: t.title, assigned_to: t.assigned_to, status: t.status, due_date: t.due_date || null }] : []
         } else {
           out.note = "Projections do not exist yet."
@@ -163,8 +172,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
       }
       if (crm && kinds.includes("tasks")) {
         const { getUnifiedTasks } = await import("../firestore-crm")
-        out.tasks = (await getUnifiedTasks()).filter((t) => has(q, t.title, t.assigned_to, t.client_name)).slice(0, LIMIT)
-          .map((t) => ({ id: t.id, ref: t.ref, title: t.title, assigned_to: t.assigned_to, status: t.status, due_date: t.due_date || null }))
+        out.tasks = tasksMatching(await getUnifiedTasks(), q, await tasksViewer(), LIMIT)
       }
       return out
     },
@@ -182,7 +190,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         return c && c.is_opportunity ? { kind: "opportunity" as const, id: c.id } : null
       }
       if (parsed.type === "TSK") {
-        const t = await (await import("../firestore-crm")).getTaskByRef(parsed.ref)
+        const t = taskByRefFor(await (await import("../firestore-crm")).getTaskByRef(parsed.ref), await tasksViewer())
         return t ? { kind: "task" as const, id: t.id } : null
       }
       return null
@@ -214,9 +222,14 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         if (!snap.exists || !d || d.is_opportunity !== true) return null
         return { name: str(d.title) || str(d.company_name) || str(d.name) || id, from: typeof d.disposition === "string" ? d.disposition : null, revision: revisionOf(d.updated_at) }
       }
-      const [{ getPerson }, { canSee }] = await Promise.all([import("../firestore-people"), import("../core-model/visibility")])
+      const [{ getPerson }, { canSee }, { isInLookup }] = await Promise.all([
+        import("../firestore-people"),
+        import("../core-model/visibility"),
+        import("../core-model/lookup-mark"),
+      ])
       const p = await getPerson(id)
-      if (!p || !canSee(p, viewer)) return null
+      // A person in the Lookup (TSK-117) is never a source for Ask: the same answer as no record at all.
+      if (!p || !canSee(p, viewer) || isInLookup(p)) return null
       return { name: p.name || p.emails[0] || id, from: p.lifecycle_stage ?? null, revision: revisionOf(p.updated_at) }
     },
   }
