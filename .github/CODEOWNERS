@@ -127,6 +127,9 @@
 /lib/founder-rows.ts                         @434media/founder
 /lib/founder-rows-server.ts                  @434media/founder
 /lib/__tests__/founder-rows.test.ts          @434media/founder
+# V1 item 5, slice 2: a skill scout row is one of his To do's own rows (FOUNDER_TODO_SOURCES); the scout's test pins that
+# no staff member sees one and none is handed on. lib/agent/ and app/api/admin/agent/ are already lane 2, below.
+/lib/__tests__/skill-scout.test.ts           @434media/founder
 /lib/agent/                                  @434media/founder
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder

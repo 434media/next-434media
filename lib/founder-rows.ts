@@ -3,26 +3,28 @@
  * and not anyone with access to the MCP/CRM that ask to see open tasks"). Pure: which rows are his, and who may see or
  * change one. His keys (his addresses and roster name) are read by lib/founder-rows-server.ts.
  *
- * A row is his when it is assigned to him, or when it is one of his To do's own rows (Polí's, the security check's),
- * whatever its assignee: those rows stay on his To do and are never handed on (lib/connector-434/work.ts handRefusal).
+ * A row is his when it is assigned to him, or when it is one of his To do's own rows (Polí's, the security check's, the
+ * skill scout's), whatever its assignee: those rows stay on his To do and are never handed on (lib/connector-434/work.ts
+ * handRefusal).
  *
  * Only he sees his rows: not admins, not super admins. Two exceptions:
  *  - the teammate who created the row keeps it (founder, 2026-12-15: "If someone opens a task, they should also be able
  *    to edit, close, reassign and delete. It is their task. Just because they need something from me, does not mean I
- *    need to take complete ownership over their work."). Never a Polí or security row, never one he created, never one
- *    whose creator cannot be established (isRowCreator);
+ *    need to take complete ownership over their work."). Never a Polí, security or Scout row, never one he created,
+ *    never one whose creator cannot be established (isRowCreator);
  *  - a viewer named as the row's next owner (a person next owner whose name is the viewer's roster name).
  * Writes follow reads: whoever may not see a row may not change, close, note or draft against it, and every refusal
  * reads as "not found", so it says nothing about the row.
  */
-import { POLI_SOURCE, SECURITY_SOURCE } from "./agent/poli"
+import { POLI_SOURCE, SCOUT_SOURCE, SECURITY_SOURCE } from "./agent/poli"
 import { nameKey, normalizeNextOwner } from "./next-owner"
 
 /**
- * The founder's To do rows that carry no assignee: Polí's and the security check's (lib/agent/review-server.ts
- * readPoliRows reads them by source). They are his, so my_open_tasks lists them for him and for no one else.
+ * The founder's To do rows by source, whatever their assignee: Polí's and the security check's (lib/agent/review-server.ts
+ * readPoliRows reads them by source), and the skill scout's proposals (lib/agent/scout.ts; V1 item 5, slice 2), which
+ * wait on his decision in their own drawer. They are his, so my_open_tasks lists them for him and for no one else.
  */
-export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE]
+export const FOUNDER_TODO_SOURCES: readonly string[] = [POLI_SOURCE, SECURITY_SOURCE, SCOUT_SOURCE]
 
 /** The names a row assigned to the founder carries: his addresses and roster names, compared as `nameKey`. */
 export interface FounderRowKeys {
@@ -71,7 +73,7 @@ export function creatorStamp(email: string, rosterName: string | null | undefine
 /**
  * Whether this viewer created the row and so keeps every right on it, his row or not: see, edit, note, close, reopen,
  * reassign and delete (founder, 2026-12-15). Matched by their roster name or address, ignoring case and spacing, as
- * his keys are. Never for a Polí or security row, whatever it names as its creator; never for a row he created himself;
+ * his keys are. Never for a Polí, security or Scout row, whatever it names as its creator; never for a row he created himself;
  * never when the row names no creator or the viewer has no name and no address. The founder needs none of this.
  */
 export function isRowCreator(row: Record<string, unknown>, viewer: TaskViewer): boolean {

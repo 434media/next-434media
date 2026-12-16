@@ -39,6 +39,7 @@ import type { StoredExamReport } from "./exam-reports"
 import type { TodayLine } from "./today"
 import { RULE_REPEATS, WEEK_MS, groupReasons, runSummary, type StoredApproval } from "./review"
 import { SCOUT_SOURCE } from "./poli"
+import { stampNextOwner } from "../next-owner"
 
 export const SCOUT_SKILL = "skill-scout"
 /** How far back the pass reads the one log: runs, failures and exams. */
@@ -489,10 +490,15 @@ export function scoutRowRefusal(id: string, doc: Record<string, unknown> | null)
   return null
 }
 
+/** Who acts next on an approved proposal: the build coordinator, by its reserved id (lib/next-owner.ts). */
+export const SCOUT_BUILDER = "build-coordinator"
+
 /**
  * What a decision writes on the row, from the row as stored now (so every comment stays): Approve sets it in progress
- * for the build coordinator, with the three hand-off lines; Not now completes it with its reason. His note, if any, is
- * in his comment, on his own task.
+ * for the build coordinator, with the three hand-off lines and `next_owner` stamped for it (lib/next-owner.ts
+ * stampNextOwner: set by the founder, from the admin), so his To do shows who moves it next and the coordinator's
+ * queue (my_open_tasks, next_owner agent build-coordinator) lists it; Not now completes it with its reason. His note,
+ * if any, is in his comment, on his own task.
  */
 export function decisionPatch(doc: Record<string, unknown>, d: ScoutDecision, who: { name: string; email: string }, now: string): Record<string, unknown> {
   const due = dayOf(Date.parse(now) + PROPOSAL_DUE_DAYS * DAY_MS)
@@ -503,7 +509,9 @@ export function decisionPatch(doc: Record<string, unknown>, d: ScoutDecision, wh
   const comment = { id: `scout-${d.decision}-${Date.parse(now)}`, content, author_name: who.name?.trim() || who.email, author_email: who.email, created_at: now, mentions: [] as string[] }
   const comments = [...(Array.isArray(doc.comments) ? doc.comments : []), comment]
   const scout = { ...(isObject(doc.scout) ? doc.scout : {}), decision: { kind: d.decision === "approve" ? "approved" : "not-now", ...(d.decision === "not-now" ? { reason: d.reason } : {}), at: now, by: "founder" } }
-  return d.decision === "approve" ? { status: "in_progress", scout, comments } : { status: "completed", completed_date: now, scout, comments }
+  if (d.decision !== "approve") return { status: "completed", completed_date: now, scout, comments }
+  const next_owner = stampNextOwner({ kind: "agent", agent: SCOUT_BUILDER }, { actor: "founder", at: now, client: "admin" })
+  return { status: "in_progress", next_owner, scout, comments }
 }
 
 // ── Slice 2: the drawer ──────────────────────────────────────────────────────────────────────────────────────────────

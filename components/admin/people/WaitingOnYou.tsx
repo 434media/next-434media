@@ -16,6 +16,7 @@ import { CopyDraftButtons, SavedReplyDraft } from "@/components/admin/review/Sav
 import type { SavedDraftView } from "@/lib/connector-434/draft-view"
 import { OUTCOME_LABEL, Pill, STATUS_LABEL, when, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
+import { NextPill } from "@/components/admin/people/NextPill"
 import { ScoutDrawer, ScoutRow } from "@/components/admin/people/ScoutProposal"
 import type { InboxItem } from "@/types/core-model"
 
@@ -195,15 +196,6 @@ const STATUS_WORDS: Record<string, string> = {
   ready_for_review: "Ready for review",
   blocked: "Blocked",
   deferred: "Deferred",
-}
-
-/**
- * Who acts next, after the row's status (Display Standard §3.14, Provisional): neutral, shown only when someone other
- * than the row's owner moves it next. A row with no pill waits on its owner. A long name is cut, with the full words on hover.
- */
-function NextPill({ label }: { label?: string | null }) {
-  if (!label) return null
-  return <Pill title={`Next: ${label}`}><span className="max-w-xs truncate">Next: {label}</span></Pill>
 }
 
 /** "Dec 8" from YYYY-MM-DD, read as a calendar day, not a UTC instant. */

@@ -13,6 +13,7 @@ import { usePathname, useRouter, useSearchParams } from "next/navigation"
 import { Clock, ExternalLink, Telescope } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { Pill, when } from "@/components/admin/review/DraftDrawer"
+import { NextPill } from "@/components/admin/people/NextPill"
 import { NOT_NOW_REASONS, NOTE_MAX, type NotNowReason, type ScoutDrawer as Proposal } from "@/lib/agent/scout"
 import type { AssignedTaskRow } from "@/lib/core-model/waiting"
 
@@ -32,8 +33,9 @@ function dueLabel(day: string): string {
 /**
  * One proposal on Mine (founder only), among the task rows: its title ("Improve <skill>?" and what crossed the line),
  * a **Skill scout** pill (`neutral-900` on white, with a telescope icon), the reference pill, a status pill unless it
- * is not started, the evidence in one 12 px `neutral-500` line, and at the right "Due" and the date, or an **Overdue**
- * pill. It opens the Scout drawer.
+ * is not started, the **Next** pill once someone else moves it next (after Approve: "Next: Coordinator"), the evidence
+ * in one 12 px `neutral-500` line, and at the right "Due" and the date, or an **Overdue** pill. It opens the Scout
+ * drawer.
  */
 export function ScoutRow({ row }: { row: AssignedTaskRow }) {
   return (
@@ -45,6 +47,7 @@ export function ScoutRow({ row }: { row: AssignedTaskRow }) {
             <Pill tone="dark"><Telescope className="w-2.5 h-2.5" /> Skill scout</Pill>
             {row.ref && <Pill>{row.ref}</Pill>}
             {row.status !== "not_started" && STATUS_WORDS[row.status] && <Pill>{STATUS_WORDS[row.status]}</Pill>}
+            <NextPill label={row.nextOwner} />
           </div>
           {row.detail && <p className="mt-0.5 truncate text-xs text-neutral-500">{row.detail}</p>}
         </div>

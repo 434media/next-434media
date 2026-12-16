@@ -35,10 +35,11 @@
  */
 import { createHash } from "node:crypto"
 import { parseRef } from "../record-refs"
-import { POLI_SKILL, CONNECTOR_SOURCE, POLI_SOURCE, SECURITY_CLOSE_REFUSAL, SECURITY_ROW_CLOSERS, SECURITY_SOURCE, closesSecurityRow } from "../agent/poli"
+import { POLI_SKILL, CONNECTOR_SOURCE, SECURITY_CLOSE_REFUSAL, SECURITY_ROW_CLOSERS, SECURITY_SOURCE, closesSecurityRow } from "../agent/poli"
 import { BRANDS } from "../../components/crm/types"
 import { ASSISTANT_IDS, RESERVED_AGENT_IDS, agentLabel, nextOwnerForViewer, normalizeNextOwner, type AssistantId, type NextOwner } from "../next-owner"
 import { wrappedLinks } from "./draft-rules"
+import { FOUNDER_TODO_SOURCES } from "../founder-rows"
 
 /** The skill whose grant offers the working tools. */
 export const WORK_SKILL = POLI_SKILL
@@ -1130,14 +1131,14 @@ export function checkHandOff(i: HandOffInput): CheckedHandOff {
 }
 
 /**
- * Why this row may not be handed to a teammate, or null: the founder's own, open, and not a Polí or security-check row
- * (those stay on his To do; review H1).
+ * Why this row may not be handed to a teammate, or null: the founder's own, open, and not one of his To do's own rows,
+ * Polí's, the security check's or the skill scout's (FOUNDER_TODO_SOURCES: those stay on his To do; review H1).
  */
 export function handRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   if (!isOwnTask(task, who)) return new WorkRefused("That task is not yours to hand on. Nothing was written.", "not-yours")
   const source = String(task.source ?? "")
-  if (source === POLI_SOURCE || source === SECURITY_SOURCE) return new WorkRefused("A Polí or security-check row stays on the founder's To do: it is never handed to a teammate. Nothing was written.", "founder-row")
+  if (FOUNDER_TODO_SOURCES.includes(source)) return new WorkRefused("A Polí, security-check or skill scout row stays on the founder's To do: it is never handed to a teammate. Nothing was written.", "founder-row")
   if (!OPEN(task.status)) return new WorkRefused("That task is not open. Nothing was written.", "closed")
   return null
 }

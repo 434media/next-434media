@@ -4,7 +4,8 @@
  * hold on Chief of Staff, the founder's six initial priorities as cases, the switch, the daily cron the watchdog reads,
  * and that it calls no model. Slice 2: the proposal ids and holds, the founder's row, the one-transaction writer, his
  * decision in the Scout drawer, the Today line, Polí's skip, that a Scout row is his alone, and that it writes only a
- * proposal and a decision. Every name, task and word here is invented.
+ * proposal and a decision. Approve stamps the build coordinator as next owner; no staff member sees a Scout row, and none
+ * is handed on. Every name, task and word here is invented.
  * Run: tsx --test lib/__tests__/skill-scout.test.ts
  */
 import { test } from "node:test"
@@ -22,7 +23,9 @@ import { decideProposal, readScoutMode, readScoutToday, runScoutPass } from "../
 import { SCOUT_SOURCE, planPass, routeTask, type PoliTaskView } from "../agent/poli"
 import { taskView } from "../agent/poli-server"
 import { todayBrief, type TodayLine } from "../agent/today"
-import { FOUNDER_TODO_SOURCES, openTaskRows } from "../connector-434/work"
+import { FOUNDER_TODO_SOURCES, handRefusal, openTaskRows } from "../connector-434/work"
+import { founderRowKeys, maySeeTask, visibleTasks, type TaskViewer } from "../founder-rows"
+import { nextOwnerLabel, normalizeNextOwner } from "../next-owner"
 import { MemoryAgentDb } from "./helpers/agent-db"
 
 const NOW = "2026-12-14T11:00:00.000Z"
@@ -285,12 +288,18 @@ test("guardrail: the scout calls no model and sends nothing; it writes only a pr
       assert.ok(!src(f).toLowerCase().includes(banned.toLowerCase()), `${f} must not reference ${banned}`)
     }
   }
-  // The decision is pure: no store at all, and it imports types, the console's pure functions and Polí's sources only.
+  // The decision is pure: no store at all, and it imports types, the console's pure functions, Polí's sources and the
+  // pure next-owner stamp only.
   for (const banned of ["createDoc", "mergeDoc", "setDoc", "appendEntry", "putTask", "firebase-admin", "getDb"]) {
     assert.ok(!src("scout.ts").includes(banned), `scout.ts must not reference ${banned}`)
   }
   const imports = src("scout.ts").split("\n").filter((l) => l.startsWith("import "))
-  for (const l of imports) assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"') || l.endsWith('from "./poli"'), `scout.ts imports only types, ./review and ./poli: ${l}`)
+  for (const l of imports) {
+    assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"') || l.endsWith('from "./poli"') || l === 'import { stampNextOwner } from "../next-owner"', `scout.ts imports only types, ./review, ./poli and the next-owner stamp: ${l}`)
+  }
+  // The stamp it borrows is itself pure: no store.
+  const nextOwner = readFileSync(join(__dirname, "..", "next-owner.ts"), "utf8")
+  for (const banned of ["firebase-admin", "getDb", "-server\""]) assert.ok(!nextOwner.includes(banned), `next-owner.ts must not reference ${banned}`)
   // The server writes in two places only: writeProposal and decideProposal, each one ledger transaction.
   const server = src("scout-server.ts")
   const body = (name: string) => {
@@ -447,6 +456,10 @@ test("decisions: Approve: build it sets the row in progress, adds his comment an
   assert.deepEqual(comments[1].content.split("\n"), ["Approved: build it.", "Next owner: Coordinator", "Due: 2026-12-21", "Back to a person if: its build-sequence line is ready for your Approve"])
   assert.equal(comments[1].author_email, ME.email)
   assert.equal((doc.scout as { decision?: { kind: string } }).decision?.kind, "approved")
+  // Next owner: the build coordinator, stamped through stampNextOwner as set by the founder from the admin.
+  assert.deepEqual(doc.next_owner, { kind: "agent", agent: "build-coordinator", set_by: "founder", set_at: NOW, client: "admin" })
+  assert.deepEqual(normalizeNextOwner(doc.next_owner), doc.next_owner)
+  assert.equal(nextOwnerLabel(doc.next_owner, { founder: true }), "Coordinator")
   const did = `scout-decision-${id}`
   assert.equal(db.task(did)?.state, "done")
   assert.deepEqual(db.entries(did).map((e) => [e.kind, e.actor, e.reasonCode ?? null, e.refs?.record ?? null]), [["task_created", "founder", null, null], ["run_started", "founder", null, null], ["edit_applied", "founder", "scout-approved", `crm_tasks:${id}`]])
@@ -459,6 +472,7 @@ test("decisions: Not now completes the row with its reason; Other needs a note",
   await decideProposal(db, id, checkScoutDecision({ decision: "not-now", reason: "handle-myself" }), ME, NOW)
   const doc = db.get<Record<string, unknown>>(TASKS, id) ?? {}
   assert.deepEqual([doc.status, doc.completed_date], ["completed", NOW])
+  assert.equal(doc.next_owner, undefined)
   assert.equal((doc.comments as { content: string }[]).at(-1)?.content, "Not now: I'll handle it.")
   assert.equal(db.entries(`scout-decision-${id}`).at(-1)?.reasonCode, "scout-handle-myself")
 
@@ -563,4 +577,28 @@ test("a Scout row is the founder's: on his list whatever its assignee, never on 
   ]
   assert.deepEqual(openTaskRows(docs, "Staff One").map((r) => r.id), [])
   assert.deepEqual(openTaskRows(docs, FOUNDER, undefined, FOUNDER_TODO_SOURCES).map((r) => r.id).sort(), ["scout-r", "scout-s"])
+})
+
+test("a Scout row is the founder's alone: no staff member sees it, even assigned to them, named as its creator, or once Approve hands it to the coordinator", async () => {
+  const keys = founderRowKeys([ME.email], [FOUNDER])
+  const staff: TaskViewer = { founder: false, name: "Staff One", email: "staff@example.test", keys }
+  const { db, id } = await raised()
+  const raisedRow: Record<string, unknown> = { id, ...db.get<Record<string, unknown>>(TASKS, id) }
+  assert.ok(maySeeTask(raisedRow, { founder: true }))
+  assert.ok(!maySeeTask(raisedRow, staff))
+  // Assigned to them, or naming them as its creator: still his.
+  assert.ok(!maySeeTask({ ...raisedRow, assigned_to: "Staff One" }, staff))
+  assert.ok(!maySeeTask({ ...raisedRow, assigned_to: "", created_by: "Staff One" }, staff))
+  // Approved: in progress for the build coordinator, an agent next owner, and still unseen by staff.
+  await decideProposal(db, id, checkScoutDecision({ decision: "approve" }), ME, NOW)
+  const approved: Record<string, unknown> = { id, ...db.get<Record<string, unknown>>(TASKS, id) }
+  assert.equal(approved.status, "in_progress")
+  assert.ok(maySeeTask(approved, { founder: true }))
+  assert.ok(!maySeeTask(approved, staff))
+  const other = { id: "t-staff", title: "Book the venue", assigned_to: "Staff One", status: "not_started" }
+  assert.deepEqual(visibleTasks([raisedRow, approved, other], staff).map((r) => r.id), ["t-staff"])
+  // Never handed to a teammate, open or approved.
+  const founder = { assignee: FOUNDER, admin: true, founderSources: FOUNDER_TODO_SOURCES }
+  assert.equal(handRefusal(raisedRow, founder)?.code, "founder-row")
+  assert.equal(handRefusal(approved, founder)?.code, "founder-row")
 })
