@@ -4,7 +4,7 @@ import { getDb } from "../firebase-admin"
 import { readAgentControls } from "../agent/controls"
 import { invalidatePMCache } from "../firestore-project-management"
 import { airtableReader, downloadAttachment } from "./airtable"
-import { PM_READ_TOKEN_ENV, REHOST_COLLECTIONS, text, type SlotRef } from "./plan"
+import { appendAttachment, PM_READ_TOKEN_ENV, REHOST_COLLECTIONS, text, type SlotRef } from "./plan"
 import type { LedgerEntry, LedgerStatus, RehostDeps, RewriteResult, StoredDryRun } from "./run"
 
 /**
@@ -68,6 +68,25 @@ async function rewrite(slot: SlotRef, newUrl: string): Promise<RewriteResult> {
   })
 }
 
+/**
+ * Appends an attached file to its document's list, in a transaction, once: an entry with the same URL, or one re-hosted from
+ * the same Airtable attachment, means it is already there. A field that holds something other than a list is left alone.
+ */
+async function append(slot: SlotRef, newUrl: string): Promise<RewriteResult> {
+  const add = slot.append
+  if (!add) throw new Error("append needs an attached file")
+  const db = getDb()
+  const ref = db.collection(slot.collection).doc(slot.docId)
+  return db.runTransaction(async (tx) => {
+    const snap = await tx.get(ref)
+    if (!snap.exists) return "missing" as const
+    const next = appendAttachment((snap.data() ?? {})[slot.field], newUrl, add)
+    if (typeof next === "string") return next
+    tx.update(ref, { [slot.field]: next })
+    return "appended" as const
+  })
+}
+
 export function rehostDeps(token: string): RehostDeps {
   const db = getDb()
   const ledger = db.collection(REHOST_COLLECTIONS.LEDGER)
@@ -85,6 +104,11 @@ export function rehostDeps(token: string): RehostDeps {
     async rewrite(slot, newUrl) {
       const result = await rewrite(slot, newUrl)
       if (result === "rewritten") invalidatePMCache()
+      return result
+    },
+    async append(slot, newUrl) {
+      const result = await append(slot, newUrl)
+      if (result === "appended") invalidatePMCache()
       return result
     },
     ledger: {

@@ -1,6 +1,6 @@
 import { attachmentsOf, type AirtableReader, type AirtableTable } from "./airtable"
 import {
-  blobPath, blobPathPrefix, buildPlan, DRY_RUN_TTL_MS, SPECS, summarize,
+  ATTACH_TARGET, blobPath, blobPathPrefix, buildPlan, DRY_RUN_TTL_MS, holdsAttachment, oldUrlsOf, SPECS, summarize,
   type AirtableAttachment, type AirtableRecord, type CollectionSpec, type Kind, type Plan, type PlanUnit, type SlotRef,
   type Summary, type UnmatchedSlot,
 } from "./plan"
@@ -15,9 +15,12 @@ import {
  * The write run takes the dry run's upload list and works through it in batches. For each file it fetches a fresh
  * Airtable URL, downloads the bytes on the server, uploads them to the admin's Blob store, reads the upload back and
  * compares it byte for byte, and only then changes the Firestore link, in a transaction that changes it only if it still
- * holds the old Airtable URL. Every file gets a ledger entry (old URL to new URL). Re-running is safe: a finished file
- * is skipped, an upload a crash left behind is found by its path and reused, and a link someone has since changed is
- * left alone. Nothing is ever deleted from Airtable, and nothing here deletes from Blob.
+ * holds the old Airtable URL. An attached file (the dry run's `attach`) has no link to change: its link step appends
+ * `{ url, filename, type }` to the vendor's `attachments`, in a transaction, unless an entry already has that URL or was
+ * re-hosted from the same attachment. Every file gets a ledger entry (old URL to new URL). Re-running is safe: a finished
+ * file is skipped, an upload a crash left behind is found by its path and reused, a link someone has since changed is
+ * left alone, and an attached file is never appended twice. Nothing is ever deleted from Airtable, and nothing here
+ * deletes from Blob.
  */
 
 export interface StoredDryRun {
@@ -29,6 +32,8 @@ export interface StoredDryRun {
   uploads: { attachmentId: string; recordId: string; tableId: string; kind: Kind; docIds: string[] }[]
   hold: string[]
   include: string[]
+  /** Absent on dry runs stored before `attach` existed. */
+  attach?: string[]
 }
 
 export type LedgerStatus = "uploaded" | "done" | "failed" | "skipped"
@@ -53,7 +58,8 @@ export interface LedgerEntry {
   by: string
 }
 
-export type RewriteResult = "rewritten" | "changed" | "missing"
+/** A link: rewritten, or left alone because it changed or its document is gone. An append: appended, or already present. */
+export type RewriteResult = "rewritten" | "changed" | "missing" | "appended" | "present"
 
 export interface RehostDeps {
   airtable: AirtableReader
@@ -61,6 +67,11 @@ export interface RehostDeps {
   readDoc(collection: string, id: string): Promise<Record<string, unknown> | null>
   /** Sets one link to `newUrl` only if it still holds `oldUrl`. */
   rewrite(slot: SlotRef, newUrl: string): Promise<RewriteResult>
+  /**
+   * For a slot with `append`: adds `{ url: newUrl, filename, type }` to the document's list, in a transaction, unless an
+   * entry already holds that URL or was re-hosted from the same attachment ("present"). "changed" if the field is not a list.
+   */
+  append(slot: SlotRef, newUrl: string): Promise<RewriteResult>
   ledger: {
     get(attachmentId: string): Promise<LedgerEntry | null>
     set(attachmentId: string, entry: LedgerEntry): Promise<void>
@@ -150,17 +161,20 @@ export interface ReportRow {
   reason: string
   links: number
   duplicateOf?: string
+  /** An attached file: its link step appends it to the vendor's attachments. */
+  attached?: true
 }
 
 const row = (u: PlanUnit): ReportRow => ({
   attachmentId: u.attachmentId, recordId: u.recordId, kind: u.kind, collection: u.collection, docId: u.docId,
   recordName: u.recordName, airtableField: u.airtableField, filename: u.filename, type: u.type, size: u.size,
   reason: u.reason, links: u.slots.length, duplicateOf: u.duplicateOf,
+  ...(u.slots.some((s) => s.append) ? { attached: true as const } : {}),
 })
 
 export async function dryRun(
   deps: RehostDeps,
-  opts: { by: string; hold?: string[]; include?: string[]; specs?: readonly CollectionSpec[] },
+  opts: { by: string; hold?: string[]; include?: string[]; attach?: string[]; specs?: readonly CollectionSpec[] },
 ): Promise<DryRunReport> {
   const specs = opts.specs ?? SPECS
   const tables = await deps.airtable.tables()
@@ -180,7 +194,16 @@ export async function dryRun(
 
   const hold = new Set(opts.hold ?? [])
   const include = new Set(opts.include ?? [])
-  const plan = buildPlan({ docs, records, hold, include, specs })
+  const attach = new Set(opts.attach ?? [])
+  const plan = buildPlan({ docs, records, hold, include, attach, specs })
+  // Refused before the report is stored, so the write run can never be given a run that names a file it cannot attach.
+  if (plan.attachRefused.length) {
+    throw new RehostRefusal(
+      `attach refused: ${plan.attachRefused.map((r) => `${r.attachmentId} (${r.reason})`).join("; ")}`,
+      400,
+      { refused: plan.attachRefused },
+    )
+  }
   const summary = summarize(plan)
 
   const uploadUnits = plan.units.filter((u) => u.action === "upload" && !u.duplicateOf)
@@ -191,7 +214,7 @@ export async function dryRun(
       .flatMap((x) => x.slots.map((s) => s.docId)))],
   }))
   const dryRunId = await deps.runs.save({
-    createdAt: deps.now(), by: opts.by, summary, uploads, hold: [...hold], include: [...include],
+    createdAt: deps.now(), by: opts.by, summary, uploads, hold: [...hold], include: [...include], attach: [...attach],
   })
 
   return {
@@ -210,7 +233,7 @@ export async function dryRun(
 // ── The write run ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 export class RehostRefusal extends Error {
-  constructor(message: string, readonly status: 404 | 409) {
+  constructor(message: string, readonly status: 400 | 404 | 409, readonly details?: Record<string, unknown>) {
     super(message)
     this.name = "RehostRefusal"
   }
@@ -279,6 +302,7 @@ export async function writeBatch(
 
   const hold = new Set(dry.hold)
   const include = new Set(dry.include)
+  const attach = new Set(dry.attach ?? [])
   for (const p of pending) {
     if (await deps.stopped()) {
       report.stopped = true
@@ -288,7 +312,7 @@ export async function writeBatch(
       report.outOfTime = true
       break
     }
-    report.files.push(await rehostOne(deps, dry, p, records, { hold, include, specs, by: opts.by }))
+    report.files.push(await rehostOne(deps, dry, p, records, { hold, include, attach, specs, by: opts.by }))
   }
   return finish(deps, dry, report)
 }
@@ -309,14 +333,14 @@ async function rehostOne(
   dry: StoredDryRun,
   p: StoredDryRun["uploads"][number],
   records: Map<string, AirtableRecord>,
-  ctx: { hold: Set<string>; include: Set<string>; specs: readonly CollectionSpec[]; by: string },
+  ctx: { hold: Set<string>; include: Set<string>; attach: Set<string>; specs: readonly CollectionSpec[]; by: string },
 ): Promise<FileResult> {
   const spec = ctx.specs.find((s) => s.kind === p.kind)!
   const base = { attachmentId: p.attachmentId, recordId: p.recordId, kind: p.kind, dryRunId: dry.id, by: ctx.by }
   const fail = async (outcome: "failed" | "skipped", reason: string, unit?: PlanUnit): Promise<FileResult> => {
     await deps.ledger.set(p.attachmentId, {
       ...base, status: outcome, reason, filename: unit?.filename ?? "", contentType: unit?.type ?? "", size: unit?.size ?? 0,
-      oldUrls: unit?.slots.map((s) => s.oldUrl) ?? [], at: deps.now(),
+      oldUrls: unit ? oldUrlsOf(unit.slots) : [], at: deps.now(),
     })
     return { attachmentId: p.attachmentId, filename: unit?.filename ?? "", outcome, reason }
   }
@@ -324,15 +348,28 @@ async function rehostOne(
   // The plan again, on this file's documents as they are now and its record as Airtable has it now.
   const docs = (await Promise.all(p.docIds.map(async (id) => ({ id, data: await deps.readDoc(spec.collection, id) }))))
     .filter((d): d is { id: string; data: Record<string, unknown> } => !!d.data)
-  const plan = buildPlan({ docs: { [p.kind]: docs }, records, hold: ctx.hold, include: ctx.include, specs: [spec] })
+  const plan = buildPlan({ docs: { [p.kind]: docs }, records, hold: ctx.hold, include: ctx.include, attach: ctx.attach, specs: [spec] })
   const unit = plan.units.find((u) => u.attachmentId === p.attachmentId)
   const duplicates = plan.units.filter((u) => u.duplicateOf === p.attachmentId)
   if (!unit) {
     const prior = await deps.ledger.get(p.attachmentId)
-    if (prior?.newUrl) {
+    const refused = plan.attachRefused.find((r) => r.attachmentId === p.attachmentId)
+    // An attached file is finished only if its vendor's list holds it (a deleted vendor document holds nothing).
+    const listed = (d: { data: Record<string, unknown> }) => {
+      const list = d.data[ATTACH_TARGET.field]
+      return Array.isArray(list) && list.some((item) => holdsAttachment(item, prior!.newUrl!, p.attachmentId))
+    }
+    if (prior?.newUrl && (!refused || docs.some(listed))) {
       // An earlier batch uploaded it and every link already holds the new URL; only the ledger's last step was missed.
       await deps.ledger.set(p.attachmentId, { ...prior, status: "done", reason: "every link already held the new URL", at: deps.now() })
       return { attachmentId: p.attachmentId, filename: prior.filename, outcome: "reused", newUrl: prior.newUrl, reason: "already finished" }
+    }
+    if (refused) {
+      const reason = `can no longer be attached: ${refused.reason}`
+      if (!prior?.newUrl) return fail("skipped", reason)
+      // Uploaded by an earlier batch but never appended: the ledger keeps the Blob copy's URL.
+      await deps.ledger.set(p.attachmentId, { ...prior, status: "skipped", reason, at: deps.now() })
+      return { attachmentId: p.attachmentId, filename: prior.filename, outcome: "skipped", newUrl: prior.newUrl, reason }
     }
     return fail("skipped", records.has(p.recordId) ? "no link holds its Airtable URL any more" : "the Airtable record is gone")
   }
@@ -341,7 +378,7 @@ async function rehostOne(
   if (!fresh) return fail("skipped", "the attachment is no longer in Airtable", unit)
 
   const slots = [...unit.slots, ...duplicates.flatMap((d) => d.slots.map((s) => ({ ...s, duplicateOf: d.attachmentId })))]
-  const oldUrls = slots.map((s) => s.oldUrl)
+  const oldUrls = oldUrlsOf(slots)
   const entry = (status: LedgerStatus, extra: Partial<LedgerEntry>): LedgerEntry => ({
     ...base, status, filename: unit.filename, contentType: unit.type, size: unit.size, oldUrls, at: deps.now(), ...extra,
   })
@@ -384,7 +421,7 @@ async function rehostOne(
 
   const results: NonNullable<LedgerEntry["slots"]> = []
   try {
-    for (const s of slots) results.push({ ...s, result: await deps.rewrite(s, newUrl) })
+    for (const s of slots) results.push({ ...s, result: s.append ? await deps.append(s, newUrl) : await deps.rewrite(s, newUrl) })
   } catch (e) {
     await deps.ledger.set(p.attachmentId, entry("uploaded", { newUrl, pathname, sha256: sha, slots: results, reason: "a link write failed; re-run to finish" }))
     return { attachmentId: p.attachmentId, filename: unit.filename, outcome: "failed", newUrl, reason: e instanceof Error ? e.message : "link write failed" }
