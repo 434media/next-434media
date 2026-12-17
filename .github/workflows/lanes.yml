@@ -19,8 +19,10 @@
 # above needs neither.
 #
 # Auto-merge is turned on with the 434-agent App's token (a merge enabled by GITHUB_TOKEN
-# triggers no push workflows). It is skipped until the founder sets the variable
-# AGENT_APP_ID and the secret AGENT_APP_PRIVATE_KEY, and until "Allow auto-merge" is on.
+# triggers no push workflows). The token is minted from the organization variable
+# AGENT_APP_ID and the secret AGENT_APP_PRIVATE_KEY, read from the environment
+# `main-secrets`, which only `main` may use (TSK-127). The job is skipped while AGENT_APP_ID
+# is unset, and it does nothing until "Allow auto-merge" is on.
 name: Lanes
 
 on:
@@ -68,9 +70,22 @@ jobs:
   # of the trigger file, so a pull request could present a push as "opened" and turn
   # auto-merge back on after someone turned it off; the merge still waits for every
   # required check and its lane's approval. A draft is read from the API and skipped.
+  #
+  # The trigger is matched by the start of its run's name (TSK-127). A workflow that sets
+  # `run-name` reports that run name as the run's `name`, so the trigger's runs are named
+  # "Lanes PR trigger #429: opened": `name == 'Lanes PR trigger'` never held, and this job
+  # and the Dependabot one below were skipped on every run from 2026-12-15 (#419) to this
+  # fix. "Lanes review trigger" sets no run name, and its name starts differently.
+  #
+  # The App's private key is read from the environment `main-secrets`, which only `main` may
+  # use (TSK-127, the pattern of 434-context's H4 fix). A workflow_run job runs with the
+  # default branch as GITHUB_REF, which is what the environment's branch rule is checked
+  # against, so this job passes it; a workflow on any other branch is refused the key. While
+  # the environment holds no AGENT_APP_PRIVATE_KEY, GitHub reads the organization secret of
+  # the same name.
   auto-merge:
     if: >-
-      github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Lanes PR trigger' &&
+      github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.name, 'Lanes PR trigger') &&
       vars.AGENT_APP_ID != '' && github.event.workflow_run.pull_requests[0].number &&
       (endsWith(github.event.workflow_run.display_title, ': opened') ||
        endsWith(github.event.workflow_run.display_title, ': ready_for_review')) &&
@@ -78,6 +93,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     continue-on-error: true
+    environment: main-secrets
     steps:
       - name: 434-agent token
         id: app
@@ -107,7 +123,7 @@ jobs:
   # job's own permissions apply ("Troubleshooting Dependabot on GitHub Actions").
   dependabot-auto-merge:
     if: >-
-      github.event_name == 'workflow_run' && github.event.workflow_run.name == 'Lanes PR trigger' &&
+      github.event_name == 'workflow_run' && startsWith(github.event.workflow_run.name, 'Lanes PR trigger') &&
       github.event.workflow_run.pull_requests[0].number &&
       endsWith(github.event.workflow_run.display_title, ': opened') &&
       github.event.workflow_run.actor.login == 'dependabot[bot]'
