@@ -11,8 +11,11 @@ import { airtableToken, rehostDeps, setRehostSwitch } from "@/lib/airtable-rehos
  * the run is verified.
  *
  * Body `{ mode }`:
- * - `"dry"` (with optional `hold` and `include`, lists of Airtable attachment ids): reads only. Counts, bytes, shared files,
- *   drops, unmatched links and the exception list for Drive. Its one write is its own report record, whose id it returns.
+ * - `"dry"` (with optional `hold`, `include` and `attach`, lists of Airtable attachment ids): reads only. Counts, bytes,
+ *   shared files, drops, unmatched links and the exception list for Drive. Its one write is its own report record, whose
+ *   id it returns. `attach` names unreferenced files on vendor records to keep: each becomes an upload that the write run
+ *   appends to the vendor's `attachments`; an id that is not one answers 400 with `refused`, and nothing is stored. The
+ *   exception rules still apply to an attached file, and `hold` must be repeated on every dry run that should keep it.
  * - `"write"` with `dryRunId` (and optional `limit`, default 20, at most 50): moves the next batch of that dry run's files.
  *   Re-run until `remaining` is 0. Production only.
  * - `"stop"` / `"resume"`: the run's own kill switch, read before every file. The agents' Stop all stops it too.
@@ -69,8 +72,11 @@ export async function POST(req: NextRequest) {
     if (mode === "dry") {
       const hold = ids(body.hold)
       const include = ids(body.include)
-      if (!hold || !include) return NextResponse.json({ error: "hold and include are lists of Airtable attachment ids" }, { status: 400 })
-      const report = await dryRun(rehostDeps(token), { by: auth.session.email, hold, include })
+      const attach = ids(body.attach)
+      if (!hold || !include || !attach) {
+        return NextResponse.json({ error: "hold, include and attach are lists of Airtable attachment ids" }, { status: 400 })
+      }
+      const report = await dryRun(rehostDeps(token), { by: auth.session.email, hold, include, attach })
       return NextResponse.json(report)
     }
 
@@ -85,7 +91,7 @@ export async function POST(req: NextRequest) {
     const report = await writeBatch(rehostDeps(token), { dryRunId, by: auth.session.email, limit, deadline: started + BUDGET_MS })
     return NextResponse.json(report)
   } catch (e) {
-    if (e instanceof RehostRefusal) return NextResponse.json({ error: e.message }, { status: e.status })
+    if (e instanceof RehostRefusal) return NextResponse.json({ error: e.message, ...e.details }, { status: e.status })
     if (e instanceof AirtableError) {
       console.error(`[${WHERE}] Airtable:`, e.message)
       return NextResponse.json({ error: e.message }, { status: 502 })

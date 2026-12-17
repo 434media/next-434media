@@ -6,7 +6,9 @@
  * - the dry run writes nothing but its own report, and uploads nothing;
  * - the write run uploads, reads back, and only then rewrites a link that still holds the old URL; re-runs are safe;
  *   both stop switches stop it; an upload that does not read back changes no link;
- * - the route is founder-only, reads its token by name with no fallback, and nothing deletes from Airtable or Blob.
+ * - the route is founder-only, reads its token by name with no fallback, and nothing deletes from Airtable or Blob;
+ * - attach: only an unreferenced file on one vendor's record is taken; it is uploaded like any other file and appended to
+ *   the vendor's attachments once, however often the run repeats; the exception rules still win.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -14,11 +16,12 @@ import { createHash } from "node:crypto"
 import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import {
-  ACCEPTED_TYPES, blobPath, buildPlan, classify, isAirtableContentUrl, isAirtableUrl, matchSlot, slotsOf, SPECS, summarize,
+  ACCEPTED_TYPES, appendAttachment, blobPath, buildPlan, classify, isAirtableContentUrl, isAirtableUrl, matchSlot,
+  rehostedAttachmentId, slotsOf, SPECS, summarize,
   type AirtableAttachment, type AirtableRecord, type Kind,
 } from "../airtable-rehost/plan"
 import { airtableReader, attachmentsOf, downloadAttachment, recordIdFormula, type AirtableTable } from "../airtable-rehost/airtable"
-import { dryRun, writeBatch, type LedgerEntry, type RehostDeps, type StoredDryRun } from "../airtable-rehost/run"
+import { dryRun, RehostRefusal, writeBatch, type LedgerEntry, type RehostDeps, type StoredDryRun } from "../airtable-rehost/run"
 
 const ROOT = join(__dirname, "..", "..")
 
@@ -44,6 +47,8 @@ const TABLES: AirtableTable[] = [
   { id: "tblInventedVendr1", name: "Vendors", fields: [
     { id: "fldInventedVen001", name: "Photo", type: "multipleAttachments" },
     { id: "fldInventedVen002", name: "Attachments", type: "multipleAttachments" },
+    // Unmapped, as in the real base: only `attach` could reach a file here.
+    { id: "fldInventedVen003", name: "Invoice", type: "multipleAttachments" },
   ] },
   { id: "tblInventedSpkrs1", name: "Speakers", fields: [
     { id: "fldInventedSpk001", name: "Photo", type: "multipleAttachments" },
@@ -115,9 +120,12 @@ function firestoreData(): Map<string, Map<string, Record<string, unknown>>> {
   ])
 }
 
+type AirtableData = ReturnType<typeof airtableData>
+type FirestoreData = ReturnType<typeof firestoreData>
+
 interface Fake {
   deps: RehostDeps
-  fs: ReturnType<typeof firestoreData>
+  fs: FirestoreData
   ledger: Map<string, LedgerEntry>
   runs: Map<string, StoredDryRun>
   blobs: Map<string, { url: string; bytes: Uint8Array }>
@@ -127,9 +135,11 @@ interface Fake {
   state: { stopped: boolean; stopAfterPuts?: number; corruptReads?: boolean; clock: number; throwOnRewrite?: boolean }
 }
 
-function fake(): Fake {
+/** `tweak` changes the invented Airtable and Firestore data before the fake is built. */
+function fake(tweak?: (at: AirtableData, fs: FirestoreData) => void): Fake {
   const fs = firestoreData()
   const at = airtableData()
+  tweak?.(at, fs)
   const ledger = new Map<string, LedgerEntry>()
   const runs = new Map<string, StoredDryRun>()
   const blobs = new Map<string, { url: string; bytes: Uint8Array }>()
@@ -174,6 +184,14 @@ function fake(): Fake {
       if (i < 0) return "changed"
       arr[i] = { ...arr[i], url: newUrl }
       return "rewritten"
+    },
+    async append(slot, newUrl) {
+      const doc = fs.get(slot.collection)?.get(slot.docId)
+      if (!doc) return "missing"
+      const next = appendAttachment(doc[slot.field], newUrl, slot.append!)
+      if (typeof next === "string") return next
+      doc[slot.field] = next
+      return "appended"
     },
     ledger: {
       async get(id) { return ledger.get(id) ?? null },
@@ -605,4 +623,234 @@ test("the lane map owns the route, the library and this test (founder's lane)", 
   for (const p of ["/app/api/admin/project-management/airtable-rehost/", "/lib/airtable-rehost/", "/lib/__tests__/airtable-rehost.test.ts"]) {
     assert.match(map, new RegExp(`^${p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s+@434media/founder$`, "m"), p)
   }
+})
+
+// ── Attach: unreferenced venue files onto the vendor's attachments ───────────────────────────────────────────────────
+
+/**
+ * Invented vendor files that no Firestore link points at: three PDFs and a W-9 beside the vendor's photo, a file in the
+ * unmapped "Invoice" field, a vendor whose only link was already moved to Blob, an event file, and a record two vendor
+ * documents carry.
+ */
+function withVenueFiles(at: AirtableData, fs: FirestoreData) {
+  const vendors = at.get("tblInventedVendr1")!
+  const v10 = vendors.find((r) => r.id === rec(10))!
+  v10.fields.Photo = [
+    att(10, "vendor-logo.jpg"),
+    att(40, "Venue Floor Plan.pdf", "application/pdf"),
+    att(41, "W-9 2025.pdf", "application/pdf"),
+    att(42, "Capacity Chart.pdf", "application/pdf"),
+  ]
+  v10.fields.Invoice = [att(45, "INV-0042.pdf", "application/pdf")]
+  vendors.push({ id: rec(12), fields: { Photo: [att(43, "logo.png", "image/png"), att(44, "Rental Rates.pdf", "application/pdf")] } })
+  fs.get("pm_vendors")!.set("venDocInvented03", {
+    airtable_id: rec(12), name: "Invented Hall",
+    photo: `https://inventedstore.public.blob.vercel-storage.com/pm/vendors/venDocInvented03/${attId(43)}-logo-sfxOld.png`,
+  })
+  at.get("tblInventedEvent1")!.find((r) => r.id === rec(1))!.fields["Run Sheets"] = [
+    att(2, "run-of-show.pdf", "application/pdf"), att(46, "load-in.pdf", "application/pdf"),
+  ]
+  vendors.push({ id: rec(13), fields: { Photo: [att(47, "Menu.pdf", "application/pdf")] } })
+  fs.get("pm_vendors")!.set("venDocInvented04", { airtable_id: rec(13), name: "Invented Twin" })
+  fs.get("pm_vendors")!.set("venDocInvented05", { airtable_id: rec(13), name: "Invented Twin Copy" })
+}
+
+type Listed = { url: string; filename?: string; type?: string }
+const listOf = (f: Fake, docId: string) => (f.fs.get("pm_vendors")!.get(docId)!.attachments ?? []) as Listed[]
+const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex")
+
+test("attach: an id that is not an unreferenced file on one vendor's record is refused with 400, and nothing is stored", async () => {
+  const f = fake(withVenueFiles)
+  const cases: [string, RegExp][] = [
+    [attId(11), /a Firestore link already points at it/],
+    [attId(43), /already re-hosted/],
+    [attId(46), /on a events record; attach takes vendors' files only/],
+    [attId(47), /2 vendor documents hold Airtable record/],
+    [attId(99), /not a file on any Airtable record the admin holds/],
+  ]
+  for (const [id, why] of cases) {
+    await assert.rejects(dryRun(f.deps, { by: "f", attach: [attId(40), id] }), (e: unknown) => {
+      assert.ok(e instanceof RehostRefusal)
+      assert.equal(e.status, 400)
+      assert.match(e.message, why)
+      assert.deepEqual((e.details!.refused as { attachmentId: string }[]).map((r) => r.attachmentId), [id], "only the bad id")
+      return true
+    })
+  }
+  assert.equal(f.runs.size, 0, "a refused dry run stores no report, so no write run can use it")
+  assert.equal(f.puts.length + f.downloads.length + f.ledger.size, 0)
+
+  const r = await dryRun(f.deps, { by: "f" })
+  assert.deepEqual(r.unreferenced.map((u) => u.attachmentId).sort(), [40, 41, 42, 44, 45, 46, 47].map(attId).sort(),
+    "the unreferenced set: a vendor whose only link is on Blob still counts, and its re-hosted photo does not")
+  assert.equal(r.summary.attached, 0)
+})
+
+test("attach: the named files are uploaded like any other and appended to the vendor's attachments as { url, filename, type }", async () => {
+  const f = fake(withVenueFiles)
+  const r = await dryRun(f.deps, { by: "f", attach: [attId(40), attId(42), attId(44)] })
+  assert.equal(r.summary.attached, 3)
+  assert.equal(r.summary.files.upload, 10, "the seven linked files and the three attached")
+  assert.deepEqual(r.uploads.filter((u) => u.attached).map((u) => [u.attachmentId, u.docId]),
+    [[attId(40), "venDocInvented01"], [attId(42), "venDocInvented01"], [attId(44), "venDocInvented03"]])
+  assert.deepEqual(r.unreferenced.map((u) => u.attachmentId).sort(), [41, 45, 46, 47].map(attId).sort(), "attached files leave the list")
+  assert.equal(r.summary.links.pm_vendors.attachments, 5, "an append is not a link on Airtable")
+  assert.deepEqual(f.runs.get(r.dryRunId)!.attach, [attId(40), attId(42), attId(44)])
+
+  const before = listOf(f, "venDocInvented01")
+  const w = await writeBatch(f.deps, { dryRunId: r.dryRunId, by: "f", limit: 50 })
+  assert.equal(w.remaining, 0)
+  assert.equal(w.done, 10)
+  assert.ok(f.downloads.includes(freshUrl(40)) && f.downloads.includes(freshUrl(44)), "fresh Airtable URLs")
+  assert.ok(f.puts.some((p) => p.startsWith(`pm/vendors/venDocInvented01/${attId(40)}-Venue_Floor_Plan`)), "the Blob path")
+
+  const after = listOf(f, "venDocInvented01")
+  assert.equal(after.length, before.length + 2)
+  assert.deepEqual(after.slice(0, before.length).map((a) => a.filename), before.map((a) => a.filename), "existing entries keep their place")
+  const added = after.slice(before.length)
+  assert.deepEqual(added.map((a) => Object.keys(a).sort()), [["filename", "type", "url"], ["filename", "type", "url"]])
+  assert.deepEqual(added.map((a) => [a.filename, a.type]), [["Venue Floor Plan.pdf", "application/pdf"], ["Capacity Chart.pdf", "application/pdf"]])
+  assert.match(added[0].url, new RegExp(`^https://inventedstore\\.public\\.blob\\.vercel-storage\\.com/pm/vendors/venDocInvented01/${attId(40)}-`))
+  const hall = f.fs.get("pm_vendors")!.get("venDocInvented03")!
+  assert.deepEqual(listOf(f, "venDocInvented03").map((a) => a.filename), ["Rental Rates.pdf"], "a vendor with no list gets one")
+  assert.match(String(hall.photo), /sfxOld/, "its photo is left as it was")
+
+  const entry = f.ledger.get(attId(40))!
+  assert.equal(entry.status, "done")
+  assert.deepEqual(entry.oldUrls, [], "no link was replaced")
+  assert.equal(entry.newUrl, added[0].url)
+  assert.equal(entry.sha256, sha(bytesOf(40)), "read back byte for byte")
+  assert.deepEqual(entry.slots!.map((s) => [s.docId, s.field, s.result]), [["venDocInvented01", "attachments", "appended"]])
+})
+
+test("attach: repeating the run never adds a second entry or a second upload", async () => {
+  const f = fake(withVenueFiles)
+  const attach = [attId(40), attId(44)]
+  const { dryRunId } = await dryRun(f.deps, { by: "f", attach })
+  await writeBatch(f.deps, { dryRunId, by: "f", limit: 50 })
+  const lists = () => JSON.stringify([listOf(f, "venDocInvented01"), listOf(f, "venDocInvented03")])
+  const done = lists()
+  const puts = f.puts.length
+
+  const again = await writeBatch(f.deps, { dryRunId, by: "f", limit: 50 })
+  assert.equal(again.files.length, 0, "the same dry run again: nothing left")
+  await assert.rejects(dryRun(f.deps, { by: "f", attach }), /already re-hosted/, "a fresh dry run naming them again is refused")
+
+  // A crash after the append and before the ledger's last step: the re-run finishes the ledger and appends nothing.
+  for (const id of attach) f.ledger.set(id, { ...f.ledger.get(id)!, status: "uploaded", slots: undefined })
+  const third = await writeBatch(f.deps, { dryRunId, by: "f", limit: 50 })
+  assert.deepEqual(third.files.map((x) => x.outcome), ["reused", "reused"])
+  assert.ok(attach.every((id) => f.ledger.get(id)!.status === "done"))
+  assert.equal(lists(), done, "no second entry")
+  assert.equal(f.puts.length, puts, "no second upload")
+
+  // A race: an entry from the same attachment lands between the plan and the link step. The transaction sees it.
+  const g = fake(withVenueFiles)
+  const d2 = await dryRun(g.deps, { by: "f", attach: [attId(40)] })
+  const append = g.deps.append
+  g.deps.append = async (slot, newUrl) => {
+    listOf(g, slot.docId).push({ url: newUrl.replace(/-sfx\d+/, "-sfxOther"), filename: "Venue Floor Plan.pdf", type: "application/pdf" })
+    return append(slot, newUrl)
+  }
+  await writeBatch(g.deps, { dryRunId: d2.dryRunId, by: "f", limit: 50 })
+  assert.equal(listOf(g, "venDocInvented01").filter((a) => rehostedAttachmentId(a.url) === attId(40)).length, 1)
+  assert.equal(g.ledger.get(attId(40))!.slots![0].result, "present")
+})
+
+test("attach: the append adds once, by URL or by the attachment a Blob copy was made from, and leaves a non-list alone", () => {
+  const add = { attachmentId: attId(40), filename: "Venue Floor Plan.pdf", type: "application/pdf" }
+  const url = `https://inventedstore.public.blob.vercel-storage.com/pm/vendors/venDocInvented01/${attId(40)}-Venue_Floor_Plan-sfx1.pdf`
+  assert.deepEqual(appendAttachment(undefined, url, add), [{ url, filename: add.filename, type: add.type }])
+  const other = { url: "https://invented.example/brochure.pdf", filename: "brochure.pdf" }
+  assert.deepEqual(appendAttachment([other], url, add), [other, { url, filename: add.filename, type: add.type }])
+  assert.equal(appendAttachment([other, { url }], url, add), "present", "the same URL")
+  assert.equal(appendAttachment([{ url: url.replace("sfx1", "sfx2") }], url, add), "present", "another copy of the same attachment")
+  assert.notEqual(appendAttachment([{ url: url.replace(attId(40), attId(41)) }], url, add), "present", "a different attachment")
+  assert.equal(appendAttachment({ url }, url, add), "changed")
+  assert.equal(rehostedAttachmentId(url), attId(40))
+  assert.equal(rehostedAttachmentId(`https://inventedstore.public.blob.vercel-storage.com/vendor-attachments/${attId(40)}-a.pdf`), undefined)
+  assert.equal(rehostedAttachmentId(oldUrl(40)), undefined)
+})
+
+test("attach after the write run: every vendor link is on Blob, yet its record's venue files are still found and attached", async () => {
+  // As on 2026-12-17: dry run, write run to the end, a verification dry run, then the attach dry run and its write.
+  const f = fake((at, fs) => {
+    withVenueFiles(at, fs)
+    fs.get("pm_vendors")!.get("venDocInvented03")!.photo = oldUrl(43)
+  })
+  const first = await dryRun(f.deps, { by: "f" })
+  const w1 = await writeBatch(f.deps, { dryRunId: first.dryRunId, by: "f", limit: 50 })
+  assert.equal(w1.remaining, 0)
+  assert.match(String(f.fs.get("pm_vendors")!.get("venDocInvented03")!.photo), new RegExp(`/pm/vendors/venDocInvented03/${attId(43)}-`))
+
+  const check = await dryRun(f.deps, { by: "f" })
+  assert.equal(check.summary.files.upload, 0, "nothing left to move")
+  assert.deepEqual(check.unreferenced.map((u) => u.attachmentId).sort(), [40, 41, 42, 44, 45, 46, 47].map(attId).sort(),
+    "the vendors' records still count though no link of theirs is on Airtable; re-hosted files and their same-record copy are left out")
+  await assert.rejects(dryRun(f.deps, { by: "f", attach: [attId(14)] }), /already re-hosted/,
+    "the copy of price-sheet.pdf took its twin's URL in the write run; attaching it would list the file twice")
+
+  const r = await dryRun(f.deps, { by: "f", attach: [attId(40), attId(42), attId(44)] })
+  assert.equal(r.summary.attached, 3)
+  assert.equal(r.summary.files.upload, 3, "only the attached files")
+  await writeBatch(f.deps, { dryRunId: r.dryRunId, by: "f", limit: 50 })
+  assert.deepEqual(listOf(f, "venDocInvented01").slice(-2).map((a) => a.filename), ["Venue Floor Plan.pdf", "Capacity Chart.pdf"])
+  assert.deepEqual(listOf(f, "venDocInvented03").map((a) => a.filename), ["Rental Rates.pdf"])
+  assert.ok([40, 42, 44].every((n) => f.ledger.get(attId(n))!.status === "done"))
+})
+
+test("attach: the exception rules still win; a W-9, a file in the Invoice field and a held file never reach Blob", async () => {
+  assert.equal(classify(att(1, "INV-0042.pdf", "application/pdf"), { kind: "vendors", field: "Invoice" }).action, "exception")
+  assert.equal(classify(att(1, "INV-0042.pdf", "application/pdf"), { kind: "vendors", field: "Photo" }).action, "upload")
+
+  const f = fake(withVenueFiles)
+  const named = [attId(41), attId(45), attId(42)]
+  const r = await dryRun(f.deps, { by: "f", attach: named, hold: [attId(42)] })
+  assert.deepEqual(r.exceptions.filter((e) => e.attached).map((e) => [e.attachmentId, e.reason]), [
+    [attId(41), "signed, financial or identity document"],
+    [attId(45), 'in the Airtable field "Invoice": signed, financial or identity document'],
+    [attId(42), "held back by the founder for Drive"],
+  ])
+  assert.equal(r.summary.files.upload, 7, "only the linked files")
+  assert.ok(!f.runs.get(r.dryRunId)!.uploads.some((u) => named.includes(u.attachmentId)))
+
+  const before = listOf(f, "venDocInvented01").length
+  await writeBatch(f.deps, { dryRunId: r.dryRunId, by: "f", limit: 50 })
+  assert.ok(!f.puts.some((p) => named.some((id) => p.includes(id))), "never uploaded")
+  assert.ok(!f.downloads.some((u) => [41, 45, 42].some((n) => u === freshUrl(n))), "never downloaded")
+  const after = listOf(f, "venDocInvented01")
+  assert.equal(after.length, before, "nothing appended (the vendor's linked files are still rewritten in place)")
+  assert.ok(!after.some((a) => named.includes(rehostedAttachmentId(a.url) ?? "")))
+})
+
+test("attach: a file whose vendor document is gone by the write run is skipped, not uploaded", async () => {
+  const f = fake(withVenueFiles)
+  const { dryRunId } = await dryRun(f.deps, { by: "f", attach: [attId(44)] })
+  f.fs.get("pm_vendors")!.delete("venDocInvented03")
+  await writeBatch(f.deps, { dryRunId, by: "f", limit: 50 })
+  assert.ok(!f.puts.some((p) => p.includes(attId(44))))
+  assert.equal(f.ledger.get(attId(44))!.status, "skipped")
+  assert.match(f.ledger.get(attId(44))!.reason!, /can no longer be attached/)
+
+  // Uploaded, the append failed, then the vendor document went: skipped, not "done", and the ledger keeps the Blob URL.
+  const g = fake(withVenueFiles)
+  const d2 = await dryRun(g.deps, { by: "f", attach: [attId(44)] })
+  const append = g.deps.append
+  g.deps.append = async () => { throw new Error("invented write failure") }
+  await writeBatch(g.deps, { dryRunId: d2.dryRunId, by: "f", limit: 50 })
+  const uploaded = g.ledger.get(attId(44))!
+  assert.equal(uploaded.status, "uploaded")
+  g.deps.append = append
+  g.fs.get("pm_vendors")!.delete("venDocInvented03")
+  const w = await writeBatch(g.deps, { dryRunId: d2.dryRunId, by: "f", limit: 50 })
+  assert.deepEqual(w.files.map((x) => [x.attachmentId, x.outcome]), [[attId(44), "skipped"]])
+  assert.equal(g.ledger.get(attId(44))!.status, "skipped")
+  assert.equal(g.ledger.get(attId(44))!.newUrl, uploaded.newUrl)
+})
+
+test("the route takes attach on the dry run, through the same id check as hold and include", () => {
+  const src = readFileSync(ROUTE, "utf8")
+  assert.match(src, /const attach = ids\(body\.attach\)/)
+  assert.match(src, /dryRun\(rehostDeps\(token\), \{ by: auth\.session\.email, hold, include, attach \}\)/)
+  assert.match(src, /error: e\.message, \.\.\.e\.details/, "a refusal returns the refused ids")
 })

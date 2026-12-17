@@ -10,6 +10,10 @@
  * removed in 1a33d741) mapped Events "Photo/Banner" and "IMG AI", Vendors "Photo" and "Attachments", Speakers "Photo" or
  * else "Headshot" (into both `headshot` and `photo`), and SOPs "Attachments", each single field from its first attachment.
  * Event `links` were never filled from an attachment field, so a link there is matched by file name across the record.
+ *
+ * Attached files (the dry run's `attach`): Airtable files on a vendor's record that no Firestore link points at, which the
+ * founder named to keep (venue information, 2026-12-17). They become uploads whose link step appends
+ * `{ url, filename, type }` to the vendor's `attachments`, which the admin shows under Attachments.
  */
 
 /** The founder's read-only token for the PM base (scopes data.records:read and schema.bases:read). Read by name only. */
@@ -124,6 +128,42 @@ export function isAirtableContentUrl(url: string): boolean {
   }
 }
 
+/** A re-hosted file's Blob path: `pm/<kind>/<Firestore id>/<attachment id>-<name>` (see blobPath below). */
+const REHOSTED_PATH = /^\/pm\/[a-z]+\/[^/]+\/(att[A-Za-z0-9]{14})-[^/]*$/
+
+/** The Airtable attachment a link was re-hosted from, read off its Blob path; undefined for any other link. */
+export function rehostedAttachmentId(url: unknown): string | undefined {
+  const u = text(url)?.trim()
+  if (!u) return undefined
+  try {
+    return new URL(u).pathname.match(REHOSTED_PATH)?.[1]
+  } catch {
+    return undefined
+  }
+}
+
+/** A list entry that already holds this file: the same URL, or a Blob URL re-hosted from the same Airtable attachment. */
+export function holdsAttachment(item: unknown, url: string, attachmentId: string): boolean {
+  if (!item || typeof item !== "object") return false
+  const u = text((item as Record<string, unknown>).url)?.trim()
+  return !!u && (u === url || rehostedAttachmentId(u) === attachmentId)
+}
+
+/**
+ * A document's list with an attached file added as `{ url, filename, type }` (the VendorAttachment shape the admin renders),
+ * or why not: "present" when an entry already holds the file, "changed" when the field holds something other than a list.
+ */
+export function appendAttachment(
+  current: unknown,
+  newUrl: string,
+  add: { attachmentId: string; filename: string; type: string },
+): unknown[] | "present" | "changed" {
+  if (current != null && !Array.isArray(current)) return "changed"
+  const list: unknown[] = current ?? []
+  if (list.some((item) => holdsAttachment(item, newUrl, add.attachmentId))) return "present"
+  return [...list, { url: newUrl, filename: add.filename, type: add.type }]
+}
+
 /** Firestore values synced from Airtable formula fields can be `{ value }` wrappers (lib/firestore-project-management.ts). */
 export function text(v: unknown): string | undefined {
   if (typeof v === "string") return v
@@ -189,6 +229,22 @@ export function slotsOf(spec: CollectionSpec, docId: string, data: Record<string
       const hint = text((item as Record<string, unknown>)[s.hintKey])?.trim() || undefined
       out.push({ ...base, field: s.field, index, hint, url })
     })
+  }
+  return out
+}
+
+/** The Airtable attachments a document's links were already re-hosted from, read off their Blob paths. */
+export function rehostedIdsOf(spec: CollectionSpec, data: Record<string, unknown>): string[] {
+  const out: string[] = []
+  for (const s of spec.slots) {
+    const value = data[s.field]
+    const urls = s.shape === "single"
+      ? [value]
+      : Array.isArray(value) ? value.map((item) => (item && typeof item === "object" ? (item as Record<string, unknown>).url : undefined)) : []
+    for (const url of urls) {
+      const id = rehostedAttachmentId(url)
+      if (id) out.push(id)
+    }
   }
   return out
 }
@@ -282,6 +338,8 @@ export interface ClassifyContext {
   hold?: ReadonlySet<string>
   /** Attachment ids the founder asked to keep despite a drop rule. Never overrides an exception. */
   include?: ReadonlySet<string>
+  /** The Airtable field the file sits in: a file in a field such as "Invoice" is that document, whatever its name. */
+  field?: string
 }
 
 /** Exceptions first (they must reach the Drive list whatever else is true of them), then drops, else upload. */
@@ -289,6 +347,9 @@ export function classify(att: AirtableAttachment, ctx: ClassifyContext): Classif
   const name = att.filename ?? ""
   if (ctx.hold?.has(att.id)) return { action: "exception", reason: "held back by the founder for Drive" }
   if (SENSITIVE.test(stem(name))) return { action: "exception", reason: "signed, financial or identity document" }
+  if (ctx.field && SENSITIVE.test(ctx.field)) {
+    return { action: "exception", reason: `in the Airtable field "${ctx.field}": signed, financial or identity document` }
+  }
   if (!ACCEPTED_TYPES.has((att.type ?? "").toLowerCase())) {
     return { action: "exception", reason: `type ${att.type || "unknown"} is not one the admin's upload accepts` }
   }
@@ -312,8 +373,17 @@ export interface SlotRef {
   docId: string
   field: string
   index?: number
+  /** The Airtable URL the link holds; empty for an append, where no link held the file. */
   oldUrl: string
+  /** An attached file: the link step appends `{ url, filename, type }` to the list in `field` instead of changing a link. */
+  append?: { attachmentId: string; filename: string; type: string }
 }
+
+/** Where an attached file goes: the vendor's own list of files (VendorAttachment, shown under Attachments). */
+export const ATTACH_TARGET = { kind: "vendors", field: "attachments" } as const satisfies { kind: Kind; field: string }
+
+/** The Airtable URLs a file's links held before; an append replaced none. */
+export const oldUrlsOf = (slots: readonly SlotRef[]): string[] => slots.filter((s) => !s.append).map((s) => s.oldUrl)
 
 /** One Airtable attachment and every Firestore link filled from it. */
 export interface PlanUnit {
@@ -345,10 +415,15 @@ export interface UnmatchedSlot extends SlotRef {
 export interface Plan {
   units: PlanUnit[]
   unmatched: UnmatchedSlot[]
-  /** Airtable files on linked records that no Firestore link points at: reported, not moved. */
+  /**
+   * Airtable files on records the admin holds (a Firestore document carries the record's id) that no Firestore link points
+   * at, neither an Airtable link nor one re-hosted from it: reported, not moved, unless the dry run attaches them.
+   */
   unreferenced: { recordId: string; kind: Kind; field: string; attachmentId: string; filename: string; size: number }[]
   /** The same name and size on different records: reported, not merged. */
   possibleDuplicates: { filename: string; size: number; attachmentIds: string[] }[]
+  /** Ids named in `attach` that cannot be attached, and why. The dry run refuses them. */
+  attachRefused: { attachmentId: string; reason: string }[]
 }
 
 export interface PlanInput {
@@ -357,6 +432,8 @@ export interface PlanInput {
   records: ReadonlyMap<string, AirtableRecord>
   hold?: ReadonlySet<string>
   include?: ReadonlySet<string>
+  /** Unreferenced vendor files to keep: each becomes an upload appended to its vendor's `attachments`. */
+  attach?: ReadonlySet<string>
   specs?: readonly CollectionSpec[]
 }
 
@@ -364,10 +441,20 @@ export function buildPlan(input: PlanInput): Plan {
   const specs = input.specs ?? SPECS
   const units = new Map<string, PlanUnit>()
   const unmatched: UnmatchedSlot[] = []
-  const linkedRecords = new Map<string, Kind>()
+  /** Every record a Firestore document of its own table carries, with those documents. */
+  const holders = new Map<string, { spec: CollectionSpec; docs: { id: string; recordName?: string }[] }>()
+  /** Attachments a link was already re-hosted from: referenced, though no Airtable link points at them any more. */
+  const rehosted = new Set<string>()
 
   for (const spec of specs) {
     for (const doc of input.docs[spec.kind] ?? []) {
+      const heldId = airtableIdOf(doc.id, doc.data)
+      const held = heldId ? input.records.get(heldId) : undefined
+      if (held && held.table === spec.table) {
+        if (!holders.has(held.id)) holders.set(held.id, { spec, docs: [] })
+        holders.get(held.id)!.docs.push({ id: doc.id, recordName: recordNameOf(spec, doc.data) })
+      }
+      for (const id of rehostedIdsOf(spec, doc.data)) rehosted.add(id)
       const slots = slotsOf(spec, doc.id, doc.data)
       const seen = new Map<string, number>()
       for (const slot of slots) {
@@ -376,7 +463,6 @@ export function buildPlan(input: PlanInput): Plan {
         const nth = slot.hint ? seen.get(hintKey) ?? 0 : 0
         if (slot.hint) seen.set(hintKey, nth + 1)
         const record = slot.airtableId ? input.records.get(slot.airtableId) : undefined
-        if (record) linkedRecords.set(record.id, spec.kind)
         const ref: SlotRef = { collection: spec.collection, docId: doc.id, field: slot.field, index: slot.index, oldUrl: slot.url }
         const m = matchSlot(slotSpec, slot, record, nth)
         if (!m.ok) {
@@ -388,7 +474,9 @@ export function buildPlan(input: PlanInput): Plan {
           existing.slots.push(ref)
           continue
         }
-        const c = classify(m.attachment, { kind: spec.kind, recordName: slot.recordName, hold: input.hold, include: input.include })
+        const c = classify(m.attachment, {
+          kind: spec.kind, recordName: slot.recordName, hold: input.hold, include: input.include, field: m.field,
+        })
         units.set(m.attachment.id, {
           attachmentId: m.attachment.id,
           recordId: record!.id,
@@ -407,6 +495,73 @@ export function buildPlan(input: PlanInput): Plan {
         })
       }
     }
+  }
+
+  const unreferenced: Plan["unreferenced"] = []
+  const copyKey = (a: AirtableAttachment) => `${a.filename.toLowerCase()}\u0000${a.size}`
+  for (const [recordId, { spec }] of holders) {
+    const fields = Object.entries(input.records.get(recordId)!.fields)
+    // A same-record copy (same name and size) of a re-hosted file: the write run gave its links that file's URL, so it is kept.
+    const kept = new Set(fields.flatMap(([, atts]) => atts.filter((a) => rehosted.has(a.id)).map(copyKey)))
+    for (const [field, atts] of fields) {
+      for (const a of atts) {
+        if (units.has(a.id) || rehosted.has(a.id)) continue
+        if (kept.has(copyKey(a))) {
+          rehosted.add(a.id)
+          continue
+        }
+        unreferenced.push({ recordId, kind: spec.kind, field, attachmentId: a.id, filename: a.filename, size: a.size })
+      }
+    }
+  }
+
+  // Attached files: each named id must be an unreferenced file on the record of exactly one vendor document.
+  const attachRefused: Plan["attachRefused"] = []
+  for (const id of input.attach ?? []) {
+    const refuse = (reason: string) => attachRefused.push({ attachmentId: id, reason })
+    const at = unreferenced.findIndex((u) => u.attachmentId === id)
+    if (at < 0) {
+      refuse(units.has(id)
+        ? "a Firestore link already points at it, so the run moves it as that link"
+        : rehosted.has(id)
+          ? "already re-hosted: a Firestore link holds its Blob copy"
+          : "not a file on any Airtable record the admin holds")
+      continue
+    }
+    const u = unreferenced[at]
+    const holder = holders.get(u.recordId)!
+    if (u.kind !== ATTACH_TARGET.kind) {
+      refuse(`on a ${u.kind} record; attach takes vendors' files only`)
+      continue
+    }
+    if (holder.docs.length !== 1) {
+      refuse(`${holder.docs.length} vendor documents hold Airtable record ${u.recordId}`)
+      continue
+    }
+    const record = input.records.get(u.recordId)!
+    const a = record.fields[u.field].find((x) => x.id === id)!
+    const doc = holder.docs[0]
+    const c = classify(a, { kind: u.kind, recordName: doc.recordName, hold: input.hold, include: input.include, field: u.field })
+    unreferenced.splice(at, 1)
+    units.set(id, {
+      attachmentId: id,
+      recordId: record.id,
+      tableId: record.tableId,
+      kind: u.kind,
+      collection: holder.spec.collection,
+      docId: doc.id,
+      airtableField: u.field,
+      filename: a.filename,
+      type: a.type,
+      size: a.size,
+      recordName: doc.recordName,
+      action: holder.spec.write ? c.action : "drop",
+      reason: holder.spec.write ? c.reason : "out of scope: reported only",
+      slots: [{
+        collection: holder.spec.collection, docId: doc.id, field: ATTACH_TARGET.field, oldUrl: "",
+        append: { attachmentId: id, filename: a.filename, type: a.type },
+      }],
+    })
   }
 
   // Same record, same name and size: one upload, and the other links take its URL.
@@ -437,17 +592,7 @@ export function buildPlan(input: PlanInput): Plan {
       return { filename, size: Number(size), attachmentIds: [...ids].sort() }
     })
 
-  const unreferenced: Plan["unreferenced"] = []
-  for (const [recordId, kind] of linkedRecords) {
-    const record = input.records.get(recordId)!
-    for (const [field, atts] of Object.entries(record.fields)) {
-      for (const a of atts) {
-        if (!units.has(a.id)) unreferenced.push({ recordId, kind, field, attachmentId: a.id, filename: a.filename, size: a.size })
-      }
-    }
-  }
-
-  return { units: [...units.values()], unmatched, unreferenced, possibleDuplicates }
+  return { units: [...units.values()], unmatched, unreferenced, possibleDuplicates, attachRefused }
 }
 
 // ── The summary the dry run returns ─────────────────────────────────────────────────────────────────────────────────
@@ -463,6 +608,8 @@ export interface Summary {
   possibleDuplicates: number
   unmatched: number
   unreferenced: number
+  /** Files the dry run attached (its `attach`), whatever their action; `files` and `bytes` count them too. */
+  attached: number
 }
 
 export function summarize(plan: Plan): Summary {
@@ -476,7 +623,7 @@ export function summarize(plan: Plan): Summary {
     links[collection][field] = (links[collection][field] ?? 0) + 1
   }
   for (const u of plan.units) {
-    for (const s of u.slots) count(s.collection, s.field)
+    for (const s of u.slots) if (!s.append) count(s.collection, s.field)
     sharedLinks += u.slots.length - 1
     if (u.duplicateOf) {
       sameRecordDuplicates += 1
@@ -492,6 +639,7 @@ export function summarize(plan: Plan): Summary {
     possibleDuplicates: plan.possibleDuplicates.length,
     unmatched: plan.unmatched.length,
     unreferenced: plan.unreferenced.length,
+    attached: plan.units.filter((u) => u.slots.some((s) => s.append)).length,
   }
 }
 
