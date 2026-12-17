@@ -772,6 +772,33 @@ test("attach: the append adds once, by URL or by the attachment a Blob copy was 
   assert.equal(rehostedAttachmentId(oldUrl(40)), undefined)
 })
 
+test("attach after the write run: every vendor link is on Blob, yet its record's venue files are still found and attached", async () => {
+  // As on 2026-12-17: dry run, write run to the end, a verification dry run, then the attach dry run and its write.
+  const f = fake((at, fs) => {
+    withVenueFiles(at, fs)
+    fs.get("pm_vendors")!.get("venDocInvented03")!.photo = oldUrl(43)
+  })
+  const first = await dryRun(f.deps, { by: "f" })
+  const w1 = await writeBatch(f.deps, { dryRunId: first.dryRunId, by: "f", limit: 50 })
+  assert.equal(w1.remaining, 0)
+  assert.match(String(f.fs.get("pm_vendors")!.get("venDocInvented03")!.photo), new RegExp(`/pm/vendors/venDocInvented03/${attId(43)}-`))
+
+  const check = await dryRun(f.deps, { by: "f" })
+  assert.equal(check.summary.files.upload, 0, "nothing left to move")
+  assert.deepEqual(check.unreferenced.map((u) => u.attachmentId).sort(), [40, 41, 42, 44, 45, 46, 47].map(attId).sort(),
+    "the vendors' records still count though no link of theirs is on Airtable; re-hosted files and their same-record copy are left out")
+  await assert.rejects(dryRun(f.deps, { by: "f", attach: [attId(14)] }), /already re-hosted/,
+    "the copy of price-sheet.pdf took its twin's URL in the write run; attaching it would list the file twice")
+
+  const r = await dryRun(f.deps, { by: "f", attach: [attId(40), attId(42), attId(44)] })
+  assert.equal(r.summary.attached, 3)
+  assert.equal(r.summary.files.upload, 3, "only the attached files")
+  await writeBatch(f.deps, { dryRunId: r.dryRunId, by: "f", limit: 50 })
+  assert.deepEqual(listOf(f, "venDocInvented01").slice(-2).map((a) => a.filename), ["Venue Floor Plan.pdf", "Capacity Chart.pdf"])
+  assert.deepEqual(listOf(f, "venDocInvented03").map((a) => a.filename), ["Rental Rates.pdf"])
+  assert.ok([40, 42, 44].every((n) => f.ledger.get(attId(n))!.status === "done"))
+})
+
 test("attach: the exception rules still win; a W-9, a file in the Invoice field and a held file never reach Blob", async () => {
   assert.equal(classify(att(1, "INV-0042.pdf", "application/pdf"), { kind: "vendors", field: "Invoice" }).action, "exception")
   assert.equal(classify(att(1, "INV-0042.pdf", "application/pdf"), { kind: "vendors", field: "Photo" }).action, "upload")

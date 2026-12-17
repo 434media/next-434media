@@ -498,12 +498,19 @@ export function buildPlan(input: PlanInput): Plan {
   }
 
   const unreferenced: Plan["unreferenced"] = []
+  const copyKey = (a: AirtableAttachment) => `${a.filename.toLowerCase()}\u0000${a.size}`
   for (const [recordId, { spec }] of holders) {
-    for (const [field, atts] of Object.entries(input.records.get(recordId)!.fields)) {
+    const fields = Object.entries(input.records.get(recordId)!.fields)
+    // A same-record copy (same name and size) of a re-hosted file: the write run gave its links that file's URL, so it is kept.
+    const kept = new Set(fields.flatMap(([, atts]) => atts.filter((a) => rehosted.has(a.id)).map(copyKey)))
+    for (const [field, atts] of fields) {
       for (const a of atts) {
-        if (!units.has(a.id) && !rehosted.has(a.id)) {
-          unreferenced.push({ recordId, kind: spec.kind, field, attachmentId: a.id, filename: a.filename, size: a.size })
+        if (units.has(a.id) || rehosted.has(a.id)) continue
+        if (kept.has(copyKey(a))) {
+          rehosted.add(a.id)
+          continue
         }
+        unreferenced.push({ recordId, kind: spec.kind, field, attachmentId: a.id, filename: a.filename, size: a.size })
       }
     }
   }
