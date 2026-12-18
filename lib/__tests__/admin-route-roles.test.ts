@@ -288,7 +288,8 @@ const FOUNDER_ONLY = [
   "core/cleanup GET", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST", "core/cleanup/plan POST",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
-  "finance/quickbooks/disconnect POST", "pilot-migration POST", "refs/backfill-plan GET", "review GET",
+  "finance/quickbooks/disconnect POST", "pilot-migration POST",
+  "refs/backfill-plan GET", "review GET",
   "review/[id] PATCH", "review/[id] POST", "review/[id]/send POST", "review/dismiss POST", "review/waiting GET",
 ]
 

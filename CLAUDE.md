@@ -44,8 +44,9 @@ path it does not cover goes into the map in the same pull request; if unsure, ta
 lane. An agent never merges (except the coordinating session, which may merge one named pull
 request on the founder's typed go-ahead until the repository's agents have their own identity;
 Contributor Standard §10), approves (except the review agent, in lane 3), enables a bypass or
-changes a ruleset. **Until the rulesets are in force** (434-context
-`04 Build/434_Four_Lane_Setup.md`), the map is inert and every merge waits for the founder. One designated writer per task: if another
+changes a ruleset. **The rulesets are in force:** `main: four lanes` has been active here and in
+434-context since 2026-11-17 (434-context `04 Build/434_Four_Lane_Setup.md`). Here it requires the
+`verify` and `lanes` checks, and a code owner's review on an owned path. One designated writer per task: if another
 agent already holds a task or branch, report the conflict rather than writing alongside it.
 
 **Before building or materially revising anything anyone will look at, run the
@@ -296,12 +297,11 @@ a recovery detail or an internal process to this repository.
 
 ## Environment
 
-This machine is a MacBook Air (Apple Silicon) on macOS 13.4, with bash as the
+This machine is a MacBook Air (Apple Silicon) on macOS 27, with bash as the
 shell and the Command Line Tools Python 3.9 as the interpreter. ffmpeg comes
 from the Python package `imageio-ffmpeg` and is reached through
 `imageio_ffmpeg.get_ffmpeg_exe()`; it is never on PATH, and its absence from
-PATH is not evidence that it is missing. Homebrew is not installed and does not
-support this macOS version. Never install, upgrade or remove a package, binary
+PATH is not evidence that it is missing. Homebrew is not installed. Never install, upgrade or remove a package, binary
 or tool without the founder's approval. When a tool appears to be missing, check
 this section first; if the problem persists, stop and report the interpreter,
 the command and the error rather than working around it.

@@ -34,7 +34,7 @@ test("icp-base.md is the base ICP, and icp.md is gone", () => {
 
 // ── A cohort's revenue floor is never a search filter (E1, 2026-10-08) ──────
 test("a revenue figure is recognised only when the prompt states one", () => {
-  for (const p of ["CBG companies in Texas making over $20M", "revenue above 20 million", "$500,000 ARR", "companies with 1.5B in sales", "over 500k revenue", "€10M"]) {
+  for (const p of ["CBG companies in Texas making over $20M", "revenue above 20 million", "$500,000 ARR", "companies with 1.5B in sales", "over 500k revenue", "€12M"]) {
     assert.ok(revenueFigureStated(p), p)
   }
   for (const p of ["health systems in San Antonio", "cohort D enterprise brands", "mid-market companies with 100-2,500 employees", "Fortune 500 sponsors", "decision-makers at defense contractors"]) {
@@ -43,9 +43,9 @@ test("a revenue figure is recognised only when the prompt states one", () => {
 })
 
 test("an unrequested revenue_range is dropped; a requested one is kept", () => {
-  const raw = { organization_locations: ["Texas"], revenue_range_min: 10_000_000 }
+  const raw = { organization_locations: ["Texas"], revenue_range_min: 20_000_000 }
   assert.equal(mapTranslatorOutput(raw, "cohort D enterprise brands in Texas").filters.revenue_range, undefined)
-  assert.deepEqual(mapTranslatorOutput(raw, "brands in Texas over $10M").filters.revenue_range, { min: 10_000_000 })
+  assert.deepEqual(mapTranslatorOutput(raw, "brands in Texas over $20M").filters.revenue_range, { min: 20_000_000 })
 })
 
 // ── A fallback never joins keywords (preview, 2026-10-09: cohort A got 0) ──
@@ -221,12 +221,12 @@ test("the search keyword is not the candidate's industry", () => {
 
 test("rendered cohorts carry targeting fields, not pitch, proof or the revenue floor", () => {
   const text = renderCohorts([
-    cohort({ letter: "B", name: "Health", target_profile: ["Health systems"], qualification_signals: ["Hiring"], revenue_floor: { amount_minor: 1_000_000_000, currency: "USD" } }),
+    cohort({ letter: "B", name: "Health", target_profile: ["Health systems"], qualification_signals: ["Hiring"], revenue_floor: { amount_minor: 432_100_000, currency: "USD" } }),
   ])
   assert.ok(text.includes("### Cohort B — Health"))
   assert.ok(text.includes("- Health systems") && text.includes("- Hiring"))
   // The floor is a qualification gate, not targeting: it stays out of the prompt.
-  assert.ok(!text.includes("10,000,000") && !/revenue floor/i.test(text))
+  assert.ok(!text.includes("4,321,000") && !/revenue floor/i.test(text))
   assert.ok(!text.includes("pitch text"))
 })
 
