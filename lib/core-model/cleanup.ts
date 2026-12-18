@@ -287,17 +287,30 @@ export function classifyCleanup(
 }
 
 /** The one counts line the founder reads before Move (his change of 2026-12-15): what stays, what moves, and why. */
+/** A count with its word, singular for one: `countOf(1, "person", "people")` is "1 person", and 0 or 2 take the plural. */
+export function countOf(x: number, one: string, many: string): string {
+  return `${x.toLocaleString("en-US")} ${x === 1 ? one : many}`
+}
+
 export function countsLine(c: CleanupCounts): string {
   const n = (x: number) => x.toLocaleString("en-US")
   const ties = PERSON_TIES.filter((t) => c.people_ties[t] > 0)
     .map((t) => `${t} ${n(c.people_ties[t])}`)
     .join(", ")
   const parts = [
-    `People: ${n(c.people.stay)} stay, ${n(c.people.move)} move (${n(c.people.move_personal)} personal, ${n(c.people.move_business)} business, tied to nothing).`,
+    `People: ${countOf(c.people.stay, "stays", "stay")}, ${countOf(c.people.move, "moves", "move")} (${n(c.people.move_personal)} personal, ${n(c.people.move_business)} business, tied to nothing).`,
     ties ? `Kept by: ${ties}.` : "",
-    `Organizations: ${n(c.organizations.stay)} stay, ${n(c.organizations.move)} move (${n(c.organizations.move_phone_note)} made from phone notes, ${n(c.organizations.move_not_tied)} tied to nothing).`,
-    c.links_ended ? `${n(c.links_ended)} links to phone-note companies end; those people keep the text as a note.` : "",
-    c.stage_only ? `Check first: ${n(c.stage_only)} leads or clients stay only because of their stage.` : "",
+    `Organizations: ${countOf(c.organizations.stay, "stays", "stay")}, ${countOf(c.organizations.move, "moves", "move")} (${countOf(c.organizations.move_phone_note, "made from a phone note", "made from phone notes")}, ${n(c.organizations.move_not_tied)} tied to nothing).`,
+    c.links_ended === 1
+      ? "1 link to a phone-note company ends; that person keeps the text as a note."
+      : c.links_ended
+        ? `${n(c.links_ended)} links to phone-note companies end; those people keep the text as a note.`
+        : "",
+    c.stage_only === 1
+      ? "Check first: 1 lead or client stays only because of their stage."
+      : c.stage_only
+        ? `Check first: ${n(c.stage_only)} leads or clients stay only because of their stage.`
+        : "",
   ]
   return parts.filter(Boolean).join(" ")
 }

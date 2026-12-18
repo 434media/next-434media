@@ -500,14 +500,16 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
         {view === "todo" && agents && <TodayCard />}
 
         <div className="flex flex-col sm:flex-row sm:items-center gap-3 mb-4">
-          {view === "records" && <div role="tablist" className="flex gap-1 rounded-lg bg-white border border-neutral-200 p-1 w-full sm:w-auto overflow-x-auto">
+          {/* Below 640 px the four tabs sit in two rows of two, so each shows its whole label and count on a phone; from
+              640 px they are one row beside the search field. */}
+          {view === "records" && <div role="tablist" className="grid grid-cols-2 gap-1 rounded-lg bg-white border border-neutral-200 p-1 w-full sm:flex sm:w-auto sm:overflow-x-auto">
             {tabs.map((t) => (
               <button
                 key={t.id}
                 role="tab"
                 aria-selected={tab === t.id}
                 onClick={() => setTab(t.id)}
-                className={`flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
+                className={`flex items-center justify-center sm:justify-start gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium whitespace-nowrap ${
                   tab === t.id ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"
                 }`}
               >

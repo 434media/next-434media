@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import Link from "next/link"
 import { AlertCircle, Archive, ArchiveRestore, ArrowLeft, CheckCircle2, RefreshCw } from "lucide-react"
+import { countOf } from "@/lib/core-model/cleanup"
 
 type Status = "proposed" | "superseded" | "running" | "stopped" | "done" | "undoing" | "undone"
 
@@ -53,6 +54,10 @@ const STATUS_LABEL: Record<Status, string> = {
 }
 
 const n = (x: number) => x.toLocaleString("en-US")
+// Singular for one wherever a count is printed: "1 person", "2 people".
+const people = (x: number) => countOf(x, "person", "people")
+const organizations = (x: number) => countOf(x, "organization", "organizations")
+const records = (x: number) => countOf(x, "record", "records")
 function at(iso?: string): string {
   if (!iso) return ""
   const d = new Date(iso)
@@ -169,15 +174,15 @@ export function CleanupScreen() {
           </div>
           {totals ? (
             <p className="mt-2 text-sm text-neutral-700 tabular-nums">
-              CRM: {n(totals.crm_people)} people, {n(totals.crm_organizations)} organizations. Lookup: {n(totals.lookup_people)} people,{" "}
-              {n(totals.lookup_organizations)} organizations.
+              CRM: {people(totals.crm_people)}, {organizations(totals.crm_organizations)}. Lookup: {people(totals.lookup_people)},{" "}
+              {organizations(totals.lookup_organizations)}.
             </p>
           ) : (
             <p className="mt-2 text-sm text-neutral-500">{runs === null ? "Reading…" : "Could not be read."}</p>
           )}
           {expected && totals && (
             <p className={`mt-1 text-xs tabular-nums ${expected.people === totals.crm_people && expected.organizations === totals.crm_organizations ? "text-neutral-500" : "text-amber-800"}`}>
-              The plan expected {n(expected.people)} people and {n(expected.organizations)} organizations to stay; found{" "}
+              The plan expected {people(expected.people)} and {organizations(expected.organizations)} to stay; found{" "}
               {n(totals.crm_people)} and {n(totals.crm_organizations)}.
               {(expected.people !== totals.crm_people || expected.organizations !== totals.crm_organizations) &&
                 " A difference means a record was added, restored or moved since the plan; explain it before the next step."}
@@ -205,19 +210,19 @@ export function CleanupScreen() {
                 </span>
                 <span className="text-xs text-neutral-500">
                   Made {at(run.created_at)}
-                  {run.inputs.two_way_emails ? ` · ${n(run.inputs.two_way_emails)} inbox addresses` : " · without the inbox scan"}
+                  {run.inputs.two_way_emails ? ` · ${countOf(run.inputs.two_way_emails, "inbox address", "inbox addresses")}` : " · without the inbox scan"}
                 </span>
               </div>
               <p className="mt-3 text-sm leading-relaxed text-neutral-800 tabular-nums">{run.line}</p>
               {run.counts.already_in_lookup.people + run.counts.already_in_lookup.organizations > 0 && (
                 <p className="mt-1 text-xs text-neutral-500 tabular-nums">
-                  Already in the Lookup, left as they are: {n(run.counts.already_in_lookup.people)} people,{" "}
-                  {n(run.counts.already_in_lookup.organizations)} organizations.
+                  Already in the Lookup, left as they are: {people(run.counts.already_in_lookup.people)},{" "}
+                  {organizations(run.counts.already_in_lookup.organizations)}.
                 </p>
               )}
               <p className="mt-3 text-xs text-neutral-500 tabular-nums">
                 {run.status === "proposed"
-                  ? `${n(run.total)} records to move, 200 at a time.`
+                  ? `${records(run.total)} to move, 200 at a time.`
                   : `Moved ${n(run.moved)} of ${n(run.total)}${run.skipped ? `, ${n(run.skipped)} skipped (moved or merged by someone else)` : ""}${run.restored ? ` · ${n(run.restored)} restored by Undo` : ""}.`}
               </p>
               {run.error && run.status !== "done" && run.status !== "undone" && (
@@ -234,7 +239,7 @@ export function CleanupScreen() {
                     {working === "move"
                       ? `Moving… ${n(run.cursor)} of ${n(run.total)}`
                       : confirming === "move"
-                        ? `Confirm: move ${n(run.total - run.cursor)} records`
+                        ? `Confirm: move ${records(run.total - run.cursor)}`
                         : run.status === "proposed"
                           ? "Move to the Lookup"
                           : "Carry on moving"}

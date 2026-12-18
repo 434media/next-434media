@@ -14,7 +14,7 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Activity, Affiliation, Organization, Person } from "../../types/core-model"
-import { classifyCleanup, countsLine, notesLikeName, twoWayFromActivities, type CleanupSources } from "../core-model/cleanup"
+import { classifyCleanup, countOf, countsLine, notesLikeName, twoWayFromActivities, type CleanupSources } from "../core-model/cleanup"
 
 const NOW = "2026-12-15T15:00:00.000Z"
 const OLD = "2025-11-01T15:00:00.000Z"
@@ -147,7 +147,7 @@ test("3. a lead or customer stays; the counts flag the stage as the only tie", (
   assert.deepEqual(decisionOf(plan, "lead")?.ties, ["stage"])
   assert.deepEqual(decisionOf(plan, "cust")?.ties, ["source", "stage"])
   assert.equal(plan.counts.stage_only, 1)
-  assert.match(countsLine(plan.counts), /Check first: 1 leads or clients stay only because of their stage\./)
+  assert.match(countsLine(plan.counts), /Check first: 1 lead or client stays only because of their stage\./)
 })
 
 test("4. organizations: each rule that keeps one, and the phone-note rule", () => {
@@ -230,9 +230,34 @@ test("6. the counts line and the notes-like name rule", () => {
   const plan = classifyCleanup(view([person("p", ["p@example.test"])]), NONE, NOW)
   assert.equal(
     countsLine(plan.counts),
-    "People: 0 stay, 1 move (1 personal, 0 business, tied to nothing). Organizations: 0 stay, 0 move (0 made from phone notes, 0 tied to nothing).",
+    "People: 0 stay, 1 moves (1 personal, 0 business, tied to nothing). Organizations: 0 stay, 0 move (0 made from phone notes, 0 tied to nothing).",
   )
   assert.equal(notesLikeName("Mom"), true)
   assert.equal(notesLikeName("Plumber, north side"), true)
   assert.equal(notesLikeName("Placeholder Works"), false)
+})
+
+test("6b. a count of one reads in the singular; zero and more in the plural", () => {
+  assert.equal(countOf(1, "person", "people"), "1 person")
+  assert.equal(countOf(0, "person", "people"), "0 people")
+  assert.equal(countOf(1200, "record", "records"), "1,200 records")
+  const base = classifyCleanup(view([person("p", ["p@example.test"])]), NONE, NOW).counts
+  const ones = {
+    ...base,
+    people: { ...base.people, stay: 1, move: 1, move_personal: 1, move_business: 0 },
+    organizations: { ...base.organizations, stay: 1, move: 1, move_phone_note: 1, move_not_tied: 0 },
+    links_ended: 1,
+    stage_only: 1,
+  }
+  assert.equal(
+    countsLine(ones),
+    "People: 1 stays, 1 moves (1 personal, 0 business, tied to nothing). " +
+      "Organizations: 1 stays, 1 moves (1 made from a phone note, 0 tied to nothing). " +
+      "1 link to a phone-note company ends; that person keeps the text as a note. " +
+      "Check first: 1 lead or client stays only because of their stage.",
+  )
+  const twos = { ...ones, links_ended: 2, stage_only: 2, organizations: { ...ones.organizations, move_phone_note: 2 } }
+  assert.match(countsLine(twos), /\(2 made from phone notes, /)
+  assert.match(countsLine(twos), /2 links to phone-note companies end; those people keep the text as a note\./)
+  assert.match(countsLine(twos), /Check first: 2 leads or clients stay only because of their stage\./)
 })
