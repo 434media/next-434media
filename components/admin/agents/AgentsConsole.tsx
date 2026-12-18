@@ -57,14 +57,16 @@ const ASK_SKILL = "admin-ask"
 const POLI_SKILL = "chief-of-staff"
 const SCOUT_SKILL = "skill-scout"
 
-/** The skill scout's pass as the Agents page reads it (lib/agent/scout-server.ts scoutView): counts and codes, no words. */
+/** The skill scout's pass as the Agents page reads it (lib/agent/scout-server.ts scoutView): counts, codes and ids, no words. */
 interface ScoutView {
   mode: Mode
-  note: "off" | "proof" | "draft-not-built"
+  note: "off" | "proof" | "draft" | "founder-unresolved" | "read-only"
   line: string
   at?: string
-  counts?: { propose: number; waiting: number; gathering: number; held: number }
-  candidates: { skill: string; status: "propose" | "waiting" | "gathering" | "held"; triggers: { kind: string; code: string; count: number; windowDays: number }[]; missing: string[]; runs: number; owner: string | null }[]
+  counts?: { propose: number; waiting: number; gathering: number; held: number; open?: number; recent?: number }
+  candidates: { skill: string; status: "propose" | "waiting" | "gathering" | "held" | "open" | "recent"; triggers: { kind: string; code: string; count: number; windowDays: number }[]; missing: string[]; runs: number; owner: string | null }[]
+  /** The Scout rows open on To do: what a Proposed rule pill links to. */
+  open?: { id: string; ref?: string; skill: string; codes: string[]; decision: string | null }[]
   truncated?: boolean
 }
 /** The Ask panel runs on Haiku, so its exam does too (lib/ask/limits.ts). */
@@ -294,7 +296,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
             <ScoutBar data={data} scout={scout} error={scoutError} busy={busy || scoutBusy} onControls={controls} onRun={() => void loadScout()} />
             <StepUpBar onSay={say} />
 
-            <ConsoleView data={data} exams={examReports} onLoadExams={loadExams} onOpenExam={(r) => setExam(examView(r))} />
+            <ConsoleView data={data} scoutOpen={scout?.open ?? []} exams={examReports} onLoadExams={loadExams} onOpenExam={(r) => setExam(examView(r))} />
           </>
         )}
 
@@ -488,7 +490,7 @@ function PoliBar({ data, busy, onControls, onRun, onPin, onUnpin }: { data: Cons
   )
 }
 
-const SCOUT_STATUS = { propose: "Would propose", waiting: "Waits for room", gathering: "Keep gathering evidence", held: "Held" } as const
+const SCOUT_STATUS = { propose: "Would propose", waiting: "Waits for room", open: "On To do", recent: "Decided in 28 days", gathering: "Keep gathering evidence", held: "Held" } as const
 const MISSING = { executions: "runs", failures: "failures", tests: "tests", safeguards: "a safeguard", owner: "an owner" } as Record<string, string>
 
 /** One trigger in plain words: what crossed the line, how many times, in how many days. */
@@ -502,9 +504,9 @@ function triggerText(t: ScoutView["candidates"][number]["triggers"][number]): st
 }
 
 /**
- * The skill scout's row (V1 item 5, slice 1): its mode, what it would propose, and Run now. Rules only, no model call;
- * it never changes a skill and, in this slice, writes nothing in any mode. Off at merge. Draft is not built yet: its
- * writes (the Scout row in To do, the Today line) come with slice 2, and Draft waits for Polí's cut-over.
+ * The skill scout's row (V1 item 5): its mode, what it would propose, and Run now. Rules only, no model call; it never
+ * changes a skill, and reading it here writes nothing. In Draft the daily pass writes each proposal as a Scout row on
+ * the founder's To do (slice 2); Draft waits for Polí's cut-over, so its button stays disabled until then.
  */
 function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Console; scout: ScoutView | null; error: string | null; busy: boolean; onControls: (c: Record<string, unknown>, done: string) => void; onRun: () => void }) {
   const mode = data.controls.skills[SCOUT_SKILL] ?? "off"
@@ -523,7 +525,7 @@ function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Conso
         <div className="flex flex-wrap items-center gap-2 flex-1">
           <div role="radiogroup" aria-label="Skill scout mode" className="flex gap-1 rounded-lg border border-neutral-200 p-0.5">
             {(["off", "proof", "draft"] as const).map((m) => (
-              <button key={m} role="radio" aria-checked={mode === m} disabled={busy || m === "draft"} onClick={() => onControls({ scoutMode: m }, `The skill scout is now ${m}.`)} title={m === "off" ? "The scout reads nothing" : m === "proof" ? "The scout reports here what it would propose, and writes nothing" : "Not built yet: Draft comes after Polí's cut-over"} className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-40 ${mode === m ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}>
+              <button key={m} role="radio" aria-checked={mode === m} disabled={busy || m === "draft"} onClick={() => onControls({ scoutMode: m }, `The skill scout is now ${m}.`)} title={m === "off" ? "The scout reads nothing" : m === "proof" ? "The scout reports here what it would propose, and writes nothing" : "Draft waits for Polí's cut-over (build sequence item 5)"} className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-40 ${mode === m ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}>
                 {m}
               </button>
             ))}
@@ -534,7 +536,7 @@ function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Conso
           {counts ? (
             <span className="text-xs text-neutral-700 tabular-nums" title={scout?.at ? `Read ${when(scout.at)}. Nothing was written.` : undefined}>
               <span className="font-medium text-neutral-900">Would propose {counts.propose}</span>
-              {counts.waiting ? ` · ${counts.waiting} waiting` : ""} · {counts.gathering} gathering evidence{counts.held ? ` · ${counts.held} held` : ""}
+              {counts.waiting ? ` · ${counts.waiting} waiting` : ""}{counts.open ? ` · ${counts.open} on To do` : ""} · {counts.gathering} gathering evidence{counts.held ? ` · ${counts.held} held` : ""}
             </span>
           ) : (
             <span className="text-xs text-neutral-500">{error ?? (scout ? "Off: nothing read" : "Reading…")}</span>
@@ -592,7 +594,9 @@ function Rows({ rows, empty }: { rows: [string, string][]; empty: string }) {
   )
 }
 
-function ConsoleView({ data, exams, onLoadExams, onOpenExam }: { data: Console; exams: StoredExam[] | null; onLoadExams: () => void; onOpenExam: (r: StoredExam) => void }) {
+function ConsoleView({ data, scoutOpen, exams, onLoadExams, onOpenExam }: { data: Console; scoutOpen: NonNullable<ScoutView["open"]>; exams: StoredExam[] | null; onLoadExams: () => void; onOpenExam: (r: StoredExam) => void }) {
+  // A Proposed rule links to the open Scout row that cites its reason, when there is one (V1 item 5, slice 2).
+  const scoutRowFor = (decision: string, code: string) => scoutOpen.find((o) => o.codes.includes(`reason:${decision}:${code}`))
   useEffect(() => {
     onLoadExams()
   }, [onLoadExams])
@@ -659,7 +663,13 @@ function ConsoleView({ data, exams, onLoadExams, onOpenExam }: { data: Console; 
                 <div className="flex items-center gap-2">
                   <span className="font-mono">{g.code}</span>
                   <span className="text-neutral-500">{g.decision} · {g.count}×</span>
-                  {g.proposeRule && <Pill tone="dark" title="Repeated three or more times this week. A proposed rule for you to approve; nothing applies it.">Proposed rule</Pill>}
+                  {g.proposeRule && (scoutRowFor(g.decision, g.code) ? (
+                    <Link href={`/admin/todo?scout=${encodeURIComponent(scoutRowFor(g.decision, g.code)!.id)}`} title="Repeated three or more times this week. The skill scout raised it on To do; open it to decide.">
+                      <Pill tone="dark">Proposed rule · on To do</Pill>
+                    </Link>
+                  ) : (
+                    <Pill tone="dark" title="Repeated three or more times this week. A proposed rule for you to approve; nothing applies it.">Proposed rule</Pill>
+                  ))}
                 </div>
                 {g.examples.map((e, n) => (
                   <p key={n} className="mt-0.5 text-neutral-600">“{e}”</p>
