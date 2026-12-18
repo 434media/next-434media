@@ -16,6 +16,7 @@ import { CopyDraftButtons, SavedReplyDraft } from "@/components/admin/review/Sav
 import type { SavedDraftView } from "@/lib/connector-434/draft-view"
 import { OUTCOME_LABEL, Pill, STATUS_LABEL, when, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
+import { LookupPill } from "@/components/admin/people/LookupList"
 import { NextPill } from "@/components/admin/people/NextPill"
 import { ScoutDrawer, ScoutRow } from "@/components/admin/people/ScoutProposal"
 import type { InboxItem } from "@/types/core-model"
@@ -143,6 +144,7 @@ export function WaitingOnYou({
                       <span className="text-sm font-medium text-neutral-900">{r.item.person?.name || r.item.activity.contact.name || r.item.activity.contact.email || "Unknown"}</span>
                       {r.item.activity.contact.company && <span className="text-xs text-neutral-500">{r.item.activity.contact.company}</span>}
                       <Pill>To triage</Pill>
+                      {r.item.activity.in_lookup && <LookupPill />}
                       {holds?.get(r.item.activity.id) && <Pill tone="amber"><AlertTriangle className="w-2.5 h-2.5" /> Likely solicitation</Pill>}
                       <Pill>{sourceLabel(r.item)}</Pill>
                     </div>

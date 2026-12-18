@@ -636,6 +636,12 @@ export const CRM_COLLECTIONS = {
   ORG_DOMAINS: "crm_org_domains",
   MERGES: "crm_merges",
   /**
+   * The Cleanup screen's runs (TSK-117; lib/core-model/cleanup-server.ts): one document per plan, with its counts and
+   * batches, the records to move in an `items` subcollection, and a `moves` subcollection naming each record a run moved
+   * and the values the move changed. Founder only; holds no contact fields beyond ids and a phone note's text.
+   */
+  CLEANUP_RUNS: "crm_cleanup_runs",
+  /**
    * Send approvals (V1 item 4, the proof slice; lib/send-approval.ts, lib/agent/send-email.ts): one per draft that waits
    * for the founder. Holds what will be sent, in full, so the personal content stays in the CRM; the ledger
    * (`agent_ledger`) holds only its id and hash.

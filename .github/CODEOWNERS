@@ -156,16 +156,19 @@
 /lib/__tests__/core-model-personal.test.ts   @434media/founder
 /lib/__tests__/google-contacts.test.ts       @434media/founder
 # TSK-117: the Lookup (the `archived` mark that takes a record out of every CRM view and every outreach path), the
-# company rule, and the readers that must honour the mark. The Cleanup screen and its routes (cleanup.ts,
-# /app/api/admin/core/cleanup/, /app/api/admin/core/lookup/) come with TSK-117's second pull request.
+# company rule, and the readers that must honour the mark. The Cleanup classifier and its runs (which decide what moves
+# and move it, founder only); their routes are under /app/api/admin/core/ above.
 /lib/core-model/lookup-mark.ts               @434media/founder
 /lib/core-model/lookup-move.ts               @434media/founder
 /lib/core-model/company-rule.ts              @434media/founder
+/lib/core-model/cleanup.ts                   @434media/founder
+/lib/core-model/cleanup-server.ts            @434media/founder
 /lib/core-model/assemble.ts                  @434media/founder
 /lib/firestore-organizations.ts              @434media/founder
 /lib/firestore-affiliations.ts               @434media/founder
 /lib/agent/intake-server.ts                  @434media/founder
 /lib/__tests__/core-model-lookup.test.ts     @434media/founder
+/lib/__tests__/core-model-cleanup.test.ts    @434media/founder
 
 # Money
 /lib/shopify/                                @434media/founder

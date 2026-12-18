@@ -59,6 +59,8 @@ const PLAIN: Record<string, string> = {
   "core/inbox GET": READ,
   "core/inbox/[activityId]/triage POST": CREATE,
   "core/inbox/[activityId]/triage/undo POST": CREATE,
+  "core/lookup GET": READ,
+  "core/lookup/restore POST": EDIT,
   "core/organizations GET": READ,
   "core/organizations POST": CREATE,
   "core/organizations/[id] GET": READ,
@@ -285,6 +287,7 @@ const FOUNDER_ONLY = [
   // The Scout drawer: his proposal, read and decided by him alone (V1 item 5, slice 2).
   "agent/scout/[id] GET", "agent/scout/[id] POST", "agent/skills/pin DELETE",
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
+  "core/cleanup GET", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST", "core/cleanup/plan POST",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST",

@@ -62,6 +62,7 @@ export const ADMIN_PAGE_ROLES: Record<string, readonly AdminRole[] | "founder"> 
   "/admin/finance": "founder",
   "/admin/leads/import-partner-list": FULL_CRM,
   "/admin/opportunities/settings": SUPER,
+  "/admin/people/cleanup": "founder",
   "/admin/project-management": FULL,
   "/admin/sops": FULL_INTERN,
 }
