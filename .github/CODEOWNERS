@@ -76,6 +76,10 @@
 # admin's pages and routes (Contributor Standard §10, governing and access files).
 /lib/admin-feature-map.ts                    @434media/founder
 /lib/__tests__/admin-feature-map.test.ts     @434media/founder
+# TSK-86: the staging walkthrough signs in with the staging test accounts, holds the list of what it must never call
+# (send, publish, spend, finance) and judges every change to the admin. Its workflow is under /.github/ below.
+/e2e/                                        @434media/founder
+/playwright.config.ts                        @434media/founder
 /lib/__tests__/viewer-filter-reads.test.ts   @434media/founder
 /lib/__tests__/sign-in-roles.test.ts         @434media/founder
 /app/admin/**/layout.tsx                     @434media/founder

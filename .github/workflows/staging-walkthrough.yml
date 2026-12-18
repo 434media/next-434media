@@ -1,0 +1,103 @@
+name: staging-walkthrough
+
+# The staging walkthrough (TSK-86; the five-step plan, step 3). When Vercel finishes a preview, this walks every admin
+# area as each roster role (e2e/walkthrough) against that preview, which runs on staging with made-up data, and writes
+# the role × area table to the job summary.
+#
+# Report only. It is not a required check, and a failed walk shows as a warning on the run, not a red check. Making it
+# required is the founder's later decision (plan, PR 4).
+#
+# What it may do, by capability register line: CAP-108 (this job). Its settings are in the GitHub environment
+# `staging-walkthrough` (CAP-101) and the Vercel Protection Bypass for Automation (CAP-86), both the founder's to create;
+# the accounts are made by the founder's script (CAP-107). Until they exist the job writes "skipped" and passes.
+#
+# It never sends, publishes, generates, spends or touches finance: e2e/walkthrough/support/blocklist.ts stops those
+# requests in the browser and in the API helper, and e2e/walkthrough/blocklist.test.ts (in verify) fails when a route
+# that reaches Resend, Mailchimp, Slack, Apollo, a model, Blob storage, Meta, Canva, QuickBooks or Google Contacts is
+# not blocked. Nothing is uploaded: no traces, videos, screenshots or report; the sessions stay in the runner's
+# temporary folder.
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+
+concurrency:
+  # One walk at a time: every walk reseeds the same staging records.
+  group: staging-walkthrough
+  cancel-in-progress: false
+
+jobs:
+  walk:
+    if: >-
+      github.event.deployment_status.state == 'success' &&
+      github.event.deployment.environment == 'Preview' &&
+      github.event.deployment.creator.login == 'vercel[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: staging-walkthrough
+    env:
+      WALKTHROUGH_BASE_URL: ${{ github.event.deployment_status.environment_url }}
+      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+      STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL }}
+      STAGING_WALK_SUPER_PASSWORD: ${{ secrets.STAGING_WALK_SUPER_PASSWORD }}
+      STAGING_WALK_FULL_EMAIL: ${{ secrets.STAGING_WALK_FULL_EMAIL }}
+      STAGING_WALK_FULL_PASSWORD: ${{ secrets.STAGING_WALK_FULL_PASSWORD }}
+      STAGING_WALK_CRM_EMAIL: ${{ secrets.STAGING_WALK_CRM_EMAIL }}
+      STAGING_WALK_CRM_PASSWORD: ${{ secrets.STAGING_WALK_CRM_PASSWORD }}
+      STAGING_WALK_INTERN_EMAIL: ${{ secrets.STAGING_WALK_INTERN_EMAIL }}
+      STAGING_WALK_INTERN_PASSWORD: ${{ secrets.STAGING_WALK_INTERN_PASSWORD }}
+      STAGING_WALK_UNROSTERED_EMAIL: ${{ secrets.STAGING_WALK_UNROSTERED_EMAIL }}
+      STAGING_WALK_UNROSTERED_PASSWORD: ${{ secrets.STAGING_WALK_UNROSTERED_PASSWORD }}
+    steps:
+      - name: Check the settings
+        id: settings
+        # Names only: a value is never echoed.
+        run: |
+          missing=""
+          for name in VERCEL_AUTOMATION_BYPASS_SECRET \
+            STAGING_WALK_SUPER_EMAIL STAGING_WALK_SUPER_PASSWORD STAGING_WALK_FULL_EMAIL STAGING_WALK_FULL_PASSWORD \
+            STAGING_WALK_CRM_EMAIL STAGING_WALK_CRM_PASSWORD STAGING_WALK_INTERN_EMAIL STAGING_WALK_INTERN_PASSWORD \
+            STAGING_WALK_UNROSTERED_EMAIL STAGING_WALK_UNROSTERED_PASSWORD; do
+            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+          done
+          if [ -n "$missing" ]; then
+            {
+              echo "## Staging walkthrough"
+              echo ""
+              echo "Skipped: the \`staging-walkthrough\` environment has no value for:$missing."
+            } >> "$GITHUB_STEP_SUMMARY"
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: steps.settings.outputs.run == 'true'
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.event.deployment.sha }}
+          persist-credentials: false
+      - if: steps.settings.outputs.run == 'true'
+        uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+        with:
+          version: 10.4.1
+      - if: steps.settings.outputs.run == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22
+          cache: pnpm
+      - if: steps.settings.outputs.run == 'true'
+        run: pnpm install --frozen-lockfile
+      # Chromium for this run only, on the runner (the version @playwright/test 1.66.1 pins).
+      - if: steps.settings.outputs.run == 'true'
+        run: pnpm exec playwright install --with-deps chromium
+
+      - name: Walk the admin
+        id: walk
+        if: steps.settings.outputs.run == 'true'
+        continue-on-error: true
+        run: pnpm exec playwright test
+
+      - name: Report
+        if: steps.walk.outcome == 'failure'
+        run: echo "::warning title=Staging walkthrough::Some checks failed. The role × area table and the findings are in this run's summary. Report only; this does not block the merge."

@@ -3,7 +3,8 @@
  * the way admin-route-roles.test.ts keeps the role matrix exact:
  *  1. every page under app/admin and every route under app/api/admin is in exactly one area;
  *  2. every page, redirect, folder and outside route an area names still exists, and each folder covers a route;
- *  3. every area has a walkthrough journey or a written reason for having none;
+ *  3. every area has a walkthrough journey or a written reason for having none, each journey has its spec file
+ *     (e2e/walkthrough/<id>.spec.ts) walking that area, and every spec file is an area's journey;
  *  4. who opens each page comes from ADMIN_PAGE_ROLES, and the sidebar agrees with it;
  *  5. docs/admin-feature-map.md is what scripts/admin-feature-map.ts generates from the map.
  */
@@ -79,6 +80,20 @@ test("every area is walked, or says why not", () => {
     else assert.ok(area.journey.notWalked.trim().length > 20, `${area.id}: a reason, in a sentence`)
     assert.ok(area.actions.length > 0, `${area.id}: at least one action`)
     assert.ok(area.pages.length > 0 || area.api.length > 0, `${area.id}: a page or a route`)
+  }
+})
+
+test("every journey has its spec, and every spec is a journey", () => {
+  const dir = join(ROOT, "e2e", "walkthrough")
+  const specs = readdirSync(dir).filter((n) => n.endsWith(".spec.ts")).map((n) => n.replace(/\.spec\.ts$/, ""))
+  const journeys = ADMIN_AREAS.flatMap((a) => ("id" in a.journey ? [{ area: a.id, journey: a.journey.id }] : []))
+  for (const { area, journey } of journeys) {
+    assert.ok(specs.includes(journey), `${area}: its journey e2e/walkthrough/${journey}.spec.ts is missing`)
+    const source = readFileSync(join(dir, `${journey}.spec.ts`), "utf8")
+    assert.match(source, new RegExp(`(walkArea|area)\\("${area}"`), `e2e/walkthrough/${journey}.spec.ts does not walk the ${area} area`)
+  }
+  for (const spec of specs) {
+    assert.ok(journeys.some((j) => j.journey === spec), `e2e/walkthrough/${spec}.spec.ts is no area's journey in lib/admin-feature-map.ts`)
   }
 })
 
