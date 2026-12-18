@@ -21,9 +21,12 @@ export const SIGNED_IN: readonly WalkthroughKey[] = ["super", "full", "crm", "in
  */
 export const PREVIEW_ORIGIN = /^https:\/\/next-434media-[a-z0-9-]+-434media\.vercel\.app$/
 
+/** The main branch's alias matches the preview shape but serves production (the project's domains, 2026-12-18). */
+const PRODUCTION_ALIASES = new Set(["https://next-434media-git-main-434media.vercel.app"])
+
 export function previewOrigin(): string {
   const raw = (process.env.WALKTHROUGH_BASE_URL ?? "").trim().replace(/\/+$/, "")
-  if (!PREVIEW_ORIGIN.test(raw)) {
+  if (!PREVIEW_ORIGIN.test(raw) || PRODUCTION_ALIASES.has(raw)) {
     throw new Error("WALKTHROUGH_BASE_URL must be a Vercel preview of this project (https://next-434media-<id>-434media.vercel.app)")
   }
   return raw

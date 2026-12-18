@@ -31,7 +31,7 @@ test("the walkthrough walks only a Vercel preview of this project", () => {
   for (const ok of ["https://next-434media-abc123-434media.vercel.app", "https://next-434media-git-claude-x-434media.vercel.app/"]) {
     withEnv({ WALKTHROUGH_BASE_URL: ok }, () => assert.equal(previewOrigin(), ok.replace(/\/$/, "")))
   }
-  for (const bad of ["https://www.434media.com", "https://next-434media.vercel.app", "http://next-434media-abc-434media.vercel.app", "https://evil.example/x-434media.vercel.app", "https://other-project-abc-434media.vercel.app", "", undefined]) {
+  for (const bad of ["https://www.434media.com", "https://next-434media.vercel.app", "https://next-434media-434media.vercel.app", "https://next-434media-git-main-434media.vercel.app", "http://next-434media-abc-434media.vercel.app", "https://evil.example/x-434media.vercel.app", "https://other-project-abc-434media.vercel.app", "", undefined]) {
     withEnv({ WALKTHROUGH_BASE_URL: bad }, () => assert.throws(() => previewOrigin(), /must be a Vercel preview/, String(bad)))
   }
 })
