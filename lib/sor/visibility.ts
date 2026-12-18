@@ -62,6 +62,9 @@ const INTERNAL_COLLECTIONS = new Set([
   // marketing representation, or exclusivity. Internal only.
   "talent_relationships",
   "policy_documents",
+  // The base ICP the prospecting translator reads (TSK-130): 434's targeting, which is why it left this public
+  // repository. Internal only.
+  "icp_base",
 ])
 
 export function isReadable(collection: string, scope: Scope): boolean {

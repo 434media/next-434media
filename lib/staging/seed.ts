@@ -2,6 +2,8 @@ import { createHash } from "node:crypto"
 import { STAGING_PROJECT_ID } from "../preview-auth"
 import { draftApproval } from "../send-approval"
 import { AGENT_LEDGER_COLLECTION, AGENT_TASKS_COLLECTION, advance, buildEntry, newTask } from "../agent/ledger"
+import { CRM_COLLECTIONS } from "../../types/crm-types"
+import { ICP_BASE_DOC } from "../firestore-icp-base"
 
 /**
  * Made-up records for the staging store, c434-staging, so a preview's admin has something to show: content posts (one
@@ -140,7 +142,7 @@ export function buildStagingSeed(opts: { origin: string; now?: Date; assignee?: 
     member("seed-member-2", "Drew Sample", "drew@example.com", "intern"),
   ]
 
-  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder"), ...frozenTrip(iso)]
+  return [...posts, ...leads, ...people, ...team, ...draftWaiting(iso), ...savedDraftTasks(iso, day(2), opts.assignee?.trim() || "Founder"), ...frozenTrip(iso), icpBase(iso)]
 }
 
 /**
@@ -273,6 +275,38 @@ function draftWaiting(iso: string): SeedDoc[] {
       },
     },
   ]
+}
+
+/**
+ * An invented base ICP (TSK-130), so a preview's prospecting translator reads `icp_base/base` from Firestore as
+ * production does once the seed is loaded. The id is the reader's (ICP_BASE_DOC), not `seed-`, because the reader reads
+ * that one document; the `seed` mark still says who wrote it. The text describes a made-up market for a made-up studio:
+ * it is not 434's ICP, which lives only in 434-context's seed and production.
+ */
+export const SEED_ICP_BASE_TEXT = [
+  "# Base ICP (staging, invented)",
+  "",
+  "This is an invented targeting brief for a preview. It describes no real company's market.",
+  "",
+  "## Who we look for",
+  "",
+  "- Regional organizations in the United States that run a public program and need to show it.",
+  "- A named marketing or communications lead who can approve a pilot.",
+  "",
+  "## Industries (positive signals)",
+  "",
+  "- Museums and cultural venues",
+  "- Community colleges",
+  "- Outdoor recreation",
+  "",
+].join("\n")
+
+function icpBase(iso: string): SeedDoc {
+  return {
+    collection: CRM_COLLECTIONS.ICP_BASE,
+    id: ICP_BASE_DOC,
+    data: { key: ICP_BASE_DOC, text: SEED_ICP_BASE_TEXT, source: "staging seed (invented)", seed: SEED_MARK, updated_at: iso },
+  }
 }
 
 /**
