@@ -153,6 +153,14 @@ share and the Meta Pixel; they are not the cold gate. Documentation points here
 instead of listing countries. The only other lists are inputs the code runs on:
 the translator's prompt and `lib/prospecting/icp-base.md`, which the model reads.
 
+**The exposure check runs before each push.** This repository is public, so 434's gates, rates, internal costs and
+bands never enter it. `git config core.hooksPath .githooks` (once per clone; worktrees share it) turns on
+`.githooks/pre-push`, which runs 434-context's `check_public_exposure.py` through `docs/context` on every commit being
+pushed and refuses the push on a hit, printing path and line only. Never skip it with `--no-verify` (capability register
+CAP-102). In `verify`, the canon check's "business content" rule flags money-shaped figures on added lines; mark a
+published or made-up one with `canon: public figure` or `canon: invented figure` on its line or the line above, and
+never restate a figure anywhere to clear a hit (register IMP-33).
+
 **Mailchimp tags are code-owned.** Exactly one live audience (`434 Media`,
 `7fa6fbcb82`) segmented by the taxonomy in
 [lib/mailchimp-tags.ts](lib/mailchimp-tags.ts). The app is the *sole* writer —

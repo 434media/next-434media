@@ -1,0 +1,81 @@
+#!/usr/bin/env bash
+# The exposure check before each push (TSK-130, option B; founder, 2026-12-18: "go with B, no secret").
+#
+# This repository is public. 434's gates, rates, internal costs and bands are not quotable and live in the private
+# context repository, whose check_public_exposure.py compares a tree with them (register IMP-33). This hook runs that
+# check on every commit a push would publish, and refuses the push on a hit. It prints path and line only, never a
+# figure (--paths-only). The same check runs daily on main from 434-context; verify runs only a generic rule.
+#
+# Turn it on once per clone (worktrees share their clone's setting):
+#   git config core.hooksPath .githooks
+#
+# It reads the check through docs/context: this worktree's, or else the main checkout's, because docs/context is a
+# gitignored symlink that only the main checkout has. With neither it prints a notice and lets the push through, so a
+# clone without the context repository (CI, a cloud session, a contributor without access) still pushes; the daily
+# run on main is the backstop. It needs python3 and git, nothing else.
+#
+# EXPOSURE_SEED and EXPOSURE_ALLOW, when set, are passed to the check as --seed and --allow (its invented fixture seed,
+# in a test). Skipping the hook (git push --no-verify) is a security-layer change: never an agent's call (CAP-102).
+
+remote="${1:-}"
+top=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+common=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null)
+main_root=""
+case "$common" in */.git) main_root="${common%/.git}" ;; esac
+
+check=""
+for ctx in "$top/docs/context" "${main_root:+$main_root/docs/context}"; do
+  [ -n "$ctx" ] || continue
+  if [ -f "$ctx/05 System of Record/scripts/check_public_exposure.py" ]; then
+    check="$ctx/05 System of Record/scripts/check_public_exposure.py"
+    break
+  fi
+done
+if [ -z "$check" ]; then
+  echo "pre-push: no docs/context here or in the main checkout, so the exposure check did not run." >&2
+  echo "pre-push: the daily run on main (434-context) still checks what lands there." >&2
+  exit 0
+fi
+if ! command -v python3 >/dev/null 2>&1; then
+  echo "pre-push: python3 not found; the exposure check cannot run, so the push is refused." >&2
+  exit 1
+fi
+# A check older than --paths-only and --rev would ignore both: it would scan the working tree and print the figure it
+# found. So an old one refuses the push instead of running (a guard fails closed).
+if ! grep -q -- "--paths-only" "$check" || ! grep -q -- "--rev" "$check"; then
+  echo "pre-push: the exposure check in ${check%/05 System of Record/*} predates --paths-only and --rev." >&2
+  echo "pre-push: update that 434-context checkout (git pull --ff-only on main), then push again." >&2
+  exit 1
+fi
+
+extra=()
+[ -n "${EXPOSURE_SEED:-}" ] && extra+=(--seed "$EXPOSURE_SEED")
+[ -n "${EXPOSURE_ALLOW:-}" ] && extra+=(--allow "$EXPOSURE_ALLOW")
+
+zero="0000000000000000000000000000000000000000"
+status=0
+checked=" "
+while read -r local_ref local_sha remote_ref remote_sha; do
+  [ -n "${local_sha:-}" ] || continue
+  [ "$local_sha" = "$zero" ] && continue          # a branch deletion publishes nothing
+  # Every commit this push would publish: history is as public as the tip. Commits already on a remote-tracking
+  # branch were published (and checked) before.
+  commits=$(git rev-list "$local_sha" --not --remotes 2>/dev/null) || commits="$local_sha"
+  [ -n "$commits" ] || commits="$local_sha"
+  count=$(printf '%s\n' "$commits" | grep -c .)
+  if [ "$count" -gt 50 ]; then
+    echo "pre-push: $count commits are on no remote-tracking branch; checking the tip of $local_ref only." >&2
+    commits="$local_sha"
+  fi
+  for sha in $commits; do
+    case "$checked" in *" $sha "*) continue ;; esac
+    checked="$checked$sha "
+    if ! out=$(python3 -I "$check" "$top" --rev "$sha" --paths-only ${extra[@]+"${extra[@]}"} 2>&1); then
+      printf '%s\n' "$out" >&2
+      echo "pre-push: refused. Commit $(git rev-parse --short "$sha") on $local_ref holds a non-quotable figure" >&2
+      echo "pre-push: (paths above). Take it out of every commit being pushed, then push again." >&2
+      status=1
+    fi
+  done
+done
+exit $status
