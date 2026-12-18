@@ -31,10 +31,11 @@ function strings(value: unknown): string[] {
   return []
 }
 
-// Ids that are not `seed-`, each for a stated reason: an email claim is keyed by its address's hash, a frozen
-// itinerary is always `final` under its project, and the base ICP is the one document its reader reads.
+// Ids that are not `seed-`, each for a stated reason: an email claim is keyed by its address's hash, and a frozen
+// itinerary is always `final` under its project. `icp_base/base` is allowed by name: it is the key the Firestore reader
+// looks up (TSK-130, next-434media#434), so it is never renamed or given the seed- prefix.
 function exemptId(d: SeedDoc): boolean {
-  return d.collection === "crm_person_emails" || d.collection.endsWith("/itinerary") || d.collection === "icp_base"
+  return d.collection === "crm_person_emails" || d.collection.endsWith("/itinerary") || (d.collection === "icp_base" && d.id === "base")
 }
 
 test("every address in the seed is on example.com, every phone a 555 number", () => {
