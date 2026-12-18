@@ -7,10 +7,9 @@
 # it merges once the checks pass.
 # A change that touches more than one lane takes the strictest.
 #
-# Inert until the rulesets exist. Today it requires nothing: GitHub only asks a code owner
-# to review, and the team @434media/founder does not exist yet, so GitHub reports this file
-# as having an unknown owner until the setup creates it. The setup is
-# 434-context `04 Build/434_Four_Lane_Setup.md`.
+# In force since 2026-11-17: the ruleset `main: four lanes` requires a code owner's review on
+# an owned path, plus the `verify` and `lanes` checks. The team @434media/founder exists.
+# The setup is 434-context `04 Build/434_Four_Lane_Setup.md`.
 #
 # Last matching pattern wins, so lane 3 comes first and the owned lanes override it.
 # CODEOWNERS has no [ ] ranges, so Next.js segments like [id] are matched with *.

@@ -287,7 +287,8 @@ const FOUNDER_ONLY = [
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
-  "finance/quickbooks/disconnect POST", "pilot-migration POST", "refs/backfill-plan GET", "review GET",
+  "finance/quickbooks/disconnect POST", "pilot-migration POST",
+  "refs/backfill-plan GET", "review GET",
   "review/[id] PATCH", "review/[id] POST", "review/[id]/send POST", "review/dismiss POST", "review/waiting GET",
 ]
 

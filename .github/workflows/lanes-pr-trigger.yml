@@ -10,7 +10,9 @@
 # then on, so a push was not re-judged until someone commented.
 #
 # The run name carries the event's action, which "Lanes" reads to turn on auto-merge only
-# when a pull request is opened or marked ready. Keep the ": <action>" ending.
+# when a pull request is opened or marked ready. Keep the ": <action>" ending. Keep the
+# run name starting with "Lanes PR trigger" too: GitHub reports a run name as the run's
+# `name`, and "Lanes" tells this trigger from the review trigger by that start (TSK-127).
 name: Lanes PR trigger
 run-name: "Lanes PR trigger #${{ github.event.pull_request.number }}: ${{ github.event.action }}"
 
