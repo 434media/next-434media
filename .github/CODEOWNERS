@@ -72,6 +72,10 @@
 /lib/admin-roles.ts                          @434media/founder
 /lib/admin-page-gate.ts                      @434media/founder
 /lib/__tests__/admin-route-roles.test.ts     @434media/founder
+# TSK-86: the admin feature map states which actions are founder only, and its test judges every change to the
+# admin's pages and routes (Contributor Standard §10, governing and access files).
+/lib/admin-feature-map.ts                    @434media/founder
+/lib/__tests__/admin-feature-map.test.ts     @434media/founder
 /lib/__tests__/viewer-filter-reads.test.ts   @434media/founder
 /lib/__tests__/sign-in-roles.test.ts         @434media/founder
 /app/admin/**/layout.tsx                     @434media/founder

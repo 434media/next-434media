@@ -344,6 +344,9 @@ jobs:
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
       - run: tsx --test lib/__tests__/admin-route-roles.test.ts
+      # The admin feature map (TSK-86): every admin page and API route is in exactly one area, nothing an area names is
+      # gone, every area is walked or says why not, and docs/admin-feature-map.md is what the map generates.
+      - run: tsx --test lib/__tests__/admin-feature-map.test.ts
       # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
       # applies the viewer filter, or is listed with a reason.
       - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts
