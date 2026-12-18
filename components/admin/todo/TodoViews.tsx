@@ -56,13 +56,16 @@ function TodoViewsInner() {
     if (wantsBoard) setBoardLoaded(true)
   }, [wantsBoard])
 
-  // A task opened from Mine and then closed (saved, completed, deleted or dismissed): Mine reads its tasks again.
+  // A task opened from Mine and then closed (saved, completed, deleted or dismissed), or a Scout drawer closed or
+  // decided (?scout=, components/admin/people/ScoutProposal.tsx): Mine reads its tasks again.
+  const openScout = searchParams?.get("scout") ?? null
   const [mineVersion, setMineVersion] = useState(0)
-  const hadOpenTask = useRef(!!openTask)
+  const hadOpenTask = useRef(!!openTask || !!openScout)
   useEffect(() => {
-    if (hadOpenTask.current && !openTask) setMineVersion((n) => n + 1)
-    hadOpenTask.current = !!openTask
-  }, [openTask])
+    const opened = !!openTask || !!openScout
+    if (hadOpenTask.current && !opened) setMineVersion((n) => n + 1)
+    hadOpenTask.current = opened
+  }, [openTask, openScout])
 
   const setView = (v: TodoView) => {
     const params = new URLSearchParams(searchParams?.toString() ?? "")

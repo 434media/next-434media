@@ -32,6 +32,12 @@ export const POLI_SOURCE = "poli"
  * never routes it, as with its own.
  */
 export const SECURITY_SOURCE = "security-check"
+/**
+ * The source of a founder To do row the skill scout raises (lib/agent/scout.ts; V1 item 5, slice 2): one proposal to
+ * improve a skill, written only inside the scout's server transaction. It is already the founder's, waiting on his
+ * decision in its own drawer: Polí never routes a true Scout row, one whose `scout.proposal` is its own id.
+ */
+export const SCOUT_SOURCE = "skill-scout"
 
 /**
  * Who closes a security row (TSK-115; founder, 2026-12-15, "Yes, build it"): the daily security check, once the fix is
@@ -100,6 +106,8 @@ export interface PoliTaskView {
   updated_at?: string | null
   /** On a Polí task: what it was raised for. */
   poli?: { path?: string; record?: string }
+  /** On a Scout row: the proposal it carries, which is its own id when the skill scout wrote it. */
+  scout?: { proposal?: string }
 }
 
 export interface PoliFinding {
@@ -133,10 +141,13 @@ function dueEnd(due: string | undefined): number | null {
   return Number.isFinite(day) ? day : null
 }
 
-/** The declared path for one open CRM task, or null when there is nothing to do. Polí's own tasks, and the security
- * check's, are never routed. */
+/** A row the skill scout wrote: its source, and a proposal that is its own id. A source alone hides nothing. */
+export const isScoutRow = (t: Pick<PoliTaskView, "id" | "source" | "scout">): boolean => t.source === SCOUT_SOURCE && !!t.id && t.scout?.proposal === t.id
+
+/** The declared path for one open CRM task, or null when there is nothing to do. Polí's own tasks, the security
+ * check's and the skill scout's are never routed. */
 export function routeTask(t: PoliTaskView, now: string): { path: PoliPath; why: PoliWhy } | null {
-  if (CLOSED.has(t.status ?? "") || t.source === POLI_SOURCE || t.source === SECURITY_SOURCE) return null
+  if (CLOSED.has(t.status ?? "") || t.source === POLI_SOURCE || t.source === SECURITY_SOURCE || isScoutRow(t)) return null
   if (t.source === CONNECTOR_SOURCE) return { path: "handled-elsewhere", why: "assistant-created" }
   const at = Date.parse(now)
   if (UNOWNED.has((t.assigned_to ?? "").trim().toLowerCase())) return { path: "assign", why: "no-owner" }

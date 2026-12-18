@@ -1,8 +1,11 @@
 /**
- * The skill scout, slice 1 (lib/agent/scout.ts, lib/agent/scout-server.ts; 434 build sequence V1 item 5): each
+ * The skill scout (lib/agent/scout.ts, lib/agent/scout-server.ts; 434 build sequence V1 item 5). Slice 1: each
  * threshold on invented fixtures, the evidence the canon asks every recommendation to cite, the five-proposal cap, the
  * hold on Chief of Staff, the founder's six initial priorities as cases, the switch, the daily cron the watchdog reads,
- * and that the pass writes nothing and calls no model. Every name, task and word here is invented.
+ * and that it calls no model. Slice 2: the proposal ids and holds, the founder's row, the one-transaction writer, his
+ * decision in the Scout drawer, the Today line, Polí's skip, that a Scout row is his alone, and that it writes only a
+ * proposal and a decision. Approve stamps the build coordinator as next owner; no staff member sees a Scout row, and none
+ * is handed on. Every name, task and word here is invented.
  * Run: tsx --test lib/__tests__/skill-scout.test.ts
  */
 import { test } from "node:test"
@@ -15,8 +18,15 @@ import type { StoredExamReport } from "../agent/exam-reports"
 import { parseControls, skillMode } from "../agent/controls"
 import { jobOf, parseCron } from "../cron-watchdog"
 import { STAGING_PROJECT_ID } from "../preview-auth"
-import { FAILURE_REPEATS, HELD_SKILLS, LOG_WINDOW_DAYS, MAX_OPEN_PROPOSALS, SCOUT_SKILL, planScout, scoutLine, skillOf, type ScoutInput } from "../agent/scout"
-import { readScoutMode, runScoutPass } from "../agent/scout-server"
+import { FAILURE_REPEATS, HELD_SKILLS, LOG_WINDOW_DAYS, MAX_OPEN_PROPOSALS, SCOUT_SKILL, ScoutRefused, checkScoutDecision, planScout, proposalId, scoutDrawerView, scoutLine, scoutRowView, scoutTaskRecord, scoutTodayLine, skillOf, type ScoutInput, type ScoutRowView } from "../agent/scout"
+import { decideProposal, readScoutMode, readScoutToday, runScoutPass } from "../agent/scout-server"
+import { SCOUT_SOURCE, planPass, routeTask, type PoliTaskView } from "../agent/poli"
+import { taskView } from "../agent/poli-server"
+import { todayBrief, type TodayLine } from "../agent/today"
+import { FOUNDER_TODO_SOURCES, handRefusal, openTaskRows } from "../connector-434/work"
+import { founderRowKeys, maySeeTask, visibleTasks, type TaskViewer } from "../founder-rows"
+import { nextOwnerLabel, normalizeNextOwner } from "../next-owner"
+import { MemoryAgentDb } from "./helpers/agent-db"
 
 const NOW = "2026-12-14T11:00:00.000Z"
 const DAY = 24 * 3_600_000
@@ -63,6 +73,28 @@ function threeDecisions(skillName: string, decision: "approved" | "rejected", co
   const approvals = tasks.map((t, i) => decided(`appr-${skillName}-${code}-${i}`, t.id, decision, code, days[i]))
   return { tasks, approvals }
 }
+
+// Slice 2's fixtures: the founder, the Scout rows a fake store holds, and a read of one proposable skill.
+const FOUNDER = "Founder One"
+const ME = { name: FOUNDER, email: "founder@example.test" }
+const TASKS = "crm_tasks"
+/** The Scout rows the fake store holds, as the pass reads them. */
+const rowsOf = (db: MemoryAgentDb) => [...db.col(TASKS)].map(([id, d]) => scoutRowView(id, d as Record<string, unknown>)).filter((r): r is ScoutRowView => r !== null)
+/** A read with one proposable skill (three tone rejections on intake) and the rows the store holds now. */
+const readOf = (db: MemoryAgentDb, over: Partial<ScoutInput> = {}) => async () => {
+  const all = input({ ...threeDecisions(INTAKE, "rejected", "tone"), ...over })
+  return { skills: all.skills, tasks: all.tasks, entries: all.entries, approvals: all.approvals, exams: all.exams, pins: all.pins, rows: rowsOf(db) }
+}
+/** A Scout row as the pass reads it. */
+const row = (over: Partial<ScoutRowView> = {}): ScoutRowView => ({ id: "scout-x", skill: INTAKE, codes: ["reason:rejected:tone"], status: "not_started", raisedAt: ago(2), closedAt: null, ...over })
+/** A draft pass over one proposable skill: the store and the id it raised. */
+async function raised() {
+  const db = new MemoryAgentDb()
+  const r = await runScoutPass({ mode: async () => "draft", read: readOf(db), now: () => NOW, db, founder: async () => FOUNDER })
+  assert.equal(r.proposed.length, 1)
+  return { db, id: r.proposed[0] }
+}
+const refused = (status: number) => (e: unknown) => e instanceof ScoutRefused && e.status === status
 
 test("a quiet log proposes nothing", () => {
   const plan = planScout(input({ tasks: [task("t1", INTAKE)] }))
@@ -235,37 +267,57 @@ test("the switch: off unless set; Stop all turns the scout off; production reads
   assert.equal(await readScoutMode({ VERCEL_ENV: "development" }, proof), "off")
 })
 
-test("the pass: off reads nothing; proof and draft plan and write nothing", async () => {
+test("the pass: off reads nothing; proof plans and writes nothing", async () => {
   let reads = 0
+  const db = new MemoryAgentDb()
   const read = async () => {
     reads++
-    const { tasks, approvals } = threeDecisions(INTAKE, "rejected", "tone")
-    const all = input({ tasks, approvals })
-    return { skills: all.skills, tasks: all.tasks, entries: all.entries, approvals: all.approvals, exams: all.exams, pins: all.pins }
+    return readOf(db)()
   }
-  const off = await runScoutPass({ mode: async () => "off", read, now: () => NOW })
-  assert.deepEqual([off.mode, off.note, reads], ["off", "off", 0])
-  const proof = await runScoutPass({ mode: async () => "proof", read, now: () => NOW })
-  assert.deepEqual([proof.mode, proof.note, proof.plan?.propose.length, reads], ["proof", "proof", 1, 1])
-  // Draft writes nothing in slice 1: its writes come with slice 2, and Draft itself waits for Polí's cut-over.
-  const draft = await runScoutPass({ mode: async () => "draft", read, now: () => NOW })
-  assert.deepEqual([draft.mode, draft.note, draft.plan?.propose.length], ["draft", "draft-not-built", 1])
+  const off = await runScoutPass({ mode: async () => "off", read, now: () => NOW, db, founder: async () => FOUNDER })
+  assert.deepEqual([off.mode, off.note, reads, db.commits], ["off", "off", 0, 0])
+  const proof = await runScoutPass({ mode: async () => "proof", read, now: () => NOW, db, founder: async () => FOUNDER })
+  assert.deepEqual([proof.mode, proof.note, proof.plan?.propose.length, proof.proposed, reads, db.commits], ["proof", "proof", 1, [], 1, 0])
 })
 
-test("guardrail: the scout's code calls no model, sends nothing and has no write path", () => {
+test("guardrail: the scout calls no model and sends nothing; it writes only a proposal and a decision, through the ledger's transaction", () => {
+  const root = join(__dirname, "..", "..")
   const src = (f: string) => readFileSync(join(__dirname, "..", "agent", f), "utf8")
   for (const f of ["scout.ts", "scout-server.ts"]) {
-    for (const banned of ["ai-gateway", "from \"ai\"", "generateText", "send-email", "sendApprovedEmail", "resend", "googleapis", "createDoc", "appendEntry", "putTask", "ledger-server", "runTransaction"]) {
+    for (const banned of ["ai-gateway", "from \"ai\"", "generateText", "send-email", "sendApprovedEmail", "resend", "googleapis", "runTransaction"]) {
       assert.ok(!src(f).toLowerCase().includes(banned.toLowerCase()), `${f} must not reference ${banned}`)
     }
   }
-  // The reads: no Firestore write call of any kind.
-  for (const write of [".set(", ".add(", ".update(", ".delete(", ".create(", ".batch(", ".bulkWriter("]) {
-    assert.ok(!src("scout-server.ts").includes(write), `scout-server.ts must not call ${write}`)
+  // The decision is pure: no store at all, and it imports types, the console's pure functions, Polí's sources and the
+  // pure next-owner stamp only.
+  for (const banned of ["createDoc", "mergeDoc", "setDoc", "appendEntry", "putTask", "firebase-admin", "getDb"]) {
+    assert.ok(!src("scout.ts").includes(banned), `scout.ts must not reference ${banned}`)
   }
-  // The decision is pure: it imports types, and the console's own pure functions, only.
   const imports = src("scout.ts").split("\n").filter((l) => l.startsWith("import "))
-  for (const l of imports) assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"'), `scout.ts imports only types and ./review: ${l}`)
+  for (const l of imports) {
+    assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"') || l.endsWith('from "./poli"') || l === 'import { stampNextOwner } from "../next-owner"', `scout.ts imports only types, ./review, ./poli and the next-owner stamp: ${l}`)
+  }
+  // The stamp it borrows is itself pure: no store.
+  const nextOwner = readFileSync(join(__dirname, "..", "next-owner.ts"), "utf8")
+  for (const banned of ["firebase-admin", "getDb", "-server\""]) assert.ok(!nextOwner.includes(banned), `next-owner.ts must not reference ${banned}`)
+  // The server writes in two places only: writeProposal and decideProposal, each one ledger transaction.
+  const server = src("scout-server.ts")
+  const body = (name: string) => {
+    const i = server.indexOf(`export async function ${name}(`)
+    assert.ok(i >= 0, `scout-server.ts has ${name}`)
+    return server.slice(i, server.indexOf("\n}\n", i) + 3)
+  }
+  const rest = ["writeProposal", "decideProposal"].reduce((s, n) => s.replace(body(n), ""), server)
+  for (const w of ["createDoc", "mergeDoc", "setDoc", "appendEntry", "putTask"]) assert.ok(!rest.includes(`.${w}(`), `scout-server.ts writes (${w}) only in writeProposal and decideProposal`)
+  // No Firestore write call of any kind outside the ledger's transaction.
+  for (const write of [".set(", ".add(", ".update(", ".delete(", ".create(", ".batch(", ".bulkWriter("]) {
+    assert.ok(!server.includes(write), `scout-server.ts must not call ${write}`)
+  }
+  // The routes write only through those two.
+  for (const f of ["app/api/admin/agent/scout/[id]/route.ts", "app/api/admin/agent/scout/route.ts", "app/api/cron/skill-scout/route.ts"]) {
+    const route = readFileSync(join(root, f), "utf8")
+    for (const w of ["createDoc", "mergeDoc", "setDoc", "appendEntry", "putTask", ".set(", ".update(", ".add(", ".delete(", "getDb"]) assert.ok(!route.includes(w), `${f} must not call ${w}`)
+  }
 })
 
 test("the cron: daily in vercel.json, so the watchdog watches it, and its route records under skill-scout", () => {
@@ -281,4 +333,272 @@ test("the cron: daily in vercel.json, so the watchdog watches it, and its route 
   const route = join(root, "app", "api", "cron", "skill-scout", "route.ts")
   assert.ok(existsSync(route))
   assert.match(readFileSync(route, "utf8"), /runCronJob\("skill-scout"/)
+})
+
+// ── Slice 2: the proposals, the Scout row and its decision, the Today line, Polí's skip ─────────────────────────────
+
+test("ids: a proposal's id is its skill, the day and a hash of its codes; the same day and codes give the same id", () => {
+  const id = proposalId(INTAKE, ["reason:rejected:tone"], NOW)
+  assert.match(id ?? "", /^scout-434-intake-qualification-20261214-[0-9a-f]{6}$/)
+  assert.equal(proposalId(INTAKE, ["reason:rejected:tone"], "2026-12-14T23:00:00.000Z"), id)
+  assert.notEqual(proposalId(INTAKE, ["reason:rejected:tone"], "2026-12-15T01:00:00.000Z"), id)
+  assert.notEqual(proposalId(INTAKE, ["reason:rejected:tone", "failure:stale-run"], NOW), id)
+  assert.equal(proposalId(INTAKE, ["failure:stale-run", "reason:rejected:tone"], NOW), proposalId(INTAKE, ["reason:rejected:tone", "failure:stale-run"], NOW))
+  assert.equal(proposalId("Not A Skill/Name", ["reason:rejected:tone"], NOW), null)
+  const c = planScout(input(threeDecisions(INTAKE, "rejected", "tone"))).propose[0]
+  assert.deepEqual([c.id, c.codes], [id, ["reason:rejected:tone"]])
+})
+
+test("holds: an open Scout row for the skill blocks a second, approved or not, and open rows count against the cap", () => {
+  const base = input(threeDecisions(INTAKE, "rejected", "tone"))
+  for (const open of [row(), row({ status: "in_progress", decision: "approved" })]) {
+    const plan = planScout({ ...base, rows: [open] })
+    assert.equal(plan.propose.length, 0)
+    assert.deepEqual(plan.open.map((c) => c.skill), [INTAKE])
+  }
+  const names = ["s-one", "s-two", "s-three", "s-four", "s-five", "s-six", "s-seven"]
+  const all = names.map((n) => threeDecisions(n, "rejected", "facts"))
+  const seven = input({ skills: names.map((n) => skill(n)), tasks: all.flatMap((x) => x.tasks), approvals: all.flatMap((x) => x.approvals) })
+  const rows = [0, 1, 2, 3].map((i) => row({ id: `scout-o${i}`, skill: `other-${i}` }))
+  const plan = planScout({ ...seven, rows })
+  assert.deepEqual([plan.propose.length, plan.waiting.length], [1, 6])
+})
+
+test("holds: a row decided or closed in the last 28 days with the same codes holds; after 28 days, or with a new code, it proposes", () => {
+  const r = threeDecisions(INTAKE, "rejected", "tone")
+  const base = input(r)
+  const closed = (days: number, decision?: "not-now") => row({ status: "completed", closedAt: ago(days), ...(decision ? { decision } : {}) })
+  const held = planScout({ ...base, rows: [closed(10, "not-now")] })
+  assert.deepEqual([held.propose.length, held.recent.map((c) => c.skill)], [0, [INTAKE]])
+  // Closed any other way (the task drawer, close_task) holds the same.
+  assert.equal(planScout({ ...base, rows: [closed(3)] }).propose.length, 0)
+  assert.equal(planScout({ ...base, rows: [closed(29, "not-now")] }).propose.length, 1)
+  // New evidence moves it: a failure code the closed row did not carry proposes at once.
+  const f = [failed("f1", INTAKE, "stale-run"), failed("f2", INTAKE, "stale-run"), failed("f3", INTAKE, "stale-run")]
+  const more = input({ tasks: [...r.tasks, ...f.map((x) => x.t)], approvals: r.approvals, entries: f.map((x) => x.e) })
+  assert.equal(planScout({ ...more, rows: [closed(10, "not-now")] }).propose.length, 1)
+})
+
+test("evidence: each trigger cites its records: the approvals (newest first, three at most), the failed runs, the exam report", () => {
+  const r = threeDecisions(INTAKE, "rejected", "tone", [1, 2, 3, 4])
+  const f = [failed("f1", INTAKE, "stale-run", 1), failed("f2", INTAKE, "stale-run", 2), failed("f3", INTAKE, "stale-run", 3), failed("f4", INTAKE, "stale-run", 4)]
+  const plan = planScout(input({ tasks: [...r.tasks, ...f.map((x) => x.t)], approvals: r.approvals, entries: f.map((x) => x.e), pins: { [INTAKE]: "abc1234" }, exams: [exam("x1", INTAKE, "abc1234", 8, 10)] }))
+  const t = Object.fromEntries(plan.propose[0].triggers.map((x) => [x.kind, x]))
+  assert.deepEqual(t.reason.cites?.approvals, ["appr-434-intake-qualification-tone-0", "appr-434-intake-qualification-tone-1", "appr-434-intake-qualification-tone-2"])
+  assert.deepEqual(t.failure.cites?.runs?.map((x) => x.task), ["f1", "f2", "f3"])
+  assert.equal(t.failure.cites?.runs?.[0].at, f[0].t.updatedAt)
+  assert.deepEqual(t.exam.cites?.exam, { id: "x1", commit: "abc1234", pass: 8, cases: 10 })
+})
+
+test("the task record: the founder's row, dated a week out, with the three hand-off lines and none of his words", () => {
+  const c = planScout(input(threeDecisions(INTAKE, "rejected", "tone"))).propose[0]
+  const rec = scoutTaskRecord(c, FOUNDER, NOW)
+  assert.deepEqual([rec.source, rec.assigned_to, rec.assigned_by, rec.status, rec.priority, rec.due_date], [SCOUT_SOURCE, FOUNDER, "Skill scout", "not_started", "medium", "2026-12-21"])
+  assert.match(String(rec.title), /^Improve 434-intake-qualification\? Rejected for tone 3× in 7 days/)
+  assert.deepEqual(String(rec.description).split("\n").slice(-3), ["Next owner: you", "Due: 2026-12-21", "Back to a person if: it is already with you"])
+  const s = rec.scout as Record<string, unknown>
+  assert.deepEqual([s.proposal, s.agent_task, s.skill, s.codes], [c.id, c.id, INTAKE, ["reason:rejected:tone"]])
+  assert.ok(!JSON.stringify(rec).includes("invented words"), "his reasons stay in send_approvals")
+})
+
+test("the writer: draft writes one transaction per proposal: the ledger task, three entries and the founder's row, then its reference", async () => {
+  const db = new MemoryAgentDb()
+  const numbered: string[] = []
+  const deps = { mode: async () => "draft" as const, read: readOf(db), now: () => NOW, db, founder: async () => FOUNDER, numberTask: async (id: string) => void numbered.push(id) }
+  const r = await runScoutPass(deps)
+  assert.equal(r.note, "draft")
+  assert.equal(r.proposed.length, 1)
+  const id = r.proposed[0]
+  assert.equal(db.commits, 1)
+  const task = db.task(id)
+  assert.deepEqual([task?.state, task?.workflow, task?.requestedBy], ["done", "skill-scout/improve", "skill:skill-scout"])
+  assert.deepEqual(db.entries(id).map((e) => [e.kind, e.reasonCode ?? null, e.refs?.record ?? null]), [["task_created", null, null], ["run_started", null, null], ["routed", "improve", `crm_tasks:${id}`]])
+  assert.equal(db.get<Record<string, unknown>>(TASKS, id)?.source, SCOUT_SOURCE)
+  assert.deepEqual(numbered, [id])
+  // The same day's re-run writes nothing: the row is open.
+  const again = await runScoutPass(deps)
+  assert.deepEqual([again.proposed, again.plan?.open.length, db.commits], [[], 1, 1])
+})
+
+test("the Agents page's read never writes, even in draft: only the daily pass writes proposals", async () => {
+  const db = new MemoryAgentDb()
+  const r = await runScoutPass({ mode: async () => "draft", read: readOf(db), now: () => NOW, db, founder: async () => FOUNDER, write: false })
+  assert.deepEqual([r.note, r.proposed, r.plan?.propose.length, db.commits], ["read-only", [], 1, 0])
+  const route = readFileSync(join(__dirname, "..", "..", "app", "api", "admin", "agent", "scout", "route.ts"), "utf8")
+  assert.match(route, /runScoutPassLive\(\{ write: false \}\)/)
+  const cron = readFileSync(join(__dirname, "..", "..", "app", "api", "cron", "skill-scout", "route.ts"), "utf8")
+  assert.match(cron, /runScoutPassLive\(\)/)
+})
+
+test("the writer: no founder on the roster writes nothing", async () => {
+  const db = new MemoryAgentDb()
+  const r = await runScoutPass({ mode: async () => "draft", read: readOf(db), now: () => NOW, db, founder: async () => null })
+  assert.deepEqual([r.note, r.proposed, db.commits], ["founder-unresolved", [], 0])
+})
+
+test("Draft stays refused until Polí's cut-over: the switch route refuses it and the Agents page disables it", () => {
+  const root = join(__dirname, "..", "..")
+  const route = readFileSync(join(root, "app", "api", "admin", "agent", "controls", "route.ts"), "utf8")
+  assert.match(route, /body\.scoutMode === "draft"\) return NextResponse\.json\(\{ error: "[^"]*Polí's cut-over \(build sequence item 5\)[^"]*" \}, \{ status: 400 \}\)/)
+  const ui = readFileSync(join(root, "components", "admin", "agents", "AgentsConsole.tsx"), "utf8")
+  assert.match(ui, /disabled=\{busy \|\| m === "draft"\}/)
+})
+
+test("decisions: Approve: build it sets the row in progress, adds his comment and hand-off lines, and logs scout-approved", async () => {
+  const { db, id } = await raised()
+  const stored = db.get<Record<string, unknown>>(TASKS, id) ?? {}
+  db.col(TASKS).set(id, { ...stored, comments: [{ id: "c0", content: "an earlier note", author_name: "Someone", author_email: "someone@example.test", created_at: ago(1) }] })
+  await decideProposal(db, id, checkScoutDecision({ decision: "approve" }), ME, NOW)
+  const doc = db.get<Record<string, unknown>>(TASKS, id) ?? {}
+  assert.equal(doc.status, "in_progress")
+  const comments = doc.comments as { id: string; content: string; author_email: string }[]
+  assert.deepEqual([comments.length, comments[0].id], [2, "c0"])
+  assert.deepEqual(comments[1].content.split("\n"), ["Approved: build it.", "Next owner: Coordinator", "Due: 2026-12-21", "Back to a person if: its build-sequence line is ready for your Approve"])
+  assert.equal(comments[1].author_email, ME.email)
+  assert.equal((doc.scout as { decision?: { kind: string } }).decision?.kind, "approved")
+  // Next owner: the build coordinator, stamped through stampNextOwner as set by the founder from the admin.
+  assert.deepEqual(doc.next_owner, { kind: "agent", agent: "build-coordinator", set_by: "founder", set_at: NOW, client: "admin" })
+  assert.deepEqual(normalizeNextOwner(doc.next_owner), doc.next_owner)
+  assert.equal(nextOwnerLabel(doc.next_owner, { founder: true }), "Coordinator")
+  const did = `scout-decision-${id}`
+  assert.equal(db.task(did)?.state, "done")
+  assert.deepEqual(db.entries(did).map((e) => [e.kind, e.actor, e.reasonCode ?? null, e.refs?.record ?? null]), [["task_created", "founder", null, null], ["run_started", "founder", null, null], ["edit_applied", "founder", "scout-approved", `crm_tasks:${id}`]])
+  // One decision per row: a second is refused.
+  await assert.rejects(decideProposal(db, id, checkScoutDecision({ decision: "not-now", reason: "not-now" }), ME, NOW), refused(409))
+})
+
+test("decisions: Not now completes the row with its reason; Other needs a note", async () => {
+  const { db, id } = await raised()
+  await decideProposal(db, id, checkScoutDecision({ decision: "not-now", reason: "handle-myself" }), ME, NOW)
+  const doc = db.get<Record<string, unknown>>(TASKS, id) ?? {}
+  assert.deepEqual([doc.status, doc.completed_date], ["completed", NOW])
+  assert.equal(doc.next_owner, undefined)
+  assert.equal((doc.comments as { content: string }[]).at(-1)?.content, "Not now: I'll handle it.")
+  assert.equal(db.entries(`scout-decision-${id}`).at(-1)?.reasonCode, "scout-handle-myself")
+
+  const two = await raised()
+  await decideProposal(two.db, two.id, checkScoutDecision({ decision: "not-now", reason: "other", note: "  after the launch  " }), ME, NOW)
+  assert.equal((two.db.get<Record<string, unknown>>(TASKS, two.id)?.comments as { content: string }[]).at(-1)?.content, "Not now: Other. after the launch")
+  assert.equal(two.db.entries(`scout-decision-${two.id}`).at(-1)?.reasonCode, "scout-other")
+
+  assert.throws(() => checkScoutDecision({ decision: "not-now", reason: "other" }), refused(400))
+  assert.throws(() => checkScoutDecision({ decision: "not-now" }), refused(400))
+  assert.throws(() => checkScoutDecision({ decision: "ship-it" }), refused(400))
+  assert.throws(() => checkScoutDecision({ decision: "approve", note: "x".repeat(1001) }), refused(400))
+  assert.deepEqual(checkScoutDecision({ decision: "not-now", reason: "evidence-wrong" }), { decision: "not-now", reason: "evidence-wrong" })
+})
+
+test("decisions: refused for a row that is missing, not a true Scout row, or closed; nothing is written", async () => {
+  const db = new MemoryAgentDb()
+  const [poli, fake, closed, missing] = ["aaaaaa", "bbbbbb", "cccccc", "dddddd"].map((h) => `scout-${INTAKE}-20261214-${h}`)
+  db.col(TASKS).set(poli, { source: "poli", status: "not_started", scout: { proposal: poli } })
+  db.col(TASKS).set(fake, { source: SCOUT_SOURCE, status: "not_started", scout: { proposal: "someone-else" } })
+  db.col(TASKS).set(closed, { source: SCOUT_SOURCE, status: "completed", scout: { proposal: closed, skill: INTAKE, codes: [] } })
+  db.col(TASKS).set("not-a-proposal", { source: SCOUT_SOURCE, status: "not_started", scout: { proposal: "not-a-proposal" } })
+  for (const [id, status] of [[missing, 404], [poli, 404], [fake, 404], [closed, 409], ["not-a-proposal", 404]] as const) {
+    await assert.rejects(decideProposal(db, id, checkScoutDecision({ decision: "approve" }), ME, NOW), refused(status), id)
+  }
+  assert.equal(db.commits, 0)
+})
+
+test("decisions: the drawer's route is the founder's alone, for reading and deciding", () => {
+  const src = readFileSync(join(__dirname, "..", "..", "app", "api", "admin", "agent", "scout", "[id]", "route.ts"), "utf8")
+  for (const m of ["GET", "POST"]) assert.match(src, new RegExp(`export async function ${m}\\([^)]*\\)[^{]*\\{\\s*const auth = await requireFounder\\(`), m)
+})
+
+test("the drawer: each trigger in words with its cited records; his words clipped; nothing it did not cite", async () => {
+  const { db, id } = await raised()
+  const doc = db.get<Record<string, unknown>>(TASKS, id) ?? {}
+  const { approvals } = threeDecisions(INTAKE, "rejected", "tone")
+  const first = approvals[0] as unknown as { rejection: Record<string, unknown> }
+  const long = { ...approvals[0], rejection: { ...first.rejection, reason: "w".repeat(400) } } as unknown as typeof approvals[0]
+  const v = scoutDrawerView(id, doc, [long, approvals[1], approvals[2], decided("stray", "t-x", "rejected", "tone")])
+  assert.deepEqual([v.id, v.skill, v.status, v.decision], [id, INTAKE, "not_started", null])
+  assert.equal(v.triggers[0].words, "Rejected for tone 3× in 7 days")
+  assert.deepEqual(v.triggers[0].reasons.map((x) => x.id), approvals.map((a) => a.id))
+  assert.ok(v.triggers[0].reasons[0].words.length <= 281 && v.triggers[0].reasons[0].words.endsWith("…"))
+  assert.ok(!JSON.stringify(v).includes("stray"))
+})
+
+test("Today: the line only in Draft; Proof and Off read no rows and add nothing", async () => {
+  let reads = 0
+  const rows = async () => {
+    reads++
+    return [row({ id: "scout-a", raisedAt: ago(0.5) })]
+  }
+  assert.equal(await readScoutToday(NOW, { mode: async () => "proof", rows }), null)
+  assert.equal(await readScoutToday(NOW, { mode: async () => "off", rows }), null)
+  assert.equal(reads, 0)
+  assert.equal((await readScoutToday(NOW, { mode: async () => "draft", rows }))?.detail, "1 new proposal: improve 434-intake-qualification")
+  assert.equal(await readScoutToday(NOW, { mode: async () => { throw new Error("unreadable") }, rows }), null)
+})
+
+test("Today: the scout's line, last; none with no open row; new, waiting and approved in words", () => {
+  assert.equal(scoutTodayLine([], NOW), null)
+  assert.equal(scoutTodayLine([row({ status: "completed", closedAt: ago(1) })], NOW), null)
+  const fresh = scoutTodayLine([row({ id: "scout-a", raisedAt: ago(0.5) })], NOW)
+  assert.deepEqual([fresh?.key, fresh?.tone, fresh?.title, fresh?.detail, fresh?.href, fresh?.linkLabel], ["scout", "late", "Skill scout", "1 new proposal: improve 434-intake-qualification", "/admin/todo?scout=scout-a", "Open"])
+  const waiting = scoutTodayLine([row({ id: "scout-b", raisedAt: "2026-12-04T15:00:00.000Z" })], NOW)
+  assert.equal(waiting?.detail, "1 proposal waiting since Dec 4: improve 434-intake-qualification")
+  const approved = scoutTodayLine([row({ status: "in_progress", decision: "approved" })], NOW)
+  assert.deepEqual([approved?.tone, approved?.detail], ["info", "1 approved, waiting for its build-sequence line"])
+  const poli: TodayLine = { key: "poli", tone: "info", title: "Polí", detail: "No decisions waiting", href: "/admin/tasks", linkLabel: "Tasks" }
+  const t = todayBrief({
+    now: NOW,
+    overdue: [{ queue: "agent-review", what: "drafts", waiting: 1, oldestAt: ago(2), ageHours: 30, limitHours: 24, truncated: false }],
+    missed: [{ job: "some-job", schedule: "0 9 * * *", dueAt: ago(1), lastFiredAt: null }],
+    unreadable: [],
+    runs: { byState: {}, failures: [] },
+    costs: { totalUsd: 1, byDay: [], byProperty: [], byTask: [] },
+    cost24hUsd: 0.5,
+    poli,
+    scout: fresh,
+  })
+  assert.deepEqual(t.lines.map((l) => l.key), ["late", "check", "poli", "cost", "scout"])
+})
+
+test("Polí skips a true Scout row, and only a true one", () => {
+  const scoutTask = (over: Partial<PoliTaskView> = {}): PoliTaskView => ({ id: "scout-r", title: "Improve x?", assigned_to: FOUNDER, due_date: "2026-12-01", status: "not_started", source: SCOUT_SOURCE, created_at: ago(10), updated_at: ago(10), scout: { proposal: "scout-r" }, ...over })
+  assert.equal(routeTask(scoutTask(), NOW), null)
+  assert.deepEqual(routeTask(scoutTask({ scout: { proposal: "someone-else" } }), NOW), { path: "follow-up", why: "overdue" })
+  assert.deepEqual(routeTask(scoutTask({ scout: undefined }), NOW), { path: "follow-up", why: "overdue" })
+  // As Polí reads it from the store: a Scout row idle seven days raises no nudge.
+  const v = taskView("scout-r", { title: "Improve x?", assigned_to: FOUNDER, due_date: "2026-12-30", status: "not_started", source: SCOUT_SOURCE, scout: { proposal: "scout-r", skill: INTAKE, codes: [] }, created_at: ago(9), updated_at: ago(9) })
+  assert.equal(v.scout?.proposal, "scout-r")
+  const plan = planPass([v], NOW)
+  assert.deepEqual([plan.raise.length, plan.held.length], [0, 0])
+})
+
+test("a Scout row is the founder's: on his list whatever its assignee, never on a staff member's", () => {
+  assert.ok(FOUNDER_TODO_SOURCES.includes(SCOUT_SOURCE))
+  const docs = [
+    { id: "scout-r", data: { source: SCOUT_SOURCE, assigned_to: FOUNDER, status: "not_started", title: "Improve x?" } },
+    { id: "scout-s", data: { source: SCOUT_SOURCE, assigned_to: "", status: "not_started", title: "Improve y?" } },
+  ]
+  assert.deepEqual(openTaskRows(docs, "Staff One").map((r) => r.id), [])
+  assert.deepEqual(openTaskRows(docs, FOUNDER, undefined, FOUNDER_TODO_SOURCES).map((r) => r.id).sort(), ["scout-r", "scout-s"])
+})
+
+test("a Scout row is the founder's alone: no staff member sees it, even assigned to them, named as its creator, or once Approve hands it to the coordinator", async () => {
+  const keys = founderRowKeys([ME.email], [FOUNDER])
+  const staff: TaskViewer = { founder: false, name: "Staff One", email: "staff@example.test", keys }
+  const { db, id } = await raised()
+  const raisedRow: Record<string, unknown> = { id, ...db.get<Record<string, unknown>>(TASKS, id) }
+  assert.ok(maySeeTask(raisedRow, { founder: true }))
+  assert.ok(!maySeeTask(raisedRow, staff))
+  // Assigned to them, or naming them as its creator: still his.
+  assert.ok(!maySeeTask({ ...raisedRow, assigned_to: "Staff One" }, staff))
+  assert.ok(!maySeeTask({ ...raisedRow, assigned_to: "", created_by: "Staff One" }, staff))
+  // Approved: in progress for the build coordinator, an agent next owner, and still unseen by staff.
+  await decideProposal(db, id, checkScoutDecision({ decision: "approve" }), ME, NOW)
+  const approved: Record<string, unknown> = { id, ...db.get<Record<string, unknown>>(TASKS, id) }
+  assert.equal(approved.status, "in_progress")
+  assert.ok(maySeeTask(approved, { founder: true }))
+  assert.ok(!maySeeTask(approved, staff))
+  const other = { id: "t-staff", title: "Book the venue", assigned_to: "Staff One", status: "not_started" }
+  assert.deepEqual(visibleTasks([raisedRow, approved, other], staff).map((r) => r.id), ["t-staff"])
+  // Never handed to a teammate, open or approved.
+  const founder = { assignee: FOUNDER, admin: true, founderSources: FOUNDER_TODO_SOURCES }
+  assert.equal(handRefusal(raisedRow, founder)?.code, "founder-row")
+  assert.equal(handRefusal(approved, founder)?.code, "founder-row")
 })

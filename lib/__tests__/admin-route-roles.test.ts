@@ -283,7 +283,9 @@ test("changesAny ignores an owner field sent back unchanged", () => {
  * this list in a pull request the founder reviews.
  */
 const FOUNDER_ONLY = [
-  "agent/controls GET", "agent/controls POST", "agent/poli POST", "agent/scout GET", "agent/skills/pin DELETE",
+  "agent/controls GET", "agent/controls POST", "agent/poli POST", "agent/scout GET",
+  // The Scout drawer: his proposal, read and decided by him alone (V1 item 5, slice 2).
+  "agent/scout/[id] GET", "agent/scout/[id] POST", "agent/skills/pin DELETE",
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
   "core/cleanup GET", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST", "core/cleanup/plan POST",
   "engine/exam GET", "engine/exam POST",

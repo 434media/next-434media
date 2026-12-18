@@ -68,6 +68,7 @@ export function toIso(v: unknown): string | null {
 export function taskView(id: string, d: Record<string, unknown>): PoliTaskView {
   const str = (k: string) => (typeof d[k] === "string" ? (d[k] as string) : undefined)
   const poli = d.poli && typeof d.poli === "object" ? (d.poli as Record<string, unknown>) : undefined
+  const scout = d.scout && typeof d.scout === "object" ? (d.scout as Record<string, unknown>) : undefined
   return {
     id,
     ref: str("ref"),
@@ -80,6 +81,8 @@ export function taskView(id: string, d: Record<string, unknown>): PoliTaskView {
     created_at: toIso(d.created_at),
     updated_at: toIso(d.updated_at),
     ...(poli ? { poli: { path: typeof poli.path === "string" ? poli.path : undefined, record: typeof poli.record === "string" ? poli.record : undefined } } : {}),
+    // A Scout row's proposal, so Polí's skip (lib/agent/poli.ts isScoutRow) can tell a true one.
+    ...(scout && typeof scout.proposal === "string" ? { scout: { proposal: scout.proposal } } : {}),
   }
 }
 
