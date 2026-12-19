@@ -33,6 +33,8 @@ const SINKS: { kind: Kind; modules: string[]; packages?: RegExp }[] = [
       "lib/mailchimp-welcome-on-confirm.ts",
       "lib/slack/api.ts",
       "lib/owned-meta-slack.ts",
+      // Server-side analytics: a GA4 Measurement Protocol event is a send to Google.
+      "lib/ga4-measurement-protocol.ts",
     ],
     packages: /^(resend|@slack\/|@mailchimp\/)/,
   },
@@ -52,6 +54,12 @@ const EXEMPT: Record<string, string> = {
     "Reaches Resend only because lib/next-owner-server.ts imports readCatalog from lib/connector-434/dispatch.ts, a " +
     "module that also dispatches agent intake; nothing on the tasks path sends. The To do journey comments on its own " +
     "task and tries a delete it must be refused.",
+  "/api/admin/crm/clients":
+    "Sends a GA4 event only when a deal moves to closed_won (lib/opportunity-won.ts). The Opportunities journey moves " +
+    "its deal to proposal and tries a pitch change it must be refused; it creates, wins and deletes none.",
+  "/api/admin/leads/x":
+    "Sends a GA4 event only when a lead's status moves to engaged (updateLead in lib/firestore-leads.ts). The Leads " +
+    "journey adds notes and tries a reassignment it must be refused; it changes no status and deletes no lead.",
   "/api/admin/crm/cohort-tasks":
     "Sends only when a starred deliverable moves to completed (notifyCohortDeliverableShipped). The walkthrough's " +
     "cohort task is not a deliverable, and the Cohorts journey moves it to in_progress; it creates and deletes none.",

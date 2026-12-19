@@ -42,6 +42,11 @@ export const BLOCKED: readonly BlockRule[] = [
   { pattern: /^\/api\/owned-meta(\/|$)/, methods: "all", why: "publishes to owned Meta pages" },
   { pattern: /^\/api\/feed-submit$/, methods: "write", why: "publishes to the public Feed" },
   { pattern: /^\/api\/blog(\/|$)/, methods: "write", why: "publishes to the public blog" },
+  // Creating a lead sends a GA4 event (trackLeadCapture in lib/firestore-leads.ts): every way a lead is made.
+  { pattern: /^\/api\/admin\/leads$/, methods: "write", why: "creates a lead, which sends a GA4 event" },
+  { pattern: /^\/api\/admin\/leads\/promote-from-audience$/, methods: "write", why: "creates leads, which sends GA4 events" },
+  { pattern: new RegExp(`^/api/admin/leads/${SEG}/convert$`), methods: "write", why: "converts a lead, which sends a GA4 event" },
+  { pattern: /^\/api\/admin\/submissions\/bulk-convert-leads$/, methods: "write", why: "creates leads, which sends GA4 events" },
   // Spends: Apollo, model credits, storage.
   { pattern: /^\/api\/admin\/prospecting\/(search|translate|reveal|approve)$/, methods: "write", why: "spends Apollo credits or calls a model" },
   { pattern: new RegExp(`^/api/admin/leads/${SEG}/(research|generate-draft)$`), methods: "write", why: "calls a model" },
