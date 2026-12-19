@@ -1,10 +1,9 @@
 /**
  * The base ICP from Firestore (TSK-130): lib/firestore-icp-base.ts and lib/prospecting/icp-context.ts.
  *
- * - A row holding the bundled file's text gives the translator byte-identical context, so the switch changes no prompt
- *   and the prompt cache stays warm.
+ * - A row's text is the base of the translator's context, byte for byte, so the prompt cache keys on the seed's text.
  * - A read error stops the search; a row with no text stops it too.
- * - A missing document falls back to the bundled file (transitional: the pull request that deletes the file removes it).
+ * - A missing document stops it as well: the bundled file it replaced is deleted, so there is nothing to fall back to.
  * - The row is cached for 30 seconds, as the cohorts are.
  * - The collection is internal, and the staging seed writes an invented ICP, not 434's.
  *
@@ -13,10 +12,10 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { getIcpBase, invalidateIcpBase, ICP_BASE_DOC, type IcpBaseStore } from "../firestore-icp-base"
-import { icpContext, readBundledIcpBase, readIcpBaseWithSource } from "../prospecting/icp-context"
+import { ICP_BASE_MISSING, icpContext, readIcpBaseWithSource, renderCohorts } from "../prospecting/icp-context"
 import { isReadable } from "../sor/visibility"
 import { buildStagingSeed, SEED_ICP_BASE_TEXT } from "../staging/seed"
 import { CRM_COLLECTIONS } from "../../types/crm-types"
@@ -39,20 +38,18 @@ function store(doc: Record<string, unknown> | null, fail?: Error) {
   return { s, seen }
 }
 
-/** What 434-context's seed row holds: the file without its leading HTML comment, byte for byte. */
-const fileText = () =>
-  readFileSync(join(__dirname, "../prospecting/icp-base.md"), "utf8").replace(/^<!--[\s\S]*?-->\n/, "")
+/** An invented base ICP, with a trailing newline and a non-ASCII character, as a seed row's text can have. */
+const INVENTED = "# Invented base ICP\n\n## Industries (positive signals)\n\n- Café chains — invented\n"
 
-test("a row holding the file's text gives byte-identical context, read from icp_base/base", async () => {
+test("a row's text is the context's base, byte for byte, read from icp_base/base", async () => {
   invalidateIcpBase()
-  const { s, seen } = store({ key: ICP_BASE_DOC, text: fileText(), source: "434-context seed/icp_base.json" })
-  const fromFirestore = await icpContext([], () => getIcpBase(s))
-  const fromFile = await icpContext([], async () => null)
-  assert.equal(fromFirestore.source, "firestore")
-  assert.equal(fromFile.source, "bundled file")
-  assert.equal(Buffer.compare(Buffer.from(fromFirestore.context), Buffer.from(fromFile.context)), 0, "byte-identical")
+  const { s, seen } = store({ key: ICP_BASE_DOC, text: INVENTED, source: "434-context seed/icp_base.json" })
+  const got = await icpContext([], () => getIcpBase(s))
+  assert.equal(got.source, "firestore")
+  const expected = `${INVENTED}\n\n---\n\n${renderCohorts([])}\n`
+  assert.equal(Buffer.compare(Buffer.from(got.context), Buffer.from(expected)), 0, "byte-identical")
   assert.deepEqual(seen.paths, [`${CRM_COLLECTIONS.ICP_BASE}/${ICP_BASE_DOC}`])
-  assert.equal(await readBundledIcpBase(), fileText())
+  invalidateIcpBase()
 })
 
 test("a read error throws, so the search stops before Apollo; a row with no text throws too", async () => {
@@ -67,12 +64,12 @@ test("a read error throws, so the search stops before Apollo; a row with no text
   await assert.rejects(readIcpBaseWithSource(() => getIcpBase(wrongType.s)), /has no text/)
 })
 
-test("transitional: a missing document falls back to the bundled file", async () => {
+test("a missing document stops the search: there is no bundled file to fall back to", async () => {
   invalidateIcpBase()
   const missing = store(null)
-  const got = await readIcpBaseWithSource(() => getIcpBase(missing.s))
-  assert.equal(got.source, "bundled file")
-  assert.equal(got.text, fileText())
+  await assert.rejects(icpContext([], () => getIcpBase(missing.s)), (e: Error) => e.message === ICP_BASE_MISSING)
+  assert.equal(existsSync(join(process.cwd(), "lib/prospecting/icp-base.md")), false, "the bundled file is gone")
+  invalidateIcpBase()
 })
 
 test("the row is cached for 30 seconds, a missing document included", async () => {
@@ -97,10 +94,9 @@ test("icp_base is internal, and the staging seed writes an invented ICP to it", 
   assert.equal(docs[0].id, ICP_BASE_DOC)
   assert.equal(docs[0].data.text, SEED_ICP_BASE_TEXT)
   assert.equal(docs[0].data.seed, "staging-seed")
-  assert.notEqual(SEED_ICP_BASE_TEXT, fileText())
-  // Not one line of 434's ICP in the invented one. Headings aside: the invented ICP keeps the real one's section
-  // heading that lib/prospecting/industry-tags.ts names, so a preview reads the same shape.
-  const prose = (t: string) => t.split("\n").map((l) => l.trim()).filter((l) => !l.startsWith("#") && l.replace(/[-\s]/g, "").length > 12)
-  const real = new Set(prose(fileText()))
-  for (const line of prose(SEED_ICP_BASE_TEXT)) assert.equal(real.has(line), false, "a line of the real ICP")
+  // The invented ICP keeps the section heading lib/prospecting/industry-tags.ts names, so a preview reads the same
+  // shape. That it shares no text with 434's ICP is checked where the real text is: 434-context's exposure check
+  // fails any file here that shares a run of it (its moved-text rule), before each push and daily.
+  assert.ok(SEED_ICP_BASE_TEXT.includes("## Industries (positive signals)"))
+  assert.ok(SEED_ICP_BASE_TEXT.startsWith("# Base ICP (staging, invented)"))
 })

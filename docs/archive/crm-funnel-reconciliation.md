@@ -3,7 +3,7 @@
 Review of whether the CRM portal (clients / opportunities / tasks / dashboards)
 is in sync with the funnel model in [`lib/kpis/funnel.ts`](../lib/kpis/funnel.ts).
 **Feedback / plan only — no code changed.** Companion to
-[`sales-funnel.md`](sales-funnel.md).
+434-context, `04 Build/Sales Playbooks/sales-funnel.md` (moved in TSK-130).
 
 ## Verified snapshot (production Firestore, 2026-07-05)
 

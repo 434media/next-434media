@@ -1019,7 +1019,7 @@ export interface IcpFitBreakdown {
 // 3-email outreach sequence (the PDF's Email 1/2/3). Hybrid model: the rep
 // confirms all three drafts upfront, then a cron auto-sends each step on the
 // 0/+4/+5-business-day cadence, re-checking consent + stop conditions before
-// each send. One active sequence per lead. See docs/outreach-sequence.md.
+// each send. One active sequence per lead. See the outreach-sequence playbook (434-context).
 export interface OutreachSequenceStep {
   n: 1 | 2 | 3
   subject: string
@@ -1092,8 +1092,8 @@ export interface Lead extends BaseRecord {
   // ICP fit (canonical rubric) — company-level FIT, 0–100, travels prospect →
   // lead → opportunity unchanged. The legacy `score` mirrors this during the
   // transition; `intent_*` holds signals relocated out of fit (engagement,
-  // sponsor, event-source). See lib/icp/rubric.ts + docs/funnel-step2-icp.md;
-  // the base ICP the translator reads is lib/prospecting/icp-base.md.
+  // sponsor, event-source). See lib/icp/rubric.ts + the Step 2 playbook (434-context);
+  // the base ICP the translator reads is icp_base/base in Firestore.
   icp_fit_score?: number
   icp_grade?: IcpGrade
   icp_breakdown?: IcpFitBreakdown
@@ -1140,7 +1140,7 @@ export interface Lead extends BaseRecord {
   discovery_call_at?: string
 
   // 3-email sequence — rep-confirmed drafts, cron auto-sent. Managed by the
-  // sequence route + cron, not the generic PATCH. See docs/outreach-sequence.md.
+  // sequence route + cron, not the generic PATCH. See the outreach-sequence playbook (434-context).
   outreach_sequence?: OutreachSequence
 
   // Resend tracking

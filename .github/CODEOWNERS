@@ -291,7 +291,6 @@
 /lib/prospecting/credit-log.ts               @434media/founder
 # Sends email (the admin notification) and now starts a paid lookup.
 /app/api/contact-form/                       @434media/founder
-/lib/prospecting/icp-base.md                 @434media/founder
 /app/api/cron/                               @434media/founder
 /app/api/webhooks/                           @434media/founder
 /app/api/mailchimp/                          @434media/founder
