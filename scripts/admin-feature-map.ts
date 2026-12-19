@@ -27,7 +27,8 @@ function opens(area: AdminArea): string {
   return area.pages.map((p, i) => `${texts[i]} (\`${p}\`)`).join("; ")
 }
 
-const cell = (s: string) => s.replace(/\|/g, "\\|")
+// Backslashes first, so a `\` already in the text cannot pair with the `\` added before a `|`.
+const cell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|")
 const code = (items: string[]) => items.map((i) => `\`${i}\``).join(", ") || "none"
 
 export function renderFeatureMap(): string {
