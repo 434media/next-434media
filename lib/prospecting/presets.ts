@@ -78,7 +78,7 @@ export interface ArchetypePreset {
   draft: ProspectDraft
 }
 
-// Default outbound posture — contactable contacts, Texas-first (per icp-base.md).
+// Default outbound posture — contactable contacts, Texas-first (per the base ICP, icp_base/base).
 const OUTBOUND_EMAIL: ApolloEmailStatus[] = ["verified", "likely to engage"]
 const TEXAS: string[] = ["Texas, US"]
 

@@ -8,7 +8,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import { renderCohorts } from "../prospecting/icp-context"
 import { mapTranslatorOutput, revenueFigureStated } from "../prospecting/translator"
@@ -20,16 +20,12 @@ import { scoreIcpFit } from "../icp/rubric"
 import { isOutsideUnitedStates, scoreCandidate } from "../prospecting/scorer"
 import type { OutboundCohort } from "../sor/types.generated"
 
-const read = (f: string) => readFileSync(join(process.cwd(), "lib/prospecting", f), "utf-8")
-
-// icp.md is gone: the cohorts are the only targeting source, and icp-base.md
-// is the base context the translator reads with them.
-test("icp-base.md is the base ICP, and icp.md is gone", () => {
+// icp.md is gone: the cohorts are the only targeting source. icp-base.md is gone too: the base context the
+// translator reads with them is icp_base/base in Firestore (TSK-130), and its shape is checked where its text is,
+// in 434-context's seed tests.
+test("icp.md and icp-base.md are gone", () => {
   assert.ok(!existsSync(join(process.cwd(), "lib/prospecting/icp.md")))
-  const base = read("icp-base.md").replace(/^<!--[\s\S]*?-->\n/, "")
-  assert.ok(base.startsWith("# 434 Media Ideal Customer Profile"))
-  assert.ok(!base.includes("## Buyer archetypes"))
-  assert.ok(base.includes("## Geography") && base.includes("## Negative filters"))
+  assert.ok(!existsSync(join(process.cwd(), "lib/prospecting/icp-base.md")))
 })
 
 // ── A cohort's revenue floor is never a search filter (E1, 2026-10-08) ──────

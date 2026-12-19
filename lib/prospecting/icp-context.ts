@@ -1,5 +1,3 @@
-import { promises as fs } from "fs"
-import path from "path"
 import type { OutboundCohort } from "@/lib/sor/types.generated"
 import { getIcpBase, type IcpBase } from "@/lib/firestore-icp-base"
 
@@ -11,41 +9,23 @@ import { getIcpBase, type IcpBase } from "@/lib/firestore-icp-base"
  *
  * The base ICP is read from Firestore, `icp_base/base` (TSK-130): canonical in
  * 434-context's seed and loaded by sor-sync, like the cohorts, because this
- * repository is public. A read error throws, so the search stops before it
- * reaches Apollo.
- *
- * Transitional: until the seed is loaded, the document does not exist and the
- * bundled lib/prospecting/icp-base.md stands in, so production prompts are
- * unchanged across the switch. The pull request that deletes the file removes
- * this fallback, and a missing document then stops the search too.
+ * repository is public. The file it replaced, lib/prospecting/icp-base.md, is
+ * deleted. A read error throws, and so does a missing document: either way the
+ * search stops before it reaches Apollo.
  */
 
-const ICP_BASE_PATH = path.join(process.cwd(), "lib/prospecting/icp-base.md")
-
-// The file is part of the build, so it is stable for a deploy's life.
-const fileCache = new Map<string, string>()
-async function readOnce(p: string): Promise<string> {
-  const hit = fileCache.get(p)
-  if (hit !== undefined) return hit
-  const content = await fs.readFile(p, "utf-8")
-  fileCache.set(p, content)
-  return content
-}
-
-/** The bundled icp-base.md without its leading HTML comment: the transitional stand-in. */
-export async function readBundledIcpBase(): Promise<string> {
-  return (await readOnce(ICP_BASE_PATH)).replace(/^<!--[\s\S]*?-->\n/, "")
-}
-
-export type IcpBaseSource = "firestore" | "bundled file"
+export type IcpBaseSource = "firestore"
 /** Where the base ICP comes from; tests pass a fake. */
 export type IcpBaseReader = () => Promise<IcpBase | null>
 
-/** The base ICP and where it came from. Throws on a read error (see above). */
+export const ICP_BASE_MISSING =
+  "icp_base/base is missing: the base ICP is loaded from 434-context's seed (05 System of Record/seed/icp_base.json) by sor-sync"
+
+/** The base ICP and where it came from. Throws on a read error or a missing document (see above). */
 export async function readIcpBaseWithSource(read: IcpBaseReader = () => getIcpBase()): Promise<{ text: string; source: IcpBaseSource }> {
   const row = await read()
-  if (row) return { text: row.text, source: "firestore" }
-  return { text: await readBundledIcpBase(), source: "bundled file" }
+  if (!row) throw new Error(ICP_BASE_MISSING)
+  return { text: row.text, source: "firestore" }
 }
 
 /** The base ICP text. */

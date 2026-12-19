@@ -151,7 +151,7 @@ contact-form replies and the brand-book share are not jurisdiction-gated by it.
 `EXCLUDED_COUNTRIES` / `EXCLUDED_COUNTRY_CODES` stay only for the brand-book
 share and the Meta Pixel; they are not the cold gate. Documentation points here
 instead of listing countries. The only other lists are inputs the code runs on:
-the translator's prompt and `lib/prospecting/icp-base.md`, which the model reads.
+the translator's prompt and the base ICP (`icp_base/base` in Firestore), which the model reads.
 
 **The exposure check runs before each push.** This repository is public, so 434's gates, rates, internal costs and
 bands never enter it. `git config core.hooksPath .githooks` (once per clone; worktrees share it) turns on
@@ -272,9 +272,13 @@ alone drops a translation from ~$0.019 to ~$0.0052 on the cached path.
 - [docs/README.md](docs/README.md) — status index for `docs/`. Says which plans
   are live intent and which are shipped. Check it before actioning any plan;
   `docs/archive/` describes finished work, not current intent.
-- [lib/prospecting/icp-base.md](lib/prospecting/icp-base.md) — the base ICP the prospecting
-  translator is prompted with, alongside the `icp_cohorts` rows. Editing it
-  changes live filter behavior.
+- The base ICP the prospecting translator is prompted with, alongside the
+  `icp_cohorts` rows, is `icp_base/base` in Firestore
+  ([lib/firestore-icp-base.ts](lib/firestore-icp-base.ts)). It is canonical in
+  434-context's seed (`05 System of Record/seed/icp_base.json`), loaded by
+  `sor-sync`; editing it there changes live filter behavior. It moved out of this
+  public repository in TSK-130, with the sales playbooks (434-context,
+  `04 Build/Sales Playbooks/`).
 - [docs/standards/](docs/standards/) — where to find the governing documents
   that govern code. Nothing governing is copied here: the Display and Design
   Standard, which governs the Work page and any surface rendering portfolio
