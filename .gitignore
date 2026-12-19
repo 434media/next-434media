@@ -67,3 +67,8 @@ docs/context-backup-*/
 # Licensed font fetched at build time from the private 434media/brand-fonts
 # (scripts/fonts/fetch-private-fonts.mjs). Never commit it: this repository is public.
 /fonts/Menda-Black.otf
+
+# Playwright (the staging walkthrough, TSK-86): never committed
+/e2e-output/
+/test-results/
+/playwright-report/

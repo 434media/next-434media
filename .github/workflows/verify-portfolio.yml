@@ -371,6 +371,10 @@ jobs:
       # The admin feature map (TSK-86): every admin page and API route is in exactly one area, nothing an area names is
       # gone, every area is walked or says why not, and docs/admin-feature-map.md is what the map generates.
       - run: tsx --test lib/__tests__/admin-feature-map.test.ts
+      # TSK-86: the staging walkthrough's block list covers every route that reaches a send, spend, publish, finance or
+      # connect module, and its own plumbing (the preview guard, redaction, the role × area table) holds. No browser.
+      - run: tsx --test e2e/walkthrough/blocklist.test.ts
+      - run: tsx --test e2e/walkthrough/support.test.ts
       # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
       # applies the viewer filter, or is listed with a reason.
       - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts
