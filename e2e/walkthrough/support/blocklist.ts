@@ -12,7 +12,8 @@
  * marker and fails when such a route's write is not blocked here, so a new send path cannot slip past it.
  */
 
-export type BlockMethods = "write" | "all"
+/** "write" is POST, PUT, PATCH and DELETE; a list names exactly the methods blocked. */
+export type BlockMethods = "write" | "all" | readonly ("POST" | "PUT" | "PATCH" | "DELETE")[]
 
 export interface BlockRule {
   /** Matched against the URL's pathname. */
@@ -47,6 +48,11 @@ export const BLOCKED: readonly BlockRule[] = [
   { pattern: /^\/api\/admin\/leads\/promote-from-audience$/, methods: "write", why: "creates leads, which sends GA4 events" },
   { pattern: new RegExp(`^/api/admin/leads/${SEG}/convert$`), methods: "write", why: "converts a lead, which sends a GA4 event" },
   { pattern: /^\/api\/admin\/submissions\/bulk-convert-leads$/, methods: "write", why: "creates leads, which sends GA4 events" },
+  // The four routes a journey writes to (blocklist.test.ts, EXEMPT): every other write on them is blocked here.
+  { pattern: /^\/api\/admin\/crm\/tasks$/, methods: ["POST"], why: "creates a task; the To do journey only comments and tries a refused delete" },
+  { pattern: /^\/api\/admin\/crm\/clients$/, methods: ["POST", "DELETE"], why: "creates or deletes a deal; the Opportunities journey only updates one" },
+  { pattern: new RegExp(`^/api/admin/leads/${SEG}$`), methods: ["DELETE"], why: "deletes a lead; the Leads journey only updates its own" },
+  { pattern: /^\/api\/admin\/crm\/cohort-tasks$/, methods: ["POST", "DELETE"], why: "creates or deletes a cohort task; the Cohorts journey only moves one" },
   // Spends: Apollo, model credits, storage.
   { pattern: /^\/api\/admin\/prospecting\/(search|translate|reveal|approve)$/, methods: "write", why: "spends Apollo credits or calls a model" },
   { pattern: new RegExp(`^/api/admin/leads/${SEG}/(research|generate-draft)$`), methods: "write", why: "calls a model" },
@@ -78,6 +84,7 @@ export function blockedBy(method: string, pathname: string): BlockRule | null {
   const path = pathname.split(/[?#]/)[0].replace(/\/+$/, "") || "/"
   for (const rule of BLOCKED) {
     if (rule.methods === "write" && !WRITES.has(m)) continue
+    if (Array.isArray(rule.methods) && !rule.methods.includes(m)) continue
     if (rule.pattern.test(path)) return rule
   }
   return null

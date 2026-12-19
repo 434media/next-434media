@@ -1,13 +1,18 @@
 import { strict as assert } from "node:assert"
+import { createServer } from "node:http"
+import type { AddressInfo } from "node:net"
 import { test } from "node:test"
+import { request } from "@playwright/test"
+import { safeRequestError, sendSafely } from "./support/api"
 import { missingSettings, previewOrigin, redact } from "./support/env"
+import { offOrigin } from "./support/session"
 import type { Row } from "./support/walk"
 import { cell, renderSummary } from "./summary"
 
 /**
  * Offline checks of the walkthrough's own plumbing (TSK-86): it walks only a preview of this project, an error message
- * cannot carry a credential, and the role × area table reads as it should. No browser, no network:
- * `tsx --test e2e/walkthrough/support.test.ts`.
+ * cannot carry a credential, and the role × area table reads as it should. No browser and no outside network (one test
+ * makes a request to a local server that hangs up): `tsx --test e2e/walkthrough/support.test.ts`.
  */
 
 function withEnv(vars: Record<string, string | undefined>, fn: () => void): void {
@@ -28,10 +33,10 @@ function withEnv(vars: Record<string, string | undefined>, fn: () => void): void
 }
 
 test("the walkthrough walks only a Vercel preview of this project", () => {
-  for (const ok of ["https://next-434media-abc123-434media.vercel.app", "https://next-434media-git-claude-x-434media.vercel.app/"]) {
+  for (const ok of ["https://next-434media-glt3zhxhc-434media.vercel.app", "https://next-434media-6qvfc03i0-434media.vercel.app/"]) {
     withEnv({ WALKTHROUGH_BASE_URL: ok }, () => assert.equal(previewOrigin(), ok.replace(/\/$/, "")))
   }
-  for (const bad of ["https://www.434media.com", "https://next-434media.vercel.app", "https://next-434media-434media.vercel.app", "https://next-434media-git-main-434media.vercel.app", "http://next-434media-abc-434media.vercel.app", "https://evil.example/x-434media.vercel.app", "https://other-project-abc-434media.vercel.app", "", undefined]) {
+  for (const bad of ["https://www.434media.com", "https://next-434media.vercel.app", "https://next-434media-434media.vercel.app", "https://next-434media-git-main-434media.vercel.app", "https://next-434media-git-claude-x-434media.vercel.app", "https://next-434media-foo-434media-434media.vercel.app", "https://next-434media-glt3zhxhc0-434media.vercel.app", "https://next-434media-GLT3ZHXHC-434media.vercel.app", "http://next-434media-glt3zhxhc-434media.vercel.app", "https://evil.example/x-434media.vercel.app", "https://other-project-abc-434media.vercel.app", "", undefined]) {
     withEnv({ WALKTHROUGH_BASE_URL: bad }, () => assert.throws(() => previewOrigin(), /must be a Vercel preview/, String(bad)))
   }
 })
@@ -74,4 +79,49 @@ test("a table cell escapes backslashes before pipes, and folds line breaks", () 
   assert.equal(cell("a | b"), "a \\| b")
   assert.equal(cell("C:\\path\\|x"), "C:\\\\path\\\\\\|x", "a backslash cannot pair with the escape before a pipe")
   assert.equal(cell("one\r\ntwo\nthree"), "one two three")
+})
+
+test("a failed API request's error carries no cookie, header or bypass value", async () => {
+  // A server that hangs up on every request: the request fails after Playwright has logged its headers.
+  const server = createServer((req) => req.socket.destroy())
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))
+  const { port } = server.address() as AddressInfo
+  const cookieValue = "walk-test-cookie-7f3a91c2"
+  const bypassValue = "walk-test-bypass-0be4d5e6"
+  const ctx = await request.newContext({
+    baseURL: `http://127.0.0.1:${port}`,
+    extraHTTPHeaders: { "x-vercel-protection-bypass": bypassValue },
+    storageState: {
+      cookies: [{ name: "__session", value: cookieValue, domain: "127.0.0.1", path: "/", expires: -1, httpOnly: true, secure: false, sameSite: "Lax" }],
+      origins: [],
+    },
+  })
+  try {
+    const options = { method: "GET", failOnStatusCode: false, maxRedirects: 0 }
+    const raw = await ctx.fetch("/api/admin/crm/tasks", options).then(() => null, (e: Error) => e)
+    assert.ok(raw?.message.includes(cookieValue), "Playwright's own error lists the request's cookie: the hazard this guards")
+    const safe = await sendSafely(ctx, "/api/admin/crm/tasks", options).then(() => null, (e: Error) => e)
+    assert.ok(safe, "the failure is still thrown")
+    for (const text of [safe.message, safe.stack ?? ""]) {
+      assert.ok(!text.includes(cookieValue), "no cookie value")
+      assert.ok(!text.includes(bypassValue), "no bypass value")
+      assert.ok(!/cookie|x-vercel-protection-bypass|Call log|\u2192/i.test(text), `no header or call-log text: ${text}`)
+    }
+  } finally {
+    await ctx.dispose()
+    await new Promise((resolve) => server.close(resolve))
+  }
+})
+
+test("an error that names a credential header has its value scrubbed", () => {
+  const e = safeRequestError(new Error("failed: cookie: __session=abc123; other=def456 and authorization: Bearer-xyz\nCall log:\n  - cookie: x"))
+  assert.equal(e.message, "failed: cookie: [redacted] and authorization: [redacted]")
+})
+
+test("sign-in types a credential only on the preview's own origin", () => {
+  const origin = "https://next-434media-abc123xyz-434media.vercel.app"
+  assert.equal(offOrigin(`${origin}/admin/todo`, origin), null)
+  assert.match(offOrigin("https://accounts.example.com/signin", origin) ?? "", /was on https:\/\/accounts\.example\.com, not the preview; nothing was typed/)
+  assert.match(offOrigin("about:blank", origin) ?? "", /not the preview/)
+  assert.match(offOrigin(`${origin}.evil.example/admin`, origin) ?? "", /not the preview/)
 })

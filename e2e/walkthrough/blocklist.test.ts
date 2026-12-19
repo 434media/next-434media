@@ -48,21 +48,36 @@ const SINKS: { kind: Kind; modules: string[]; packages?: RegExp }[] = [
   { kind: "connect", modules: ["lib/google-contacts/client.ts"] },
 ]
 
-/** Routes the scan flags that the walkthrough may still write to, each with the reason it is safe. */
-const EXEMPT: Record<string, string> = {
-  "/api/admin/crm/tasks":
-    "Reaches Resend only because lib/next-owner-server.ts imports readCatalog from lib/connector-434/dispatch.ts, a " +
-    "module that also dispatches agent intake; nothing on the tasks path sends. The To do journey comments on its own " +
-    "task and tries a delete it must be refused.",
-  "/api/admin/crm/clients":
-    "Sends a GA4 event only when a deal moves to closed_won (lib/opportunity-won.ts). The Opportunities journey moves " +
-    "its deal to proposal and tries a pitch change it must be refused; it creates, wins and deletes none.",
-  "/api/admin/leads/x":
-    "Sends a GA4 event only when a lead's status moves to engaged (updateLead in lib/firestore-leads.ts). The Leads " +
-    "journey adds notes and tries a reassignment it must be refused; it changes no status and deletes no lead.",
-  "/api/admin/crm/cohort-tasks":
-    "Sends only when a starred deliverable moves to completed (notifyCohortDeliverableShipped). The walkthrough's " +
-    "cohort task is not a deliverable, and the Cohorts journey moves it to in_progress; it creates and deletes none.",
+/**
+ * The writes a journey makes to a route the scan flags, by method, each with the reason it is safe. Every other write on
+ * these routes is blocked in support/blocklist.ts; an exemption covers only the methods it names.
+ */
+const EXEMPT: Record<string, { methods: readonly string[]; why: string }> = {
+  "/api/admin/crm/tasks": {
+    methods: ["PUT", "DELETE"],
+    why:
+      "Reaches Resend only because lib/next-owner-server.ts imports readCatalog from lib/connector-434/dispatch.ts, a " +
+      "module that also dispatches agent intake; nothing on the tasks path sends. The To do journey comments on its own " +
+      "task (PUT) and tries a delete it must be refused (DELETE).",
+  },
+  "/api/admin/crm/clients": {
+    methods: ["PUT"],
+    why:
+      "Sends a GA4 event only when a deal moves to closed_won (lib/opportunity-won.ts). The Opportunities journey moves " +
+      "its deal to proposal and tries a pitch change it must be refused; it wins no deal.",
+  },
+  "/api/admin/leads/x": {
+    methods: ["PATCH"],
+    why:
+      "Sends a GA4 event only when a lead's status moves to engaged (updateLead in lib/firestore-leads.ts). The Leads " +
+      "journey adds notes and tries a reassignment it must be refused; it changes no status.",
+  },
+  "/api/admin/crm/cohort-tasks": {
+    methods: ["PATCH"],
+    why:
+      "Sends only when a starred deliverable moves to completed (notifyCohortDeliverableShipped). The walkthrough's " +
+      "cohort task is not a deliverable, and the Cohorts journey moves it to in_progress.",
+  },
 }
 
 /** Routes whose reads are a third-party connect or callback: blocked for every method, not only writes. */
@@ -187,21 +202,30 @@ test("the scan finds the API and its sinks", () => {
 test("every write to a route that sends, spends, publishes, touches finance, connects or is the founder's is blocked", () => {
   const unblocked: string[] = []
   for (const route of ROUTES) {
-    if (!route.kinds.length || EXEMPT[route.path]) continue
+    if (!route.kinds.length) continue
     for (const method of route.methods) {
       if (!WRITE_METHODS.has(method) && !CONNECT.test(route.path)) continue
+      if (EXEMPT[route.path]?.methods.includes(method)) continue
       if (!blockedBy(method, route.path)) unblocked.push(`${method} ${route.path} (${route.kinds.join(", ")})`)
     }
   }
   assert.deepEqual(unblocked, [], "Block these in e2e/walkthrough/support/blocklist.ts, or exempt them here with a reason")
 })
 
-test("every exemption names a route the scan still flags", () => {
-  for (const path of Object.keys(EXEMPT)) {
+test("every exemption names a route the scan still flags, and methods it exports and does not block", () => {
+  for (const [path, { methods }] of Object.entries(EXEMPT)) {
     const route = ROUTES.find((r) => r.path === path)
     assert.ok(route, `EXEMPT names ${path}, which is gone`)
     assert.ok(route.kinds.length, `EXEMPT names ${path}, which no longer reaches a sink`)
+    for (const method of methods) {
+      assert.ok(route.methods.includes(method), `EXEMPT names ${method} ${path}, which the route does not export`)
+      assert.equal(blockedBy(method, path), null, `EXEMPT names ${method} ${path}, which the block list blocks`)
+    }
   }
+  assert.ok(blockedBy("POST", "/api/admin/crm/tasks"), "creating a task is blocked")
+  assert.ok(blockedBy("DELETE", "/api/admin/crm/clients"), "deleting a deal is blocked")
+  assert.ok(blockedBy("DELETE", "/api/admin/leads/abc"), "deleting a lead is blocked")
+  assert.equal(blockedBy("PATCH", "/api/admin/leads/abc"), null, "the Leads journey's notes")
 })
 
 test("every block rule still matches a route", () => {

@@ -1,7 +1,30 @@
-import { request, type APIRequestContext } from "@playwright/test"
+import { request, type APIRequestContext, type APIResponse } from "@playwright/test"
 import type { WalkthroughKey } from "../../../lib/staging/walkthrough-accounts"
 import { blockedBy } from "./blocklist"
-import { bypassSecret, previewOrigin, sessionFile } from "./env"
+import { bypassSecret, previewOrigin, redact, sessionFile } from "./env"
+
+/** Header names whose value is a credential: scrubbed from any text that names one. */
+const CREDENTIAL_HEADER = /\b(cookie|set-cookie|authorization|x-vercel-protection-bypass)\b\s*[:=]\s*[^\s,;]+(\s*;\s*[^\s,;]+)*/gi
+
+/**
+ * The error to throw for a failed API request: its first line only, redacted. Playwright's own error ends with a call
+ * log that lists every request header, the session cookie and the bypass header included (playwright-core 1.66.1,
+ * APIRequestContext._sendRequest), and the list reporter prints the whole error to the public job log. GitHub masks the
+ * bypass secret there but not a cookie. The original error is dropped, not chained, so its call log goes nowhere.
+ */
+export function safeRequestError(err: unknown): Error {
+  const first = (err instanceof Error ? err.message : String(err)).split("\n")[0]
+  return new Error(redact(first.replace(CREDENTIAL_HEADER, "$1: [redacted]")))
+}
+
+/** ctx.fetch, with a failure rethrown as safeRequestError. Every walkthrough API request goes through this. */
+export async function sendSafely(ctx: APIRequestContext, url: string, options: Parameters<APIRequestContext["fetch"]>[1]): Promise<APIResponse> {
+  try {
+    return await ctx.fetch(url, options)
+  } catch (err) {
+    throw safeRequestError(err)
+  }
+}
 
 export interface ApiAnswer {
   status: number
@@ -40,7 +63,7 @@ export class RoleApi {
     const pathname = path.split("?")[0]
     const rule = blockedBy(method, pathname)
     if (rule) throw new Error(`the walkthrough refused ${method} ${pathname}: ${rule.why}`)
-    const res = await this.ctx.fetch(path, { method, data, failOnStatusCode: false, maxRedirects: 0 })
+    const res = await sendSafely(this.ctx, path, { method, data, failOnStatusCode: false, maxRedirects: 0 })
     let body: unknown = null
     try {
       body = await res.json()

@@ -38,28 +38,32 @@ jobs:
     environment: staging-walkthrough
     env:
       WALKTHROUGH_BASE_URL: ${{ github.event.deployment_status.environment_url }}
-      VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
-      STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL }}
-      STAGING_WALK_SUPER_PASSWORD: ${{ secrets.STAGING_WALK_SUPER_PASSWORD }}
-      STAGING_WALK_FULL_EMAIL: ${{ secrets.STAGING_WALK_FULL_EMAIL }}
-      STAGING_WALK_FULL_PASSWORD: ${{ secrets.STAGING_WALK_FULL_PASSWORD }}
-      STAGING_WALK_CRM_EMAIL: ${{ secrets.STAGING_WALK_CRM_EMAIL }}
-      STAGING_WALK_CRM_PASSWORD: ${{ secrets.STAGING_WALK_CRM_PASSWORD }}
-      STAGING_WALK_INTERN_EMAIL: ${{ secrets.STAGING_WALK_INTERN_EMAIL }}
-      STAGING_WALK_INTERN_PASSWORD: ${{ secrets.STAGING_WALK_INTERN_PASSWORD }}
-      STAGING_WALK_UNROSTERED_EMAIL: ${{ secrets.STAGING_WALK_UNROSTERED_EMAIL }}
-      STAGING_WALK_UNROSTERED_PASSWORD: ${{ secrets.STAGING_WALK_UNROSTERED_PASSWORD }}
     steps:
       - name: Check the settings
         id: settings
-        # Names only: a value is never echoed.
+        # Presence only: this step gets "true" or "false" for each secret, never a value. The secrets themselves reach
+        # the "Walk the admin" step only, so checkout, pnpm install (and the postinstall scripts it allows) and the
+        # Chromium install never hold one.
+        env:
+          HAS_VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET != '' }}
+          HAS_STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL != '' }}
+          HAS_STAGING_WALK_SUPER_PASSWORD: ${{ secrets.STAGING_WALK_SUPER_PASSWORD != '' }}
+          HAS_STAGING_WALK_FULL_EMAIL: ${{ secrets.STAGING_WALK_FULL_EMAIL != '' }}
+          HAS_STAGING_WALK_FULL_PASSWORD: ${{ secrets.STAGING_WALK_FULL_PASSWORD != '' }}
+          HAS_STAGING_WALK_CRM_EMAIL: ${{ secrets.STAGING_WALK_CRM_EMAIL != '' }}
+          HAS_STAGING_WALK_CRM_PASSWORD: ${{ secrets.STAGING_WALK_CRM_PASSWORD != '' }}
+          HAS_STAGING_WALK_INTERN_EMAIL: ${{ secrets.STAGING_WALK_INTERN_EMAIL != '' }}
+          HAS_STAGING_WALK_INTERN_PASSWORD: ${{ secrets.STAGING_WALK_INTERN_PASSWORD != '' }}
+          HAS_STAGING_WALK_UNROSTERED_EMAIL: ${{ secrets.STAGING_WALK_UNROSTERED_EMAIL != '' }}
+          HAS_STAGING_WALK_UNROSTERED_PASSWORD: ${{ secrets.STAGING_WALK_UNROSTERED_PASSWORD != '' }}
         run: |
           missing=""
           for name in VERCEL_AUTOMATION_BYPASS_SECRET \
             STAGING_WALK_SUPER_EMAIL STAGING_WALK_SUPER_PASSWORD STAGING_WALK_FULL_EMAIL STAGING_WALK_FULL_PASSWORD \
             STAGING_WALK_CRM_EMAIL STAGING_WALK_CRM_PASSWORD STAGING_WALK_INTERN_EMAIL STAGING_WALK_INTERN_PASSWORD \
             STAGING_WALK_UNROSTERED_EMAIL STAGING_WALK_UNROSTERED_PASSWORD; do
-            if [ -z "${!name}" ]; then missing="$missing $name"; fi
+            flag="HAS_$name"
+            if [ "${!flag}" != "true" ]; then missing="$missing $name"; fi
           done
           if [ -n "$missing" ]; then
             {
@@ -96,6 +100,19 @@ jobs:
         id: walk
         if: steps.settings.outputs.run == 'true'
         continue-on-error: true
+        # The only step that holds the secrets.
+        env:
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+          STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL }}
+          STAGING_WALK_SUPER_PASSWORD: ${{ secrets.STAGING_WALK_SUPER_PASSWORD }}
+          STAGING_WALK_FULL_EMAIL: ${{ secrets.STAGING_WALK_FULL_EMAIL }}
+          STAGING_WALK_FULL_PASSWORD: ${{ secrets.STAGING_WALK_FULL_PASSWORD }}
+          STAGING_WALK_CRM_EMAIL: ${{ secrets.STAGING_WALK_CRM_EMAIL }}
+          STAGING_WALK_CRM_PASSWORD: ${{ secrets.STAGING_WALK_CRM_PASSWORD }}
+          STAGING_WALK_INTERN_EMAIL: ${{ secrets.STAGING_WALK_INTERN_EMAIL }}
+          STAGING_WALK_INTERN_PASSWORD: ${{ secrets.STAGING_WALK_INTERN_PASSWORD }}
+          STAGING_WALK_UNROSTERED_EMAIL: ${{ secrets.STAGING_WALK_UNROSTERED_EMAIL }}
+          STAGING_WALK_UNROSTERED_PASSWORD: ${{ secrets.STAGING_WALK_UNROSTERED_PASSWORD }}
         run: pnpm exec playwright test
 
       - name: Report

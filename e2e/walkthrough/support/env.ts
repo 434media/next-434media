@@ -16,18 +16,20 @@ import { WALKTHROUGH_ACCOUNTS, walkthroughAccount, type WalkthroughKey } from ".
 export const SIGNED_IN: readonly WalkthroughKey[] = ["super", "full", "crm", "intern"]
 
 /**
- * A preview of this project: next-434media-<hash>-434media.vercel.app, or its branch alias
- * next-434media-git-<branch>-434media.vercel.app. Production's own next-434media.vercel.app does not match.
+ * One deployment of this project: next-434media-<hash>-434media.vercel.app, with Vercel's 9-character deployment hash.
+ * That is the deployment_status event's environment_url. Branch aliases (next-434media-git-<branch>-434media, main's
+ * among them, which serves production), production's own domains and any longer slug do not match.
+ *
+ * A production deployment's own URL has the same shape, so the shape alone cannot tell it from a preview. What does: the
+ * workflow runs only for a Preview deployment, and global-setup stops unless the staging seed route answers a
+ * signed-out request with 401 (production answers 404).
  */
-export const PREVIEW_ORIGIN = /^https:\/\/next-434media-[a-z0-9-]+-434media\.vercel\.app$/
-
-/** The main branch's alias matches the preview shape but serves production (the project's domains, 2026-12-18). */
-const PRODUCTION_ALIASES = new Set(["https://next-434media-git-main-434media.vercel.app"])
+export const PREVIEW_ORIGIN = /^https:\/\/next-434media-[a-z0-9]{9}-434media\.vercel\.app$/
 
 export function previewOrigin(): string {
   const raw = (process.env.WALKTHROUGH_BASE_URL ?? "").trim().replace(/\/+$/, "")
-  if (!PREVIEW_ORIGIN.test(raw) || PRODUCTION_ALIASES.has(raw)) {
-    throw new Error("WALKTHROUGH_BASE_URL must be a Vercel preview of this project (https://next-434media-<id>-434media.vercel.app)")
+  if (!PREVIEW_ORIGIN.test(raw)) {
+    throw new Error("WALKTHROUGH_BASE_URL must be a Vercel preview of this project (https://next-434media-<hash>-434media.vercel.app)")
   }
   return raw
 }

@@ -2,7 +2,7 @@ import { expect, test } from "@playwright/test"
 import { ADMIN_AREAS } from "../../lib/admin-feature-map"
 import { canOpenAdminPage } from "../../lib/admin-roles"
 import { walkthroughAccount } from "../../lib/staging/walkthrough-accounts"
-import { RoleApi } from "./support/api"
+import { RoleApi, sendSafely } from "./support/api"
 import { guardContext } from "./support/browser"
 import { bypassSecret, credentials, previewOrigin, redact, sessionFile } from "./support/env"
 import { NOT_AUTHORIZED, signIn } from "./support/session"
@@ -67,7 +67,7 @@ test.describe(AREA.label, () => {
     const problems: string[] = []
     try {
       for (const path of ["/api/admin/crm/tasks", "/api/admin/leads", "/api/admin/brands"]) {
-        const status = (await ctx.get(path, { failOnStatusCode: false, maxRedirects: 0 })).status()
+        const status = (await sendSafely(ctx, path, { method: "GET", failOnStatusCode: false, maxRedirects: 0 })).status()
         const problem = status === 401 ? null : `${path} answered ${status}`
         recordRow({ area: AREA.id, role: "unrostered", check: `GET ${path} signed out`, expected: "401", outcome: problem ? "fail" : "pass", detail: problem ?? undefined, attempt: testInfo.retry })
         if (problem) problems.push(problem)

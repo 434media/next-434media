@@ -1,6 +1,6 @@
 import { mkdirSync, rmSync } from "node:fs"
 import { chromium, request } from "@playwright/test"
-import { RoleApi } from "./support/api"
+import { RoleApi, sendSafely } from "./support/api"
 import { guardContext } from "./support/browser"
 import { bypassSecret, credentials, missingSettings, previewOrigin, sessionFile, SIGNED_IN, stateDir } from "./support/env"
 import { signIn } from "./support/session"
@@ -23,7 +23,7 @@ export default async function globalSetup(): Promise<void> {
 
   const anon = await request.newContext({ baseURL: origin, extraHTTPHeaders: bypass ? { "x-vercel-protection-bypass": bypass } : {} })
   try {
-    const status = (await anon.get("/api/admin/staging/seed", { failOnStatusCode: false, maxRedirects: 0 })).status()
+    const status = (await sendSafely(anon, "/api/admin/staging/seed", { method: "GET", failOnStatusCode: false, maxRedirects: 0 })).status()
     if (status === 404) throw new Error(`${origin} is not a preview on staging (the staging seed route answered 404)`)
     if (status !== 401) throw new Error(`${origin}: the staging seed route answered ${status} to a signed-out request, not 401`)
   } finally {
