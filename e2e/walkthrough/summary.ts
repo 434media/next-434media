@@ -35,7 +35,8 @@ function lastAttempts(rows: Row[]): Row[] {
   return rows.filter((r) => r.attempt === last.get(`${r.area}|${r.role}`))
 }
 
-const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ")
+// Backslashes first, so a `\` in an error message cannot pair with the `\` added before a `|` and end the cell.
+export const cell = (s: string) => s.replace(/\\/g, "\\\\").replace(/\|/g, "\\|").replace(/\r?\n/g, " ")
 
 export function renderSummary(all: Row[], heading = "Staging walkthrough", stoppedBy?: string): string {
   const rows = lastAttempts(all)

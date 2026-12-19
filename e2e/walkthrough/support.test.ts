@@ -2,7 +2,7 @@ import { strict as assert } from "node:assert"
 import { test } from "node:test"
 import { missingSettings, previewOrigin, redact } from "./support/env"
 import type { Row } from "./support/walk"
-import { renderSummary } from "./summary"
+import { cell, renderSummary } from "./summary"
 
 /**
  * Offline checks of the walkthrough's own plumbing (TSK-86): it walks only a preview of this project, an error message
@@ -68,4 +68,10 @@ test("the summary shows a role × area table and lists findings from each test's
   assert.ok(!text.includes("answered 500"), "a retried test's first attempt is not a finding")
   assert.ok(text.includes("a \\| pipe"), "a pipe in a detail cannot break the table")
   assert.match(renderSummary([]), /No results/)
+})
+
+test("a table cell escapes backslashes before pipes, and folds line breaks", () => {
+  assert.equal(cell("a | b"), "a \\| b")
+  assert.equal(cell("C:\\path\\|x"), "C:\\\\path\\\\\\|x", "a backslash cannot pair with the escape before a pipe")
+  assert.equal(cell("one\r\ntwo\nthree"), "one two three")
 })
