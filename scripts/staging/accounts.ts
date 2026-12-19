@@ -16,12 +16,22 @@
  * walkthrough-accounts.ts, the same as the GitHub secrets) is used instead of asking. The script never prints an address
  * or a password: its output names roles and roster record ids only.
  *
+ * None of the five addresses may be a staging owner. On a preview an address in STAGING_ADMIN_OWNER_EMAILS (Vercel,
+ * Preview) signs in as a super admin with or without a roster record (authorizeAdminSignIn in lib/auth.ts), so an
+ * owner's address would let the unrostered account in, or turn a narrow role into a super admin, and the walkthrough
+ * would test nothing. This script cannot read Vercel; it says so at the prompt, and when STAGING_ADMIN_OWNER_EMAILS is
+ * set in the shell it refuses any address on it.
+ *
+ * Each password is asked for twice and must match, so what is stored is what goes into the GitHub secret. Arrow, Home
+ * and other cursor keys are ignored at the hidden prompt rather than typed into the value.
+ *
  * Running it again resets each password to what is typed and rewrites each roster record, so rotating the passwords is
  * the same command. It refuses any project but c434-staging before it connects, and stops without writing if an
  * address is already on a roster record other than its own (sign-in refuses an address with two records), or if the
  * unrostered account's address is on any roster record.
  *
- * With FIREBASE_AUTH_EMULATOR_HOST and FIRESTORE_EMULATOR_HOST set, it writes to the emulators instead.
+ * With FIREBASE_AUTH_EMULATOR_HOST and FIRESTORE_EMULATOR_HOST both set, it writes to the emulators instead. With only
+ * one set it refuses to run: the other would be the real c434-staging.
  */
 import { createInterface } from "node:readline/promises"
 import { initializeApp } from "firebase-admin/app"
@@ -31,6 +41,8 @@ import { assertStagingProject } from "../../lib/staging/seed"
 import {
   WALKTHROUGH_ACCOUNTS,
   credentialProblem,
+  emulatorTarget,
+  stripEscapes,
   walkthroughRosterRecord,
   type WalkthroughAccount,
 } from "../../lib/staging/walkthrough-accounts"
@@ -64,8 +76,9 @@ function readHidden(prompt: string): Promise<string> {
       else resolve(value)
     }
     const onData = (chunk: string) => {
-      // A terminal in bracketed-paste mode wraps a paste in these markers.
-      for (const ch of chunk.replace(/\u001b\[20[01]~/g, "")) {
+      // Escape sequences are keys, not characters: bracketed-paste markers (ESC [200~ and ESC [201~), arrows, Home, End
+      // and the like (ESC [ … letter, or ESC O letter). Removed whole, so no "[D" is left in the value.
+      for (const ch of stripEscapes(chunk)) {
         if (ch === "\r" || ch === "\n") return finish()
         if (ch === "\u0003") return finish(new Error("Cancelled. Nothing was written."))
         if (ch === "\u007f" || ch === "\b") value = value.slice(0, -1)
@@ -82,15 +95,31 @@ interface Credentials {
   password: string
 }
 
+/** The staging owners named in this shell, if any (Vercel's Preview setting; the script cannot read Vercel). */
+function ownersInShell(): string[] {
+  return (process.env.STAGING_ADMIN_OWNER_EMAILS ?? "")
+    .split(",")
+    .map((e) => e.trim().toLowerCase())
+    .filter(Boolean)
+}
+
 async function collect(): Promise<Credentials[]> {
   const out: Credentials[] = []
   for (const account of WALKTHROUGH_ACCOUNTS) {
     const label = account.role ? `${account.name} (${account.role})` : `${account.name} (no roster record)`
     const value = async (kind: "email" | "password", env: string): Promise<string> => {
       const fromEnv = process.env[env]
-      const v = fromEnv !== undefined && fromEnv !== "" ? fromEnv : await readHidden(`${label}, ${kind === "email" ? "address" : "password"} [${env}]: `)
+      if (fromEnv !== undefined && fromEnv !== "") {
+        const problem = credentialProblem(kind, fromEnv)
+        if (problem) throw new Error(`${env} ${problem}. Nothing was written.`)
+        return kind === "email" ? fromEnv.trim().toLowerCase() : fromEnv
+      }
+      const v = await readHidden(`${label}, ${kind === "email" ? "address" : "password"} [${env}]: `)
       const problem = credentialProblem(kind, v)
       if (problem) throw new Error(`${env} ${problem}. Nothing was written.`)
+      if (kind === "password" && (await readHidden(`${label}, the same password again: `)) !== v) {
+        throw new Error(`${env}: the two entries differ. Nothing was written.`)
+      }
       return kind === "email" ? v.trim().toLowerCase() : v
     }
     const email = await value("email", account.emailEnv)
@@ -99,6 +128,11 @@ async function collect(): Promise<Credentials[]> {
   }
   if (new Set(out.map((c) => c.email)).size !== out.length) throw new Error("Each account needs its own address. Nothing was written.")
   if (new Set(out.map((c) => c.password)).size !== out.length) throw new Error("Each account needs its own password. Nothing was written.")
+  const owners = ownersInShell()
+  const owned = out.filter((c) => owners.includes(c.email)).map((c) => c.account.key)
+  if (owned.length) {
+    throw new Error(`A staging owner's address was given for: ${owned.join(", ")}. Owners sign in as super admins whatever the roster says. Nothing was written.`)
+  }
   return out
 }
 
@@ -161,8 +195,10 @@ async function main(): Promise<void> {
   const project = arg("project")
   assertStagingProject(project)
   const dryRun = process.argv.includes("--dry-run")
-  const target = process.env.FIRESTORE_EMULATOR_HOST ? `the emulators, project ${project}` : `project ${project}`
-  console.log(`Staging walkthrough accounts for ${target}. Type or paste each value; nothing you type is shown.\n`)
+  const target = emulatorTarget(process.env, project!)
+  console.log(`Staging walkthrough accounts for ${target}. Type or paste each value; nothing you type is shown.`)
+  console.log("None of the five addresses may be a staging owner (STAGING_ADMIN_OWNER_EMAILS in Vercel's Preview settings):")
+  console.log("an owner signs in as a super admin whatever the roster says. Use five new addresses.\n")
 
   const all = await collect()
   const app = initializeApp({ projectId: project })
