@@ -36,6 +36,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # Two commits deep, so a pull request's merge commit has its first parent here: the canon check's business
+          # content rule reads the lines the pull request adds (TSK-130).
+          fetch-depth: 2
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
         with:
           version: 10.4.1
@@ -60,7 +64,20 @@ jobs:
       # (lib/prospecting/scorer.ts), the Mailchimp tags (lib/mailchimp-tags.ts) and the brand roster
       # (components/crm/types.ts). Values are read from the owners; findings already in the tree are in
       # scripts/canon/baseline.json with a reason, and a new one fails.
-      - run: tsx scripts/canon/check.ts
+      # Business content (TSK-130, option B, no secret): a money-shaped figure on a line this change adds fails, with
+      # path and line only. The base is the merge commit's first parent on a pull request, and the previous main on a
+      # push. The exact figures are never here: 434-context checks them before each push (.githooks/pre-push) and daily.
+      - name: Canon check
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            base=$(git rev-parse HEAD^1)
+          else
+            base="$BEFORE"
+            git fetch --no-tags --depth=1 origin "$base"
+          fi
+          tsx scripts/canon/check.ts --since "$base"
 
       # The system-of-record JSON Schemas are canonical in the private context
       # repository and are deliberately not copied here: they carry no figures,
@@ -132,6 +149,10 @@ jobs:
       # prompt states a figure, the floor stays out of the prompt, and the
       # cohort matcher behaves. Invented cohort rows; the real ones are internal.
       - run: tsx --test lib/__tests__/icp-cohorts.test.ts
+      # The base ICP from Firestore (TSK-130): a row holding the file's text gives byte-identical context, a read error
+      # or an empty row stops the search, a missing document falls back to the file until it is deleted, 30-second cache,
+      # internal, and the staging seed's ICP is invented. Fakes for Firestore.
+      - run: tsx --test lib/__tests__/icp-base-firestore.test.ts
       # Cold outbound is US-only (master 5.3): one US allow-list, failing closed, gates prospecting scoring and
       # approval, send-outreach and every outreach-sequence step; warm and inbound leads are not gated (JUR-1, JUR-2).
       - run: tsx --test lib/__tests__/cold-outreach-jurisdiction.test.ts
@@ -293,6 +314,9 @@ jobs:
       - run: tsx --test lib/__tests__/row-approval.test.ts
       # The canon check's rules, and that it can still read every owner.
       - run: tsx --test lib/__tests__/canon-check.test.ts
+      # The pre-push exposure check's own part (TSK-130): where it finds the check, which commits it hands over, and that
+      # a hit refuses the push. A stub stands in for 434-context's check, which CI does not have.
+      - run: tsx --test lib/__tests__/pre-push-hook.test.ts
       # The cron watchdog's decision: every vercel.json schedule parses, grace, and which jobs never fired (V1 item 2).
       - run: tsx --test lib/__tests__/cron-watchdog.test.ts
       # Event roles and travel routes from Firestore, the create-or-skip import, and the personal-data check itself.

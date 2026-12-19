@@ -1,12 +1,23 @@
 import { promises as fs } from "fs"
 import path from "path"
 import type { OutboundCohort } from "@/lib/sor/types.generated"
+import { getIcpBase, type IcpBase } from "@/lib/firestore-icp-base"
 
 /**
  * The ICP context the prospecting translator is prompted with
- * (next-434media#63): lib/prospecting/icp-base.md, the base ICP, plus the
- * outbound cohorts from `icp_cohorts`. The cohorts are the only targeting
- * source; the old lib/prospecting/icp.md and its file and shadow modes are gone.
+ * (next-434media#63): the base ICP, plus the outbound cohorts from
+ * `icp_cohorts`. The cohorts are the only targeting source; the old
+ * lib/prospecting/icp.md and its file and shadow modes are gone.
+ *
+ * The base ICP is read from Firestore, `icp_base/base` (TSK-130): canonical in
+ * 434-context's seed and loaded by sor-sync, like the cohorts, because this
+ * repository is public. A read error throws, so the search stops before it
+ * reaches Apollo.
+ *
+ * Transitional: until the seed is loaded, the document does not exist and the
+ * bundled lib/prospecting/icp-base.md stands in, so production prompts are
+ * unchanged across the switch. The pull request that deletes the file removes
+ * this fallback, and a missing document then stops the search too.
  */
 
 const ICP_BASE_PATH = path.join(process.cwd(), "lib/prospecting/icp-base.md")
@@ -21,9 +32,25 @@ async function readOnce(p: string): Promise<string> {
   return content
 }
 
-/** icp-base.md without its leading HTML comment. */
-export async function readIcpBase(): Promise<string> {
+/** The bundled icp-base.md without its leading HTML comment: the transitional stand-in. */
+export async function readBundledIcpBase(): Promise<string> {
   return (await readOnce(ICP_BASE_PATH)).replace(/^<!--[\s\S]*?-->\n/, "")
+}
+
+export type IcpBaseSource = "firestore" | "bundled file"
+/** Where the base ICP comes from; tests pass a fake. */
+export type IcpBaseReader = () => Promise<IcpBase | null>
+
+/** The base ICP and where it came from. Throws on a read error (see above). */
+export async function readIcpBaseWithSource(read: IcpBaseReader = () => getIcpBase()): Promise<{ text: string; source: IcpBaseSource }> {
+  const row = await read()
+  if (row) return { text: row.text, source: "firestore" }
+  return { text: await readBundledIcpBase(), source: "bundled file" }
+}
+
+/** The base ICP text. */
+export async function readIcpBase(read?: IcpBaseReader): Promise<string> {
+  return (await readIcpBaseWithSource(read)).text
 }
 
 function bullets(items: string[] | undefined): string {
@@ -57,7 +84,13 @@ export function renderCohorts(cohorts: OutboundCohort[]): string {
   ].join("\n")
 }
 
-/** The full ICP context: icp-base.md, then the cohorts. */
-export async function cohortsContext(cohorts: OutboundCohort[]): Promise<string> {
-  return `${await readIcpBase()}\n\n---\n\n${renderCohorts(cohorts)}\n`
+/** The full ICP context, the base ICP then the cohorts, and where the base came from. */
+export async function icpContext(cohorts: OutboundCohort[], read?: IcpBaseReader): Promise<{ context: string; source: IcpBaseSource }> {
+  const base = await readIcpBaseWithSource(read)
+  return { context: `${base.text}\n\n---\n\n${renderCohorts(cohorts)}\n`, source: base.source }
+}
+
+/** The full ICP context: the base ICP, then the cohorts. */
+export async function cohortsContext(cohorts: OutboundCohort[], read?: IcpBaseReader): Promise<string> {
+  return (await icpContext(cohorts, read)).context
 }

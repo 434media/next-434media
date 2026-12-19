@@ -88,7 +88,15 @@ This application manages data for multiple websites:
 git clone https://github.com/434media/next-434media.git
 cd next-434media
 pnpm install
+git config core.hooksPath .githooks   # the exposure check before each push (below)
 ```
+
+This repository is public. `.githooks/pre-push` runs 434-context's exposure check on every commit a push would
+publish and refuses the push if one holds a non-quotable figure, printing only path and line. It needs a clone of
+434-context at `docs/context` (in this clone, or in the main checkout when you work in a worktree); without one it
+prints a notice and lets the push through. `verify` runs a generic money-shape check on the lines a pull request adds
+(`scripts/canon/check.ts`, "business content"): a published or made-up figure is marked `canon: public figure` or
+`canon: invented figure` in a comment on its line or the line above.
 
 ### 2. Environment Setup
 
