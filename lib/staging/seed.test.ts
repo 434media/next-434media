@@ -15,6 +15,8 @@ import {
   WALKTHROUGH_MARK,
   WALKTHROUGH_PASSWORD_MIN,
   credentialProblem,
+  emulatorTarget,
+  stripEscapes,
   walkthroughAccount,
   walkthroughRosterRecord,
 } from "./walkthrough-accounts"
@@ -63,8 +65,14 @@ test("the walkthrough seed adds no record id the base seed already uses", () => 
   assert.equal(new Set(keys).size, keys.length, "no duplicate walkthrough record")
 })
 
-test("the walkthrough seed is the same on every run, so a second run overwrites the first", () => {
+test("the walkthrough seed writes the same records on every run, so a second run overwrites the first", () => {
+  // Built twice at one moment: nothing random in it.
   assert.deepEqual(buildWalkthroughSeed({ now: NOW }), walk)
+  // Built at another moment: the same records by collection and id, only the dates move.
+  const later = buildWalkthroughSeed({ now: new Date(NOW.getTime() + 9 * 86_400_000 + 3_600_000) })
+  const ids = (docs: SeedDoc[]) => docs.map((d) => `${d.collection}/${d.id}`)
+  assert.deepEqual(ids(later), ids(walk))
+  assert.notDeepEqual(later, walk, "the dates follow the clock")
 })
 
 test("the walkthrough accounts: one per role and one with none, names unique, no address or password in the code", () => {
@@ -103,4 +111,27 @@ test("typed values are checked without being echoed", () => {
   assert.match(problem, /at least/)
   assert.ok(!problem.includes(short), "the problem never quotes the value")
   assert.match(credentialProblem("password", "has a space in it, long enough") ?? "", /spaces/)
+})
+
+test("cursor keys and paste markers at the hidden prompt never reach the value", () => {
+  const ESC = "\u001b"
+  assert.equal(stripEscapes(`abc${ESC}[Ddef`), "abcdef", "left arrow")
+  assert.equal(stripEscapes(`${ESC}[Habc${ESC}[F${ESC}OA`), "abc", "Home, End and an SS3 arrow")
+  assert.equal(stripEscapes(`${ESC}[200~pasted-value${ESC}[201~`), "pasted-value", "bracketed paste")
+  assert.equal(stripEscapes(`${ESC}[1;5Cword`), "word", "a modified arrow")
+  assert.equal(stripEscapes("plain [D text"), "plain [D text", "brackets typed on purpose stay")
+})
+
+test("the accounts script writes to both emulators or to neither", () => {
+  assert.match(emulatorTarget({}, "c434-staging"), /real Auth and Firestore/)
+  assert.match(emulatorTarget({ FIREBASE_AUTH_EMULATOR_HOST: "localhost:9099", FIRESTORE_EMULATOR_HOST: "localhost:8080" }, "c434-staging"), /Auth and Firestore emulators/)
+  assert.throws(() => emulatorTarget({ FIRESTORE_EMULATOR_HOST: "localhost:8080" }, "c434-staging"), /Only the Firestore emulator is set, so Auth would be the real c434-staging/)
+  assert.throws(() => emulatorTarget({ FIREBASE_AUTH_EMULATOR_HOST: "localhost:9099" }, "c434-staging"), /Only the Auth emulator is set/)
+})
+
+test("the accounts script warns that no address may be a staging owner, and asks for each password twice", () => {
+  const script = readFileSync(join(__dirname, "..", "..", "scripts", "staging", "accounts.ts"), "utf8")
+  assert.match(script, /None of the five addresses may be a staging owner/)
+  assert.match(script, /STAGING_ADMIN_OWNER_EMAILS/)
+  assert.match(script, /the same password again/)
 })
