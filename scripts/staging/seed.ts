@@ -14,6 +14,7 @@
 import { initializeApp } from "firebase-admin/app"
 import { getFirestore } from "firebase-admin/firestore"
 import { assertStagingProject, buildStagingSeed, writeStagingSeed, type SeedDb } from "../../lib/staging/seed"
+import { buildWalkthroughSeed } from "../../lib/staging/walkthrough-seed"
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
@@ -26,7 +27,7 @@ async function main(): Promise<void> {
   const origin = arg("origin")
   if (!origin || !/^https?:\/\//.test(origin)) throw new Error("--origin is required: the preview the video post plays from, e.g. https://<preview-host>")
 
-  const docs = buildStagingSeed({ origin })
+  const docs = [...buildStagingSeed({ origin }), ...buildWalkthroughSeed()]
   const byCollection = docs.reduce<Record<string, number>>((acc, d) => ({ ...acc, [d.collection]: (acc[d.collection] ?? 0) + 1 }), {})
   const target = process.env.FIRESTORE_EMULATOR_HOST ? `emulator ${process.env.FIRESTORE_EMULATOR_HOST}, project ${project}` : `project ${project}`
   console.log(`Staging seed for ${target}: ${JSON.stringify(byCollection)}`)
