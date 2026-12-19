@@ -11,7 +11,8 @@ import {
   resolveIndustries,
   type IcpIndustry,
 } from "./industry-tags"
-import { cohortsContext } from "./icp-context"
+import { createHash } from "node:crypto"
+import { icpContext } from "./icp-context"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { isOutsideUnitedStates } from "./scorer"
 import type { OutboundCohort } from "@/lib/sor/types.generated"
@@ -294,7 +295,12 @@ export async function translatePromptToFilters(
     throw new Error("Translator: prompt is empty")
   }
   const cohorts = options.cohorts ?? (await listIcpCohorts())
-  return translateWith(trimmed, buildSystemPrompt(await cohortsContext(cohorts)), options.onUsage)
+  const { context, source } = await icpContext(cohorts)
+  const system = buildSystemPrompt(context)
+  // Where the base ICP came from, and a fingerprint of the whole system prompt: two calls with the same fingerprint
+  // send byte-identical prompts, which is what keeps the prompt cache warm (TSK-130). No prompt text is logged.
+  console.info(`[translator] ICP from ${source}; system prompt sha256 ${createHash("sha256").update(system).digest("hex").slice(0, 16)}`)
+  return translateWith(trimmed, system, options.onUsage)
 }
 
 async function translateWith(trimmed: string, system: string, onUsage?: TranslateOptions["onUsage"]): Promise<TranslateResult> {

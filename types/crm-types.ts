@@ -586,6 +586,9 @@ export const CRM_COLLECTIONS = {
   // the 434-context sor-sync loader, read-only here. Not the Digital Canvas
   // cohorts below.
   ICP_COHORTS: "icp_cohorts",
+  // The base ICP the prospecting translator is prompted with, one document (`base`): a system-of-record row loaded by
+  // the same sor-sync loader from 434-context's seed (icp_base.json, TSK-130), read-only here. Internal.
+  ICP_BASE: "icp_base",
   // Digital Canvas cohort program
   COHORTS: "crm_cohorts",
   BUILDERS: "crm_builders",

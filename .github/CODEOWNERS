@@ -411,6 +411,9 @@
 # Cold targeting: the ICP cohorts the prospecting translator reads, the translator's prompt and its context.
 /app/api/admin/crm/cohorts/                  @434media/founder
 /lib/firestore-icp-cohorts.ts                @434media/founder
+# The base ICP, read from Firestore since TSK-130, and the test that holds its reader to byte-identity and fail-closed.
+/lib/firestore-icp-base.ts                   @434media/founder
+/lib/__tests__/icp-base-firestore.test.ts    @434media/founder
 /lib/prospecting/translator.ts               @434media/founder
 /lib/prospecting/icp-context.ts              @434media/founder
 /lib/prospecting/cohort-match.ts             @434media/founder
