@@ -37,6 +37,13 @@
 /.claude/                                    @434media/founder
 /docs/standards/                             @434media/founder
 /.github/CODEOWNERS                          @434media/founder
+# Checks that judge a change (Contributor Standard §10, "Governing and access files, too"; CAP-82; TSK-130): the canon
+# check, whose business-content rule keeps 434's figures out of this public tree, the pre-push exposure check, and
+# the tests that hold them to it.
+/scripts/canon/                              @434media/founder
+/lib/__tests__/canon-check.test.ts           @434media/founder
+/.githooks/                                  @434media/founder
+/lib/__tests__/pre-push-hook.test.ts         @434media/founder
 
 # ── Lane 2: sensitive code ───────────────────────────────────────────────────────────
 
@@ -412,6 +419,9 @@
 # Cold targeting: the ICP cohorts the prospecting translator reads, the translator's prompt and its context.
 /app/api/admin/crm/cohorts/                  @434media/founder
 /lib/firestore-icp-cohorts.ts                @434media/founder
+# The base ICP, read from Firestore since TSK-130, and the test that holds its reader to byte-identity and fail-closed.
+/lib/firestore-icp-base.ts                   @434media/founder
+/lib/__tests__/icp-base-firestore.test.ts    @434media/founder
 /lib/prospecting/translator.ts               @434media/founder
 /lib/prospecting/icp-context.ts              @434media/founder
 /lib/prospecting/cohort-match.ts             @434media/founder
