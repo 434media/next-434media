@@ -216,7 +216,8 @@ Firestore-based blog with markdown support:
 
 ### Sales Pipeline (Audiences → Inbox → Leads → CRM)
 
-> **📖 Full funnel README:** [`docs/sales-funnel.md`](docs/sales-funnel.md) —
+> **📖 Full funnel README:** `04 Build/Sales Playbooks/sales-funnel.md` in the private
+> 434-context repository (moved there from `docs/` in TSK-130) —
 > the canonical overview of the funnel stages, **lead-scoring drivers** (ICP fit
 > rubric + intent), the outreach/reply engine, and the KPIs.
 

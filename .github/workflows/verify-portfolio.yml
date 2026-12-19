@@ -144,13 +144,13 @@ jobs:
       # the other answers send nothing, and a failed send still returns 200. BotID, Firestore and Resend faked.
       - run: tsx --test lib/__tests__/lead-with-ops-feedback.test.ts
 
-      # Prospecting on icp_cohorts (next-434media#63): icp.md stays gone and
-      # icp-base.md keeps its shape, a revenue filter appears only when the
+      # Prospecting on icp_cohorts (next-434media#63): icp.md and icp-base.md stay gone (the base ICP is
+      # icp_base/base in Firestore, TSK-130), a revenue filter appears only when the
       # prompt states a figure, the floor stays out of the prompt, and the
       # cohort matcher behaves. Invented cohort rows; the real ones are internal.
       - run: tsx --test lib/__tests__/icp-cohorts.test.ts
-      # The base ICP from Firestore (TSK-130): a row holding the file's text gives byte-identical context, a read error
-      # or an empty row stops the search, a missing document falls back to the file until it is deleted, 30-second cache,
+      # The base ICP from Firestore (TSK-130): a row's text is the context's base byte for byte, and a read error, an
+      # empty row or a missing document stops the search; 30-second cache,
       # internal, and the staging seed's ICP is invented. Fakes for Firestore.
       - run: tsx --test lib/__tests__/icp-base-firestore.test.ts
       # Cold outbound is US-only (master 5.3): one US allow-list, failing closed, gates prospecting scoring and

@@ -7,7 +7,8 @@ import { CRM_COLLECTIONS } from "../types/crm-types"
 // targeting, never returned from a public route (INTERNAL_COLLECTIONS in lib/sor/visibility.ts).
 //
 // Until TSK-130 it was a file in this repository, lib/prospecting/icp-base.md. This repository is public, so the text
-// moved to the system of record, beside the cohorts it is read with.
+// moved to the system of record, beside the cohorts it is read with, and the file was deleted. A missing document now
+// stops the search (lib/prospecting/icp-context.ts).
 
 const COLLECTION = CRM_COLLECTIONS.ICP_BASE
 /** The one document: the seed row's key. */

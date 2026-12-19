@@ -31,7 +31,7 @@ function fmt(iso?: string): string {
 }
 
 // 3-email outreach sequence — set up (rep confirms 3 AI drafts) → enroll → the
-// cron auto-sends on the 0/+4/+5 business-day cadence. See docs/outreach-sequence.md.
+// cron auto-sends on the 0/+4/+5 business-day cadence. See the outreach-sequence playbook (434-context, `04 Build/Sales Playbooks/outreach-sequence.md`).
 export function OutreachSequencePanel({ lead, isEditing, onSequenceAction }: Props) {
   const seq = lead.outreach_sequence
   const [drafts, setDrafts] = useState<SequenceStepDraft[] | null>(null)

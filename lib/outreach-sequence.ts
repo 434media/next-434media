@@ -16,7 +16,7 @@ import type { Lead, OutreachSequence, OutreachSequenceStopReason } from "@/types
  * used by both enroll (step 1, immediate) and the cron (steps due). Re-checks
  * stop conditions, jurisdiction and consent before every send, so an auto-send never goes to a
  * lead who opted out or was moved out of the active funnel. See
- * docs/outreach-sequence.md.
+ * the outreach-sequence playbook (434-context, `04 Build/Sales Playbooks/outreach-sequence.md`).
  */
 
 // Cadence: business days from one step to the next (Day 0 → +4 → +5).
@@ -55,7 +55,7 @@ function nextSendAt(from: Date, currentStep: 1 | 2): string {
 // (SEQUENCE_INBOUND_DOMAIN), use a per-lead plus-address so an inbound reply is
 // captured by the email.received webhook and auto-stops the sequence (Phase 2).
 // Otherwise fall back to the rep's address (Phase 1 — rep marks the lead engaged
-// to stop). See docs/outreach-sequence.md + app/api/webhooks/resend-inbound.
+// to stop). See the outreach-sequence playbook (434-context) + app/api/webhooks/resend-inbound.
 // Warn once per process when the inbound domain is missing. The fallback below
 // is a silent downgrade: sequences still send, but replies go to the rep's own
 // inbox and never reach the webhook, so the platform never sees them and the

@@ -61,9 +61,9 @@ const TABLES = [
   // Internal by policy: agreed prices that depart from list. See INTERNAL_COLLECTIONS in lib/sor/visibility.ts.
   { seed: "pricing_exceptions.json", collection: "pricing_exceptions", schema: "pricing_exception" },
   // Internal by policy: the base ICP the prospecting translator reads (TSK-130), moved out of this public repository.
-  // One row, key "base". Optional only until 434-context's seed carries it; the pull request that deletes
-  // lib/prospecting/icp-base.md makes it required. See INTERNAL_COLLECTIONS in lib/sor/visibility.ts.
-  { seed: "icp_base.json", collection: "icp_base", schema: "icp_base", optional: true },
+  // One row, key "base"; required, since the file it replaced is gone and the translator has nothing else to read.
+  // See INTERNAL_COLLECTIONS in lib/sor/visibility.ts.
+  { seed: "icp_base.json", collection: "icp_base", schema: "icp_base" },
 ] as const
 
 const DRY = process.argv.includes("--dry-run")

@@ -24,7 +24,7 @@ import type { OutboundCohort } from "@/lib/sor/types.generated"
  * making over $20M") and emits structured ApolloSearchFilters via Anthropic
  * tool-use. Reads the ICP as system context so the LLM knows 434media's ICP —
  * geography priorities, target industries, decision-maker tiers, owned-audience
- * differentiator. The ICP is icp-base.md plus the outbound cohorts from
+ * differentiator. The ICP is the base ICP (icp_base/base) plus the outbound cohorts from
  * `icp_cohorts` (icp-context.ts, next-434media#63).
  *
  * The translator deliberately uses Sonnet (not Opus) — this is a structured

@@ -10,7 +10,7 @@
  * - jurisdiction (CLAUDE.md, "Jurisdiction policy is one allow-list"): lib/prospecting/scorer.ts owns the cold-outreach
  *   allow-list, the cold lead sources, and EXCLUDED_COUNTRIES / EXCLUDED_COUNTRY_CODES. Another file that declares one
  *   of them, or lists four or more of the excluded countries, or six or more of their codes, is re-listing the policy.
- *   The prompt inputs CLAUDE.md names (the translator's prompt, icp-base.md) are the documented exceptions.
+ *   The prompt input CLAUDE.md names (the translator's prompt) is the documented exception; the base ICP is no longer here.
  * - Mailchimp tags (CLAUDE.md, "Mailchimp tags are code-owned"): lib/mailchimp-tags.ts owns the taxonomy. A string
  *   literal that is one of its fixed tags (brand:, source:, status:) anywhere else is a tag written by hand instead of
  *   through brandTag / sourceTag / statusTag. Event tags are open-ended by design and are not checked.
@@ -43,7 +43,7 @@ export const OWNERS = {
   roster: "components/crm/types.ts",
 } as const
 /** Files CLAUDE.md names as inputs the code runs on, which may state the jurisdictions in words for a model. */
-const JURISDICTION_EXCEPTIONS = new Set(["lib/prospecting/translator.ts", "lib/prospecting/icp-base.md", "CLAUDE.md", "AGENTS.md"])
+const JURISDICTION_EXCEPTIONS = new Set(["lib/prospecting/translator.ts", "CLAUDE.md", "AGENTS.md"])
 const DECLARATIONS = ["EXCLUDED_COUNTRIES", "EXCLUDED_COUNTRY_CODES", "COLD_OUTREACH_ALLOWED_COUNTRY", "COLD_LEAD_SOURCES"]
 const SCANNED = /\.(ts|tsx|js|jsx|mjs|cjs|py|md|mdx|json|ya?ml)$/
 const SKIPPED = [/^lib\/__tests__\//, /\.test\.(ts|tsx|mjs)$/, /^pnpm-lock\.yaml$/, /^scripts\/canon\//, /^docs\/archive\//]

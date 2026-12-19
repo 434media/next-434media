@@ -4,7 +4,7 @@ Decisions locked 2026-07-05. Turns the [reconciliation notes](archive/crm-funnel
 into a build plan. Grounds in the Three Key Points: **ICP Match Rate** (lead
 quality), **stage-by-stage Funnel Conversion** (`Lead → MQL → SQL → Discovery →
 Proposal → Closed-Won`), and **Velocity** (Time to Discovery Call, Time to
-Closed-Won). Companion to [sales-funnel.md](sales-funnel.md).
+Closed-Won). Companion to 434-context, `04 Build/Sales Playbooks/sales-funnel.md` (moved in TSK-130).
 
 ## Decisions
 
