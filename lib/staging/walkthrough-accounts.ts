@@ -10,7 +10,8 @@ import type { AdminRole } from "../session-cookie"
  * file holds only what is safe to publish: each account's role, its display name and its roster record's id.
  *
  * The display names are load-bearing. A record's owner fields name people by email or by roster name (ownsRecord in
- * lib/admin-roles.ts), so the seed (lib/staging/seed.ts) assigns each narrow role's own records to its name here, and
+ * lib/admin-roles.ts), so the walkthrough seed (lib/staging/walkthrough-seed.ts) assigns each narrow role's own records
+ * to its name here, and
  * the walkthrough can act on "its own" record without any address being written down.
  */
 
@@ -73,4 +74,22 @@ export function walkthroughRosterRecord(account: WalkthroughAccount, email: stri
     created_at: iso,
     updated_at: iso,
   }
+}
+
+/** Removes terminal escape sequences (CSI and SS3) and any stray ESC from typed input. */
+export function stripEscapes(input: string): string {
+  return input.replace(/\u001b\[[0-9;?]*[ -\/]*[@-~]/g, "").replace(/\u001bO[@-~]/g, "").replace(/\u001b/g, "")
+}
+
+/** Which of Auth and Firestore this run writes to: both emulated, or both real. Mixed is refused. */
+export function emulatorTarget(env: Record<string, string | undefined>, project: string): string {
+  const auth = Boolean(env.FIREBASE_AUTH_EMULATOR_HOST)
+  const store = Boolean(env.FIRESTORE_EMULATOR_HOST)
+  if (auth !== store) {
+    throw new Error(
+      `Only the ${auth ? "Auth" : "Firestore"} emulator is set, so ${auth ? "Firestore" : "Auth"} would be the real ${project}. ` +
+        "Set both FIREBASE_AUTH_EMULATOR_HOST and FIRESTORE_EMULATOR_HOST, or neither. Nothing was written.",
+    )
+  }
+  return auth ? `the Auth and Firestore emulators, project ${project}` : `project ${project} (real Auth and Firestore)`
 }

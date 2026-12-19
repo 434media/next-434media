@@ -13,8 +13,10 @@ import { sourceTag, tagsForSource } from "../mailchimp-tags"
  *
  * What it adds, and why:
  *  - two partner lists (a list is the members sharing a `partnerSlug`; there is no list document): one member with a
- *    consent source, members with none (never a broadcast recipient), one already promoted to a partner lead, and one
- *    left to promote, for Audiences › Lists, the import page and promotion;
+ *    consent source, members with none (never a broadcast recipient), and one already promoted to a partner lead, for
+ *    Audiences › Lists and the import page. The walkthrough never promotes a member: promoting creates a lead, and
+ *    creating a lead sends a GA4 event (trackLeadCapture in lib/firestore-leads.ts), so the promoted member and its
+ *    lead are seeded here instead;
  *  - one open task, lead, opportunity and cohort task owned by each walkthrough account by its roster name
  *    (walkthrough-accounts.ts), so a narrow role acts on its own record (ownsRecord in lib/admin-roles.ts);
  *  - two email signups, a Feed draft, a blog draft, an SOP draft, a deck draft, a cohort and a project event: one of
@@ -38,9 +40,6 @@ export const WALK_PARTNER_LISTS = [
   { slug: "seed-example-angels", name: "[Staging] Example Angels Network" },
   { slug: "seed-sample-founders", name: "[Staging] Sample Founders Circle" },
 ] as const
-
-/** The member the walkthrough promotes: unpromoted at every seed, so the journey can promote it again. */
-export const WALK_MEMBER_TO_PROMOTE = "seed-walk-member-4"
 
 export function buildWalkthroughSeed(opts: { now?: Date } = {}): SeedDoc[] {
   const now = opts.now ?? new Date()
@@ -75,7 +74,7 @@ export function buildWalkthroughSeed(opts: { now?: Date } = {}): SeedDoc[] {
     }),
     member("seed-walk-member-2", angels, "Parker", "Sample", "parker@example.com"),
     member("seed-walk-member-3", founders, "Rowan", "Placeholder", "rowan@example.com", { promotedLeadId: partnerLeadId, promotedAt: iso }),
-    member(WALK_MEMBER_TO_PROMOTE, founders, "Emery", "Example", "emery@example.com"),
+    member("seed-walk-member-4", founders, "Emery", "Example", "emery@example.com"),
   ]
 
   // ── Leads: the partner lead (cold, so US, as the cold gate requires) and one open lead per narrow role ───────────────
