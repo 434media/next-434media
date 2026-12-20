@@ -45,9 +45,10 @@ export async function readBundledFont(face: string, dir = FONTS_DIR): Promise<{ 
   if (!files) return []
   return Promise.all(files.map(async f => {
     // `dir` is a parameter (tests pass their own), so the build cannot see which files this reads and would copy the
-    // whole project into the download route. It is told to skip this read instead; next.config.ts already includes
-    // fonts/open/** for that route, and every file in BUNDLED_FONTS is under it.
-    const data = await readFile(/* turbopackIgnore: true */ path.join(dir, face, f.file))
+    // whole project into the download route. It is told to skip the path and the read instead; next.config.ts already
+    // includes fonts/open/** for that route, and every file in BUNDLED_FONTS is under it.
+    const file = path.join(/* turbopackIgnore: true */ dir, face, f.file)
+    const data = await readFile(/* turbopackIgnore: true */ file)
     if (data.length !== f.bytes || createHash("sha256").update(data).digest("hex") !== f.sha256) throw new Error(`Bundled font file changed: ${face}/${f.file}`)
     return { file: f.file, data }
   }))
