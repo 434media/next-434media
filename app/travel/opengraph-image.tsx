@@ -22,12 +22,11 @@ export const alt = "Production travel itinerary — access required"
 export const size = { width: 1200, height: 630 }
 export const contentType = "image/png"
 
-const fontPath = (file: string) => path.join(process.cwd(), "fonts", file)
-
 export default async function TravelOpengraphImage() {
+  // Paths written out in full, so the build copies only these files into this route (see lib/og/card.tsx).
   const [geist600, geist800] = await Promise.all([
-    readFile(fontPath("Geist-SemiBold.otf")),
-    readFile(fontPath("Geist-ExtraBold.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-SemiBold.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-ExtraBold.otf")),
   ])
 
   return new ImageResponse(

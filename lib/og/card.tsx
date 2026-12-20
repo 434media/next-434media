@@ -30,16 +30,15 @@ const LOGO_WIDTH = 264
 // The lockup's own ratio: viewBox 1720.77 × 150.75.
 const LOGO_HEIGHT = Math.round((LOGO_WIDTH * 150.75) / 1720.7695)
 
-const fontPath = (file: string) => path.join(process.cwd(), "fonts", file)
-const assetPath = (file: string) => path.join(process.cwd(), "public", file)
-
 let assets: Promise<{ fonts: Buffer[]; logo: string }> | null = null
 function loadAssets() {
+  // Each path is written out in full so the build copies exactly these four files into the routes that draw a card.
+  // A path built from a variable makes the tracer copy the whole folder instead: all of public/, hero videos included.
   assets ??= Promise.all([
-    readFile(fontPath("Geist-Regular.otf")),
-    readFile(fontPath("Geist-SemiBold.otf")),
-    readFile(fontPath("Geist-ExtraBold.otf")),
-    readFile(assetPath("brand/434-primary-dark.svg")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-Regular.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-SemiBold.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-ExtraBold.otf")),
+    readFile(path.join(process.cwd(), "public", "brand", "434-primary-dark.svg")),
   ]).then(([g400, g600, g800, svg]) => ({
     fonts: [g400, g600, g800],
     logo: `data:image/svg+xml;base64,${svg.toString("base64")}`,
