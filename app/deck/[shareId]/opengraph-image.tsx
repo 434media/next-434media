@@ -9,8 +9,6 @@ export const alt = "434 Media sales deck"
 export const size = { width: 1200, height: 630 }
 export const contentType = "image/png"
 
-const fontPath = (file: string) => path.join(process.cwd(), "fonts", file)
-
 /** Smallest the deck name is set: 60 characters of Menda's widest letters (W, M) fit in three lines at 36px. */
 const TITLE_MIN_SIZE = 36
 
@@ -19,9 +17,10 @@ export default async function DeckOgImage({ params }: { params: Promise<{ shareI
   const deck = await getDeckByShareId(shareId).catch(() => null)
   const title = deck && deck.status === "published" ? deck.name : "Sales Deck"
 
+  // Paths written out in full, so the build copies only these files into this route (see lib/og/card.tsx).
   const [menda, geist400] = await Promise.all([
-    readFile(fontPath("Menda-Black.otf")),
-    readFile(fontPath("Geist-Regular.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Menda-Black.otf")),
+    readFile(path.join(process.cwd(), "fonts", "Geist-Regular.otf")),
   ])
 
   // Menda is wide: at a fixed 84px a 60-character name ran to six lines and
