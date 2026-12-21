@@ -15,6 +15,9 @@
  * Protocol API secrets → Create. Store the secret as an env var. The
  * measurement_id (G-XXXXXXXXXX) is on the same Data Streams page.
  *
+ * Production only (TSK-143): previews run on test data, so a preview, a local
+ * run or an unset VERCEL_ENV sends no real event, whatever settings it holds.
+ *
  * Spec: https://developers.google.com/analytics/devguides/collection/protocol/ga4
  */
 
@@ -22,7 +25,8 @@ import { createHash } from "node:crypto"
 
 const GA4_ENDPOINT = "https://www.google-analytics.com/mp/collect"
 // Optional debug endpoint — POSTs return validation errors, won't show in
-// the GA4 UI. Use for local dev only by setting GA4_MP_DEBUG=1.
+// the GA4 UI. Use for local dev only by setting GA4_MP_DEBUG=1. It is the one
+// request allowed off Production, because no event is recorded there.
 const GA4_DEBUG_ENDPOINT = "https://www.google-analytics.com/debug/mp/collect"
 
 export interface MeasurementProtocolEvent {
@@ -78,8 +82,11 @@ function getCredentials(propertyKey: string): { measurementId: string; apiSecret
 /**
  * Send one or more events to GA4 via Measurement Protocol.
  *
- * Fire-and-forget: never throws, never blocks the caller. If the GA4 env vars
- * aren't configured, returns silently — same shape as Resend in `lib/resend.ts`.
+ * Fire-and-forget: never throws, never blocks the caller. Two cases send nothing:
+ *   - Not Production (VERCEL_ENV is anything else, or unset) and GA4_MP_DEBUG is
+ *     not "1": logs one info line, so a preview's log shows the event was held.
+ *   - The GA4 env vars aren't configured: returns silently, same shape as Resend
+ *     in `lib/resend.ts`.
  * The whole point is that CRM operations stay correct even if analytics is down.
  */
 export async function sendMeasurementProtocolEvents(
@@ -87,14 +94,19 @@ export async function sendMeasurementProtocolEvents(
   options: SendOptions = {},
 ): Promise<{ ok: boolean; reason?: string }> {
   const propertyKey = options.propertyKey ?? "MAIN"
+  const useDebug = process.env.GA4_MP_DEBUG === "1"
+  if (process.env.VERCEL_ENV !== "production" && !useDebug) {
+    console.info(`[GA4 MP] ${propertyKey}: event not sent (not Production)`)
+    return { ok: false, reason: "Not Production" }
+  }
+
   const creds = getCredentials(propertyKey)
   if (!creds) {
-    // No env vars set — no-op. This is the expected path until the user
-    // configures Measurement Protocol secrets per property in Vercel.
+    // No env vars set — no-op, with no log line. This is the expected path until
+    // the user configures Measurement Protocol secrets per property in Vercel.
     return { ok: false, reason: `No GA4 MP credentials for property "${propertyKey}"` }
   }
 
-  const useDebug = process.env.GA4_MP_DEBUG === "1"
   const url = `${useDebug ? GA4_DEBUG_ENDPOINT : GA4_ENDPOINT}?measurement_id=${encodeURIComponent(creds.measurementId)}&api_secret=${encodeURIComponent(creds.apiSecret)}`
 
   try {

@@ -9,6 +9,8 @@
  * - M1: the 1:1 outreach fails closed on an unreadable consent read, and its opt-out override never passes a hard
  *   bounce or a complaint (lib/outbound-gates.ts outreachConsentDecision).
  *
+ * And TSK-143: server-side GA4 events are sent from Production only (lib/ga4-measurement-protocol.ts).
+ *
  * Each source check reads the code as committed, so a path that drops its gate fails here.
  */
 import { test } from "node:test"
@@ -20,6 +22,7 @@ import { HARD_SUPPRESSIONS, SendsStoppedError, assertSendsRunning, consentDecisi
 import { resendEventSuppressions } from "../resend-suppression"
 import { LEAD_SOURCES, promoteSourceOptions, resolvePromoteSource } from "../promote-source"
 import { coldOutreachGateForLead } from "../prospecting/scorer"
+import { sendMeasurementProtocolEvents } from "../ga4-measurement-protocol"
 import type { Lead } from "../../types/crm-types"
 
 const ROOT = join(__dirname, "..", "..")
@@ -194,4 +197,67 @@ test("M1: send-outreach decides consent with outreachConsentDecision and keeps n
   assert.doesNotMatch(route, /consent lookup failed for/)
   assert.match(route, /lookupFailed: mc\.lookupFailed/)
   assert.match(src("lib/firestore-suppression.ts"), /export async function suppressionReason\(/)
+})
+
+// ── TSK-143 ──
+
+/** Sends one invented event with made-up credentials and a fake fetch, in the environment given; nothing reaches Google. */
+async function sendGa4(env: { VERCEL_ENV?: string; GA4_MP_DEBUG?: string }) {
+  const settings: Record<string, string | undefined> = {
+    VERCEL_ENV: undefined,
+    GA4_MP_DEBUG: undefined,
+    GA4_MEASUREMENT_ID_MAIN: "G-INVENTED",
+    GA4_MEASUREMENT_PROTOCOL_SECRET_MAIN: "made-up-secret",
+    ...env,
+  }
+  const before = Object.fromEntries(Object.keys(settings).map((k) => [k, process.env[k]]))
+  const apply = (values: Record<string, string | undefined>) => {
+    for (const [k, v] of Object.entries(values)) {
+      if (v === undefined) delete process.env[k]
+      else process.env[k] = v
+    }
+  }
+  const realFetch = globalThis.fetch
+  const realInfo = console.info
+  const requests: { method?: string; endpoint: string }[] = []
+  const logged: string[] = []
+  apply(settings)
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = new URL(String(input))
+    requests.push({ method: init?.method, endpoint: url.origin + url.pathname })
+    return url.pathname.startsWith("/debug/") ? new Response("{}", { status: 200 }) : new Response(null, { status: 204 })
+  }) as typeof fetch
+  console.info = (...args: unknown[]) => void logged.push(args.join(" "))
+  try {
+    const result = await sendMeasurementProtocolEvents({ client_id: "invented", events: [{ name: "lead_capture" }] })
+    return { result, requests, logged }
+  } finally {
+    globalThis.fetch = realFetch
+    console.info = realInfo
+    apply(before)
+  }
+}
+
+for (const [where, VERCEL_ENV] of [["preview", "preview"], ["development", "development"], ["an unset VERCEL_ENV", undefined]] as const) {
+  test(`TSK-143: ${where} sends no GA4 event, and logs one line saying so`, async () => {
+    const { result, requests, logged } = await sendGa4({ VERCEL_ENV })
+    assert.deepEqual(requests, [])
+    assert.deepEqual(result, { ok: false, reason: "Not Production" })
+    assert.equal(logged.length, 1)
+    assert.match(logged[0], /not sent.*not Production/)
+    assert.doesNotMatch(logged[0], /G-INVENTED|made-up-secret/)
+  })
+}
+
+test("TSK-143: Production sends exactly one GA4 request, to the real endpoint", async () => {
+  const { result, requests, logged } = await sendGa4({ VERCEL_ENV: "production" })
+  assert.deepEqual(requests, [{ method: "POST", endpoint: "https://www.google-analytics.com/mp/collect" }])
+  assert.deepEqual(result, { ok: true })
+  assert.deepEqual(logged, [])
+})
+
+test("TSK-143: GA4_MP_DEBUG=1 off Production reaches Google's validation endpoint only", async () => {
+  const { result, requests } = await sendGa4({ VERCEL_ENV: "preview", GA4_MP_DEBUG: "1" })
+  assert.deepEqual(requests, [{ method: "POST", endpoint: "https://www.google-analytics.com/debug/mp/collect" }])
+  assert.deepEqual(result, { ok: true })
 })
