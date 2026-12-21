@@ -39,13 +39,18 @@ function skip(email: string, reason: string): MailchimpIntent {
 // email_signups `source` (lowercased) → canonical brand. Unknown sources fall
 // back to the parent 434media brand. VemosVamos sign-ups store "VemosVamos" in
 // both stores (the public route, and the vemosvamos named DB's
-// newsletter_signups normalized at read time; founder, 2026-12-09).
+// newsletter_signups normalized at read time; founder, 2026-12-09). DigitalCanvas (The Feed's form), AMPD, Salute and
+// MilCity are the values app/api/public/email-signup accepts (founder, 2026-12-21, TSK-148).
 const SIGNUP_SOURCE_TO_BRAND: Record<string, Brand> = {
   "434media": "434media",
   sdoh: "sdoh",
   txmx: "txmx",
   aim: "aim",
   vemosvamos: "vemosvamos",
+  digitalcanvas: "digitalcanvas",
+  ampd: "ampd",
+  salute: "salute",
+  milcity: "milcity",
 }
 
 /**
