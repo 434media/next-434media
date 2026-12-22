@@ -104,6 +104,35 @@ export function organizationNameKey(name: unknown): string {
     .trim()
 }
 
+const NAME_SUFFIX = /\b(jr|sr|ii|iii|iv|md|phd|esq|mba|cpa)\b/g
+
+/**
+ * Keys a person's name can be matched on: accents, case, punctuation and suffixes folded, and "Last, First" also read
+ * as "First Last". A single word is no key (it would match anyone with that first name), so the list may be empty.
+ */
+export function personNameKeys(name: unknown): string[] {
+  if (typeof name !== "string" || name.includes("@")) return []
+  const fold = (s: string) =>
+    s
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, " ")
+      .replace(NAME_SUFFIX, " ")
+      .replace(/\s+/g, " ")
+      .trim()
+  const forms = [fold(name)]
+  const [last, first, ...rest] = name.split(",")
+  if (first !== undefined && !rest.length && fold(first)) forms.push(fold(`${first} ${last}`))
+  return Array.from(new Set(forms.filter((k) => k.includes(" "))))
+}
+
+/** A phone number's last ten digits, or "" when it holds fewer. */
+export function phoneKey(phone: unknown): string {
+  const digits = typeof phone === "string" ? phone.replace(/\D/g, "") : ""
+  return digits.length >= 10 ? digits.slice(-10) : ""
+}
+
 /** The Person in `people` holding this email, if any. Merged-away records never match. */
 export function matchPerson<T extends { emails: string[]; merged_into?: string }>(
   people: T[],

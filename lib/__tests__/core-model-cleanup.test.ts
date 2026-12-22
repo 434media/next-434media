@@ -2,6 +2,8 @@
  * Offline. The Cleanup classifier (TSK-117; lib/core-model/cleanup.ts), on invented records. Every name and address
  * here is made up.
  *   1. each tie keeps a person on its own, and a person with none moves, as `personal` or `not-tied`;
+ *   1b. a phone contact with no work email stays when a full name or phone number matches a record; a first name or a
+ *      short number never matches;
  *   2. two-way mail counts only both ways, inside 12 months, and never from a broadcast;
  *   3. the stage rule keeps a lead or customer, and the counts say when it is the only tie;
  *   4. organizations: own, set up, named, mailed both ways, linked to a staying person, or on a staying person's
@@ -15,6 +17,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Activity, Affiliation, Organization, Person } from "../../types/core-model"
 import { classifyCleanup, countOf, countsLine, notesLikeName, twoWayFromActivities, type CleanupSources } from "../core-model/cleanup"
+import { personNameKeys, phoneKey } from "../core-model/identity"
 
 const NOW = "2026-12-15T15:00:00.000Z"
 const OLD = "2025-11-01T15:00:00.000Z"
@@ -118,6 +121,29 @@ test("1. each tie keeps a person; a person with none moves", () => {
   assert.equal(decisionOf(plan, "agent-added")?.decision, "move", "an agent's add is not a person's add")
   assert.deepEqual(plan.counts.people, { stored: 11, stay: 8, move: 3, move_personal: 1, move_business: 2 })
   assert.equal(plan.counts.people_ties.task, 2)
+})
+
+test("1b. a phone contact with no work email stays on a matching full name or phone number", () => {
+  const people = [
+    person("by-name", [], { name: "Zoë Sample-Tester" }),
+    person("other-email", ["home@example.test"], { name: "Quill Placeholder Jr." }),
+    person("by-phone", [], { name: "Q", phones: ["+1 (210) 555-0142"] }),
+    person("last-first", [], { name: "Avery Mockname" }),
+    person("first-only", [], { name: "Avery" }),
+    person("short-phone", [], { name: "Front Desk Nobody", phones: ["555-0142"] }),
+    person("stranger", [], { name: "Wren Unlisted", phones: ["210-555-0199"] }),
+  ]
+  const plan = classifyCleanup(view(people), {
+    ...NONE,
+    matchNames: ["zoe sample tester", "Quill Placeholder", "Mockname, Avery", "Avery", "", " "],
+    matchPhones: ["210.555.0142", "555-0142", ""],
+  }, NOW)
+  for (const id of ["by-name", "other-email", "by-phone", "last-first"]) assert.deepEqual(decisionOf(plan, id)?.ties, ["match"], id)
+  for (const id of ["first-only", "short-phone", "stranger"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
+  assert.equal(plan.counts.people_ties.match, 4)
+  assert.match(countsLine(plan.counts), /Kept by: match 4\./)
+  assert.deepEqual(personNameKeys("someone@example.test"), [], "an address is not a name")
+  assert.equal(phoneKey(undefined), "")
 })
 
 test("2. two-way mail: both ways, inside 12 months, never a broadcast", () => {

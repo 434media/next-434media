@@ -13,6 +13,9 @@
 //   consent  email consent granted and not withdrawn (E);
 //   team     a teammate: a 434media.com address, a team member or a sales rep (F);
 //   hand     added by a person, not by the phone import or an agent (G);
+//   match    the same full name or phone number as a lead, client or project contact, form sender, teammate or inbox
+//            correspondent (H). Many phone contacts hold no work email, so the ties above miss them. A shared name keeps
+//            a few people too many, which is the safe side;
 //   stage    a lead or a customer. A safety rule: an open lead or a client never moves. If it is the only tie, the
 //            counts say so (`stage_only`), because then a tie above is missing and the rule needs fixing first.
 // Otherwise it moves: reason `personal` for a personal contact, `not-tied` for the rest.
@@ -25,11 +28,11 @@
 // `not-tied`.
 
 import type { Activity, Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
-import { domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey } from "./identity"
+import { domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey, personNameKeys, phoneKey } from "./identity"
 import { isInLookup } from "./lookup-mark"
 
-export type PersonTie = "source" | "task" | "mail" | "project" | "consent" | "team" | "hand" | "stage"
-export const PERSON_TIES: PersonTie[] = ["source", "task", "mail", "project", "consent", "team", "hand", "stage"]
+export type PersonTie = "source" | "task" | "mail" | "project" | "consent" | "team" | "hand" | "match" | "stage"
+export const PERSON_TIES: PersonTie[] = ["source", "task", "mail", "project", "consent", "team", "hand", "match", "stage"]
 
 export type OrganizationTie = "own" | "set_up" | "named" | "mail" | "linked" | "domain"
 export const ORGANIZATION_TIES: OrganizationTie[] = ["own", "set_up", "named", "mail", "linked", "domain"]
@@ -50,6 +53,9 @@ export interface CleanupSources {
   projectEmails: Iterable<string>
   /** Tie F: teammates' addresses (team members, sales reps). 434media.com addresses count without being listed. */
   teamEmails: Iterable<string>
+  /** Tie H: names and phone numbers on the same records as ties A, D and F, and the inbox scan's names. */
+  matchNames?: Iterable<string>
+  matchPhones?: Iterable<string>
   /** Organizations a client, deal, project or task names: domains (or websites) and names. */
   namedDomains: Iterable<string>
   namedOrganizations: Iterable<string>
@@ -156,6 +162,8 @@ export function classifyCleanup(
   for (const e of lowerSet(sources.twoWayEmails, normalizeEmail)) twoWay.add(e)
   const projectEmails = lowerSet(sources.projectEmails, normalizeEmail)
   const teamEmails = lowerSet(sources.teamEmails, normalizeEmail)
+  const matchNames = new Set(Array.from(sources.matchNames ?? []).flatMap(personNameKeys))
+  const matchPhones = lowerSet(sources.matchPhones, phoneKey)
   const namedDomains = lowerSet(sources.namedDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
   const namedNames = lowerSet(sources.namedOrganizations, organizationNameKey)
   const mailDomains = lowerSet(sources.twoWayDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
@@ -191,6 +199,9 @@ export function classifyCleanup(
     if (p.consent?.email?.status === "granted") ties.push("consent")
     if (has(teamEmails) || emails.some((e) => e.endsWith("@434media.com"))) ties.push("team")
     if (!addedByMachine(p)) ties.push("hand")
+    if (personNameKeys(p.name).some((k) => matchNames.has(k)) || (p.phones ?? []).some((x) => matchPhones.has(phoneKey(x)))) {
+      ties.push("match")
+    }
     if (p.lifecycle_stage === "lead" || p.lifecycle_stage === "customer") ties.push("stage")
     const relationship = p.relationship === "personal" ? "personal" : "business"
     if (ties.length) {
