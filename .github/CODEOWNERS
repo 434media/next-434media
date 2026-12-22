@@ -189,6 +189,7 @@
 /lib/__tests__/core-model-lookup.test.ts     @434media/founder
 /lib/__tests__/core-model-cleanup.test.ts    @434media/founder
 /lib/__tests__/core-model-cleanup-add.test.ts @434media/founder
+/lib/__tests__/core-model-cleanup-batch.test.ts @434media/founder
 
 # Money
 /lib/shopify/                                @434media/founder
