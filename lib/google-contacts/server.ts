@@ -15,6 +15,7 @@ import {
   gcClientFromEnv,
   peopleRequest,
   connectionInfo,
+  grantIsReadOnly,
   type GcClient,
   type GcDeps,
   type GcTokenStore,
@@ -22,7 +23,6 @@ import {
 import { contactFromBook, PERSON_FIELDS, type GooglePerson } from "./mapping"
 import {
   runSync,
-  pendingFields,
   type ContactGroup,
   type PeopleApi,
   type PendingArrival,
@@ -30,22 +30,22 @@ import {
   type SyncResult,
   type SyncState,
   type SyncStateStore,
-  type WriteLog,
 } from "./sync"
 
 /**
  * Wiring for the Google Contacts sync: the token store, the connect state, the People API behind the client's
- * allow-list, the waiting arrivals, the sync state (with the write-back switch) and the write log. Callers are the
- * founder-only routes under app/api/admin/core/google-contacts and the cron. Production only: previews have no
- * Firestore.
+ * allow-list, the waiting arrivals and the sync state. Callers are the founder-only routes under
+ * app/api/admin/core/google-contacts and the cron. Production only (gcClientFromEnv).
  *
  * Firestore:
  *   crm_meta/google_contacts_connection          the sealed refresh token (GOOGLE_CONTACTS_TOKEN_KEY)
  *   crm_meta/google_contacts_pending/states/*    connect state: single use, ten minutes, bound to the founder
- *   crm_meta/google_contacts_sync                phase, tokens, the "434" group, `write_back` (off by default)
+ *   crm_meta/google_contacts_sync                phase and tokens
  *   crm_meta/google_contacts_lock                one run at a time
  *   crm_google_contact_arrivals/*                phone arrivals waiting for a decision, removed on any decision
- *   crm_google_contact_writes/*                  every write to Google
+ *
+ * Write-back is retired (founder, 2026-12-15, TSK-117). Its switch (`write_back` on crm_meta/google_contacts_sync) and
+ * its log (crm_google_contact_writes) stay in Firestore as records; nothing reads or writes them.
  */
 
 const META = "crm_meta"
@@ -117,32 +117,14 @@ export function peopleApi(deps: GcDeps): PeopleApi {
     async list({ pageToken, syncToken }) {
       const r = await peopleRequest<{ connections?: GooglePerson[]; nextPageToken?: string; nextSyncToken?: string }>(
         deps,
-        "GET",
         "/v1/people/me/connections",
-        { query: { personFields: PERSON_FIELDS, pageSize: "50", requestSyncToken: "true", pageToken, syncToken } },
+        { personFields: PERSON_FIELDS, pageSize: "50", requestSyncToken: "true", pageToken, syncToken },
       )
       return { connections: r.connections ?? [], nextPageToken: r.nextPageToken, nextSyncToken: r.nextSyncToken }
     },
-    async get(resourceName) {
-      return peopleRequest<GooglePerson>(deps, "GET", `/v1/${resourceName}`, { query: { personFields: PERSON_FIELDS } })
-    },
-    async update(resourceName, body, updatePersonFields) {
-      return peopleRequest<GooglePerson>(deps, "PATCH", `/v1/${resourceName}:updateContact`, {
-        query: { updatePersonFields, personFields: PERSON_FIELDS },
-        body,
-      })
-    },
     async listGroups() {
-      const r = await peopleRequest<{ contactGroups?: ContactGroup[] }>(deps, "GET", "/v1/contactGroups", {
-        query: { pageSize: "1000", groupFields: "name,groupType" },
-      })
+      const r = await peopleRequest<{ contactGroups?: ContactGroup[] }>(deps, "/v1/contactGroups", { pageSize: "1000", groupFields: "name,groupType" })
       return r.contactGroups ?? []
-    },
-    async createGroup(name) {
-      return peopleRequest<ContactGroup>(deps, "POST", "/v1/contactGroups", { body: { contactGroup: { name } } })
-    },
-    async addToGroup(group, resourceNames) {
-      await peopleRequest(deps, "POST", `/v1/${group}/members:modify`, { body: { resourceNamesToAdd: resourceNames } })
     },
   }
 }
@@ -229,14 +211,13 @@ export const pendingArrivals: PendingArrivals = {
         contact_source: a.contact_source,
         update_time: a.update_time,
         snapshot: a.book,
-        in_434_group: false,
         synced_at: new Date().toISOString(),
       },
     })
   },
 }
 
-// ── Sync state, the switch, the log and the lock ────────────────────────────────────────────────────────────────
+// ── Sync state and the lock ────────────────────────────────────────────────────────────────
 
 const stateRef = () => getDb().collection(META).doc(SYNC_STATE)
 
@@ -248,27 +229,12 @@ export const syncStateStore: SyncStateStore = {
       page_token: typeof d.page_token === "string" ? d.page_token : undefined,
       sync_token: typeof d.sync_token === "string" ? d.sync_token : undefined,
       last_synced_at: toIsoString(d.last_synced_at) || undefined,
-      group_resource_name: typeof d.group_resource_name === "string" ? d.group_resource_name : undefined,
-      // Off unless the founder switched it on: anything but `true` is off.
-      write_back: d.write_back === true,
       last_run_at: toIsoString(d.last_run_at) || undefined,
       last_result: d.last_result && typeof d.last_result === "object" ? (d.last_result as SyncResult) : undefined,
     }
   },
   async write(state) {
-    // The switch is not written by a run: only setWriteBack changes it.
-    const { write_back: _w, ...rest } = state
-    await stateRef().set(stripUndefined({ ...rest, page_token: state.page_token ?? null, sync_token: state.sync_token ?? null }), { merge: true })
-  },
-}
-
-export async function setWriteBack(on: boolean, by: string): Promise<void> {
-  await stateRef().set({ write_back: on, write_back_changed_by: by, write_back_changed_at: new Date().toISOString() }, { merge: true })
-}
-
-const writeLog: WriteLog = {
-  async record(entry) {
-    await getDb().collection(CRM_COLLECTIONS.GOOGLE_CONTACT_WRITES).add(stripUndefined({ ...entry }))
+    await stateRef().set(stripUndefined({ ...state, page_token: state.page_token ?? null, sync_token: state.sync_token ?? null }), { merge: true })
   },
 }
 
@@ -318,7 +284,6 @@ export async function runSyncNow(budgetMs = 200_000): Promise<RunOutcome> {
         people: {
           byResourceName: findPersonByResourceName,
           all: async () => (await listPeople()).filter((p) => !p.merged_into),
-          linked: async () => (await listPeople()).filter((p) => p.google && !p.merged_into),
           knownBusinessEmails: async () => {
             const view = await getCoreView()
             return new Set(view.people.filter((p) => p.relationship !== "personal").flatMap((p) => p.emails))
@@ -326,7 +291,6 @@ export async function runSyncNow(budgetMs = 200_000): Promise<RunOutcome> {
         },
         pending: pendingStore,
         state: syncStateStore,
-        log: writeLog,
         cohorts: await listIcpCohorts(),
         now: () => new Date().toISOString(),
         budgetMs,
@@ -349,29 +313,29 @@ export interface SyncStatus {
   missing: string[]
   connected: boolean
   connected_at?: string
+  /** False while the stored grant is the broader one from before TSK-117: the founder reconnects once. */
+  read_only: boolean
   phase: SyncState["phase"]
-  write_back: boolean
   last_run_at?: string
   last_result?: SyncResult
   linked: number
-  waiting_for_write_back: number
 }
 
 export async function syncStatus(): Promise<SyncStatus> {
   const setup = gcSetup()
   const state = await syncStateStore.read()
   const linked = (await listPeople()).filter((p) => p.google && !p.merged_into)
-  const info = setup.ok ? await connectionInfo(gcDeps(setup.client)) : null
+  const deps = setup.ok ? gcDeps(setup.client) : null
+  const info = deps ? await connectionInfo(deps) : null
   return {
     configured: setup.ok,
     missing: setup.ok ? [] : setup.missing,
     connected: Boolean(info),
     connected_at: info?.connectedAt,
+    read_only: deps && info ? await grantIsReadOnly(deps) : false,
     phase: state.phase,
-    write_back: state.write_back,
     last_run_at: state.last_run_at,
     last_result: state.last_result,
     linked: linked.length,
-    waiting_for_write_back: linked.filter((p) => pendingFields(p).length > 0).length,
   }
 }

@@ -7,8 +7,7 @@ export const maxDuration = 300
 
 /**
  * The Google Contacts sync, every 15 minutes: continues the one-time import, then reads changes with the sync token.
- * Writes to Google only when the founder has switched write-back on. Before the founder connects, a run only notes
- * that it is not connected.
+ * It only reads Google. Before the founder connects, a run only notes that it is not connected.
  */
 export async function GET(request: NextRequest) {
   return runCronJob("google-contacts-sync", request, async () => {
@@ -16,7 +15,7 @@ export async function GET(request: NextRequest) {
     if (out.state === "ok") {
       const r = out.result
       return {
-        message: `${r.phase}: ${r.imported} imported, ${r.linked} linked, ${r.updated} updated, ${r.arrivals} new arrivals, ${r.written} written`,
+        message: `${r.phase}: ${r.imported} imported, ${r.linked} linked, ${r.updated} updated, ${r.arrivals} new arrivals`,
         detail: { ...r },
         status: r.errors.length ? "partial" : "success",
       }

@@ -44,6 +44,12 @@ export async function findAffiliation(personId: string, organizationId: string, 
   return hit ?? null
 }
 
+/** A Person's current links, read fresh: a cached list could miss one another server instance just wrote. */
+export async function activeAffiliationsOf(personId: string): Promise<Affiliation[]> {
+  const snap = await getDb().collection(COLLECTION).where("person_id", "==", personId).get()
+  return snap.docs.map((d) => normalize(d.id, d.data())).filter((a) => a.active !== false)
+}
+
 /** Change a link's role, title or whether it is current. A link is never deleted: a move marks the old one inactive. */
 export async function updateAffiliation(id: string, patch: Partial<Pick<Affiliation, "role" | "title" | "active">>): Promise<void> {
   const update: Record<string, unknown> = { updated_at: new Date().toISOString() }

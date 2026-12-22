@@ -347,14 +347,13 @@ test("automation: a matched arrival never changes the Person's name, phones or t
 
 const book = (over: Partial<AddressBook> = {}): AddressBook => ({ ...emptyAddressBook(), name: { given: "Pat", family: "Friend" }, ...over })
 
-test("latest edit wins: a field changed on one side only takes that side, and a CRM-only change is due for write-back", () => {
+test("latest edit wins: a field changed on one side only takes that side", () => {
   const snapshot = book({ phones: [{ value: "210-555-0100", type: "mobile" }] })
   const crm = book({ phones: [{ value: "210-555-0100", type: "mobile" }], notes: "Met at AIM" })
   const google = book({ phones: [{ value: "210-555-0177", type: "mobile" }] })
   const r = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T10:00:00Z", googleUpdatedAt: "2026-11-13T09:00:00Z" })
   assert.deepEqual(r.book.phones, google.phones, "Google changed phones and the CRM did not: Google's value")
   assert.equal(r.book.notes, "Met at AIM", "the CRM changed notes and Google did not: the CRM's value")
-  assert.deepEqual(r.toGoogle, ["notes"])
   assert.deepEqual(r.changes.map((c) => [c.field, c.winner]), [["phones", "google"]])
 })
 
@@ -365,12 +364,10 @@ test("latest edit wins: both changed, the later edit wins and the overwritten va
   const googleLater = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T10:00:00Z", googleUpdatedAt: "2026-11-13T11:00:00Z" })
   assert.equal(googleLater.book.notes, "phone edit")
   assert.deepEqual(googleLater.changes, [{ field: "notes", before: "CRM edit", after: "phone edit", winner: "google" }])
-  assert.deepEqual(googleLater.toGoogle, [])
 
   const crmLater = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T12:00:00Z", googleUpdatedAt: "2026-11-13T11:00:00Z" })
   assert.equal(crmLater.book.notes, "CRM edit")
   assert.deepEqual(crmLater.changes, [{ field: "notes", before: "phone edit", after: "CRM edit", winner: "crm" }])
-  assert.deepEqual(crmLater.toGoogle, ["notes"])
 })
 
 test("latest edit wins: labels and the photo are Google's alone; equal edits on both sides are not a conflict", () => {
@@ -381,7 +378,6 @@ test("latest edit wins: labels and the photo are Google's alone; equal edits on 
   assert.deepEqual(r.book.labels, ["Business"])
   assert.equal(r.book.photo_url, "https://example.com/p.jpg")
   assert.deepEqual(r.changes, [])
-  assert.deepEqual(r.toGoogle, [])
 })
 
 test("address book: a person's CRM edit updates the book (keeping a kept phone's type), and the book gives the Person's fields", () => {

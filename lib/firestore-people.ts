@@ -72,7 +72,6 @@ function normalizeGoogle(raw: unknown): Person["google"] {
         : undefined,
     update_time: toIsoString(g.update_time) || undefined,
     snapshot: normalizeAddressBook(g.snapshot),
-    in_434_group: g.in_434_group === true,
     synced_at: toIsoString(g.synced_at),
     deleted_at: toIsoString(g.deleted_at) || undefined,
   }

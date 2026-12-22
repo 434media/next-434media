@@ -8,10 +8,10 @@
  *   3. incremental: a new phone contact waits in the inbox as personal (business when labeled); a deletion in Google
  *      deletes nothing here; an expired token resyncs, and only contacts changed since the last pass arrive;
  *   4. latest edit wins against Google, keeping the overwritten value in the activity history;
- *   5. never delete: no call can delete in Google or remove anyone from a group;
- *   6. write-back is off by default and writes nothing; switched on, it writes only to the "434" group, with the etag,
- *      re-reads on a stale etag and retries once, and logs every write;
- *   7. OAuth: the contacts scope alone, offline access, and the routes gated to the founder who is a super admin.
+ *   5. read only (TSK-117): the client makes two GETs and nothing else, so no call can create, change or delete a contact;
+ *      an edit in the CRM stays in the CRM;
+ *   6. OAuth: the read-only contacts scope alone, offline access, the broader grant from before TSK-117 flagged, and the
+ *      routes gated to the founder who is a super admin.
  *
  * Run: tsx --test lib/__tests__/google-contacts.test.ts
  */
@@ -20,27 +20,32 @@ import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Person } from "../../types/core-model"
-import { fromGooglePerson, relationshipFromLabels, toGoogleUpdate, type GooglePerson } from "../google-contacts/mapping"
+import { fromGooglePerson, relationshipFromLabels, type GooglePerson } from "../google-contacts/mapping"
 import {
   ALLOWED,
   CONTACTS_SCOPE,
+  GOOGLE_REVOKE_URL,
+  GOOGLE_TOKEN_URL,
   GcError,
   authorizeUrl,
-  isWriteCall,
+  completeConnect,
+  disconnect,
+  grantIsReadOnly,
+  peopleRequest,
   requestRefusal,
-  scopeIsContactsOnly,
+  scopeIsReadOnlyContacts,
+  type GcDeps,
+  type GcTokenRecord,
 } from "../google-contacts/client"
 import {
   runSync,
-  pendingFields,
-  writeRefusal,
   type ContactGroup,
   type PeopleApi,
   type PendingArrival,
   type PendingStore,
   type SyncState,
-  type WriteLogEntry,
 } from "../google-contacts/sync"
+import { sealJson } from "../quickbooks"
 import { AT, MemoryStore } from "./helpers/core-memory-store"
 
 const ROOT = join(__dirname, "..", "..")
@@ -48,7 +53,6 @@ const read = (p: string) => readFileSync(join(ROOT, p), "utf-8")
 
 const BUSINESS_GROUP = "contactGroups/biz1"
 const FAMILY_GROUP = "contactGroups/fam1"
-const CRM_GROUP = "contactGroups/crm434"
 
 function gp(id: string, over: Partial<GooglePerson> & { updateTime?: string } = {}): GooglePerson {
   const { updateTime, ...rest } = over
@@ -95,14 +99,12 @@ class FakeApi implements PeopleApi {
   pages: Array<{ connections: GooglePerson[]; nextPageToken?: string; nextSyncToken?: string }> = []
   syncPages: Array<{ connections: GooglePerson[]; nextPageToken?: string; nextSyncToken?: string }> = []
   expireSyncToken = false
-  contacts = new Map<string, GooglePerson>()
   groups: ContactGroup[] = [
     { resourceName: BUSINESS_GROUP, name: "Business", groupType: "USER_CONTACT_GROUP" },
     { resourceName: FAMILY_GROUP, name: "Family", groupType: "USER_CONTACT_GROUP" },
     { resourceName: "contactGroups/myContacts", name: "myContacts", groupType: "SYSTEM_CONTACT_GROUP" },
   ]
   calls: string[] = []
-  staleOnce = new Set<string>()
   async list(opts: { pageToken?: string; syncToken?: string }) {
     this.calls.push(`list ${opts.syncToken ? "sync" : "full"} ${opts.pageToken ?? ""}`.trim())
     if (opts.syncToken) {
@@ -114,40 +116,9 @@ class FakeApi implements PeopleApi {
     }
     return this.pages.shift() ?? { connections: [], nextSyncToken: "sync-x" }
   }
-  async get(rn: string) {
-    this.calls.push(`get ${rn}`)
-    return this.contacts.get(rn) as GooglePerson
-  }
-  async update(rn: string, body: Record<string, unknown>, fields: string) {
-    this.calls.push(`update ${rn} ${fields} etag=${String(body.etag)}`)
-    if (this.staleOnce.has(rn)) {
-      this.staleOnce.delete(rn)
-      throw new GcError("stale", "stale_etag", false, 400)
-    }
-    const cur = this.contacts.get(rn) ?? gp(rn.replace("people/c", ""))
-    const next = { ...cur, ...body, etag: `${cur.etag}+` }
-    this.contacts.set(rn, next)
-    return next
-  }
   async listGroups() {
     this.calls.push("listGroups")
     return this.groups
-  }
-  async createGroup(name: string) {
-    this.calls.push(`createGroup ${name}`)
-    const g = { resourceName: CRM_GROUP, name, groupType: "USER_CONTACT_GROUP" }
-    this.groups.push(g)
-    return g
-  }
-  async addToGroup(group: string, rns: string[]) {
-    this.calls.push(`addToGroup ${group} ${rns.length}`)
-    for (const rn of rns) {
-      const c = this.contacts.get(rn)
-      if (c) c.memberships = [...((c.memberships as unknown[]) ?? []), { contactGroupMembership: { contactGroupResourceName: group } }]
-    }
-  }
-  writes() {
-    return this.calls.filter((c) => /^(update|createGroup|addToGroup)/.test(c))
   }
 }
 
@@ -168,8 +139,7 @@ function harness(state: Partial<SyncState> = {}) {
   const store = new MemoryStore()
   const api = new FakeApi()
   const pending = new MemoryPending()
-  const log: WriteLogEntry[] = []
-  let st: SyncState = { phase: "import", write_back: false, ...state }
+  let st: SyncState = { phase: "import", ...state }
   const knownBusiness = new Set<string>()
   let clock = Date.parse("2026-11-13T12:00:00Z")
   const deps = {
@@ -182,13 +152,7 @@ function harness(state: Partial<SyncState> = {}) {
         return { ...st }
       },
       async write(s: SyncState) {
-        // As the Firestore store: a run never writes the switch.
-        st = { ...s, write_back: st.write_back }
-      },
-    },
-    log: {
-      async record(e: WriteLogEntry) {
-        log.push(e)
+        st = { ...s }
       },
     },
     people: {
@@ -197,9 +161,6 @@ function harness(state: Partial<SyncState> = {}) {
       },
       async all() {
         return [...store.people.values()].filter((p) => !p.merged_into)
-      },
-      async linked() {
-        return [...store.people.values()].filter((p) => p.google)
       },
       async knownBusinessEmails() {
         return knownBusiness
@@ -214,13 +175,9 @@ function harness(state: Partial<SyncState> = {}) {
     store,
     api,
     pending,
-    log,
     deps,
     knownBusiness,
     state: () => st,
-    setWriteBack: (on: boolean) => {
-      st = { ...st, write_back: on }
-    },
     person: (rn: string) => [...store.people.values()].find((p) => p.google?.resource_name === rn) as Person,
   }
 }
@@ -256,18 +213,6 @@ test("mapping: personal unless labeled Business (any case); system groups are no
   assert.equal(relationshipFromLabels(["business "]), "business")
   assert.equal(relationshipFromLabels(["Family"]), "personal")
   assert.equal(relationshipFromLabels([]), "personal")
-})
-
-test("mapping: an update sends the etag and the contact source, and names only the fields it changes", () => {
-  const m = fromGooglePerson(FULL, GROUP_NAMES)
-  const { body, updatePersonFields } = toGoogleUpdate(m.book, ["notes", "phones"], { resource_name: m.resource_name, etag: m.etag, contact_source: m.contact_source })
-  assert.equal(updatePersonFields, "biographies,phoneNumbers")
-  assert.equal(body.etag, "etag-100-1")
-  assert.deepEqual(body.metadata, { sources: [{ type: "CONTACT", id: "100", etag: "src-100-1" }] })
-  assert.deepEqual(body.biographies, [{ value: "Prefers text.", contentType: "TEXT_PLAIN" }])
-  assert.equal(body.names, undefined)
-  assert.equal(body.memberships, undefined, "labels are never written")
-  assert.equal(body.photos, undefined, "the photo is never written")
 })
 
 // ── 2. Import ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -389,7 +334,6 @@ test("incremental: a deletion in Google deletes nothing here: the Person is kept
   assert.ok(kept, "the Person still exists")
   assert.ok(kept.google?.deleted_at)
   assert.equal(h.pending.map.has("people/c501"), false)
-  assert.deepEqual(h.api.writes(), [])
 })
 
 test("incremental: an expired sync token means a full resync, and only contacts changed since the last pass arrive", async () => {
@@ -448,116 +392,160 @@ test("latest edit wins: a CRM edit made after the phone's keeps the CRM value an
   await runSync(h.deps)
   const after = h.person("people/c710")
   assert.equal(after.address_book?.notes, "CRM edit")
-  assert.deepEqual(pendingFields(after), ["notes"], "due to be written back")
   const history = [...h.store.activities.values()].find((a) => a.type === "address_book_change")
   assert.deepEqual(history?.change, [{ field: "notes", before: "phone edit", after: "CRM edit", winner: "crm" }])
 })
 
-// ── 5. Never delete ─────────────────────────────────────────────────────────────────────────────────────────────
+// ── 5. Read only (TSK-117) ──────────────────────────────────────────────────────────────────────────────────────
 
-test("never delete: the allow-list has no delete; delete calls and group removals are refused", () => {
-  assert.equal(ALLOWED.some((r) => (r.method as string) === "DELETE"), false)
-  assert.ok(requestRefusal("DELETE", "/v1/people/c1:deleteContact"))
-  assert.ok(requestRefusal("POST", "/v1/people:batchDeleteContacts"))
-  assert.ok(requestRefusal("DELETE", "/v1/people/c1:deleteContactPhoto"))
-  assert.ok(requestRefusal("DELETE", "/v1/contactGroups/abc"))
-  assert.ok(requestRefusal("POST", "/v1/people:batchCreateContacts"), "the sync never creates contacts in Google either")
-  assert.ok(requestRefusal("POST", "/v1/contactGroups/abc/members:modify", { resourceNamesToRemove: ["people/c1"] }))
-  assert.equal(requestRefusal("POST", "/v1/contactGroups/abc/members:modify", { resourceNamesToAdd: ["people/c1"] }), null)
-  assert.equal(requestRefusal("PATCH", "/v1/people/c1:updateContact"), null)
-  assert.equal(isWriteCall("GET", "/v1/people/me/connections"), false)
-  assert.equal(isWriteCall("PATCH", "/v1/people/c1:updateContact"), true)
-  const client = read("lib/google-contacts/client.ts")
-  assert.doesNotMatch(client, /method:\s*"DELETE"|deleteContact"|batchDelete"/)
-  assert.doesNotMatch(read("lib/google-contacts/sync.ts"), /resourceNamesToRemove|\.delete\(/)
-})
+const KEY = Buffer.alloc(32, 7)
+/** What the connection held before TSK-117: read and write. */
+const BROAD_SCOPE = "https://www.googleapis.com/auth/contacts"
 
-// ── 6. Write-back ───────────────────────────────────────────────────────────────────────────────────────────────
-
-async function importedWithCrmEdit(h: ReturnType<typeof harness>) {
-  h.api.contacts.set("people/c800", gp("800", { biographies: [{ value: "original" }] }))
-  h.api.pages = [{ connections: [h.api.contacts.get("people/c800")!], nextSyncToken: "s1" }]
-  await runSync(h.deps)
-  const p = h.person("people/c800")
-  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, notes: "CRM edit" }, address_book_edited_at: "2026-11-13T12:30:00Z" })
-  return p
+/** A connection with a stored grant, and a fake Google that records every request it gets. */
+function connection(scope: string | null, answer: (url: string, init: RequestInit) => { status?: number; body?: unknown } = () => ({ body: {} })) {
+  const sent: Array<{ method: string; url: string }> = []
+  let record: GcTokenRecord | null =
+    scope === null
+      ? null
+      : { version: 1, sealed: sealJson(KEY, { accessToken: "at", refreshToken: "rt", expiresAt: 9e15, scope }), connectedBy: "f@example.com", connectedAt: AT }
+  const deps: GcDeps = {
+    client: { clientId: "client.apps.example", clientSecret: "secret", redirectUri: "https://www.434media.com/cb", tokenKey: KEY },
+    store: {
+      async read() {
+        return record
+      },
+      async write(_expected, next) {
+        record = next
+        return true
+      },
+      async remove() {
+        record = null
+      },
+    },
+    fetcher: (async (url: string | URL, init: RequestInit = {}) => {
+      sent.push({ method: init.method ?? "GET", url: String(url) })
+      const { status = 200, body = {} } = answer(String(url), init)
+      return new Response(JSON.stringify(body), { status })
+    }) as typeof fetch,
+    nowMs: () => Date.parse(AT),
+    log: () => {},
+  }
+  return { deps, sent, stored: () => record, setStored: (r: GcTokenRecord | null) => void (record = r) }
 }
 
-test("write-back: off by default; with edits waiting, nothing is written to Google and nothing joins a group", async () => {
-  const h = harness()
-  assert.equal(h.state().write_back, false)
-  await importedWithCrmEdit(h)
-  const r = await runSync(h.deps)
-  assert.equal(r.waiting_for_write_back, 1)
-  assert.deepEqual(h.api.writes(), [])
-  assert.deepEqual(h.log, [])
-  assert.equal(writeRefusal(h.person("people/c800"), { write_back: false }), "write_back_off")
-})
-
-test("write-back: a run never turns the switch on; only the founder's switch does", async () => {
-  const h = harness()
-  await runSync(h.deps)
-  assert.equal(h.state().write_back, false)
-  assert.match(read("lib/google-contacts/server.ts"), /write_back: d\.write_back === true/)
-  assert.match(read("lib/google-contacts/server.ts"), /const \{ write_back: _w, \.\.\.rest \} = state/)
-})
-
-test("write-back: on, it claims the 434 group (add only), writes with the etag, and logs every write", async () => {
-  const h = harness()
-  await importedWithCrmEdit(h)
-  h.setWriteBack(true)
-  const r = await runSync(h.deps)
-  assert.equal(r.written, 1)
-  assert.deepEqual(h.api.writes(), ["createGroup 434", `addToGroup ${CRM_GROUP} 1`, "update people/c800 biographies etag=etag-800-1"])
-  assert.deepEqual(h.log.map((e) => [e.op, e.outcome]), [["create_group", "ok"], ["add_to_group", "ok"], ["update_contact", "ok"]])
-  const after = h.person("people/c800")
-  assert.equal(after.google?.in_434_group, true)
-  assert.deepEqual(pendingFields(after), [], "the copies agree after the write")
-  assert.deepEqual(h.api.contacts.get("people/c800")?.biographies, [{ value: "CRM edit", contentType: "TEXT_PLAIN" }])
-})
-
-test("write-back: only to contacts in the 434 group", () => {
-  const p = { google: { resource_name: "people/c1", etag: "e", snapshot: {} as never, in_434_group: false, synced_at: AT } } as unknown as Person
-  assert.equal(writeRefusal(p, { write_back: true }), "not_in_434_group")
-  assert.equal(writeRefusal({ ...p, google: { ...p.google!, in_434_group: true } }, { write_back: true }), null)
-  assert.equal(writeRefusal({ ...p, google: { ...p.google!, in_434_group: true, deleted_at: AT } }, { write_back: true }), "not_linked")
-})
-
-test("write-back: a stale etag is refused by Google; the sync re-reads, applies latest edit wins and retries once", async () => {
-  const h = harness()
-  await importedWithCrmEdit(h)
-  h.setWriteBack(true)
-  // The phone edited a different field meanwhile: both edits survive.
-  h.api.contacts.set(
-    "people/c800",
-    gp("800", { biographies: [{ value: "original" }], nicknames: [{ value: "Gee" }], etag: "etag-800-2", updateTime: "2026-11-13T12:40:00Z" }),
+test("read only: the client allows two reads and refuses every call that could change a contact or a group", () => {
+  assert.deepEqual(
+    ALLOWED.map((r) => r.method),
+    ["GET", "GET"],
   )
-  h.api.staleOnce.add("people/c800")
-  const r = await runSync(h.deps)
-  assert.equal(r.stale_retries, 1)
-  assert.equal(r.written, 1)
-  const updates = h.api.calls.filter((c) => c.startsWith("update"))
-  assert.equal(updates.length, 2)
-  assert.ok(h.api.calls.includes("get people/c800"))
-  assert.match(updates[1], /etag=etag-800-2/, "the retry sends the fresh etag")
-  assert.deepEqual(h.log.filter((e) => e.op === "update_contact").map((e) => e.outcome), ["stale_etag", "ok"])
-  const after = h.person("people/c800")
-  assert.deepEqual(after.address_book?.nicknames, ["Gee"])
-  assert.equal(after.address_book?.notes, "CRM edit")
+  assert.equal(requestRefusal("GET", "/v1/people/me/connections"), null)
+  assert.equal(requestRefusal("GET", "/v1/contactGroups"), null)
+  for (const [method, path] of [
+    ["PATCH", "/v1/people/c1:updateContact"],
+    ["POST", "/v1/people:createContact"],
+    ["POST", "/v1/people:batchCreateContacts"],
+    ["POST", "/v1/people:batchUpdateContacts"],
+    ["POST", "/v1/people:batchDeleteContacts"],
+    ["DELETE", "/v1/people/c1:deleteContact"],
+    ["PATCH", "/v1/people/c1:updateContactPhoto"],
+    ["DELETE", "/v1/people/c1:deleteContactPhoto"],
+    ["POST", "/v1/contactGroups"],
+    ["PUT", "/v1/contactGroups/abc"],
+    ["DELETE", "/v1/contactGroups/abc"],
+    ["POST", "/v1/contactGroups/abc/members:modify"],
+    ["POST", "/v1/people/me/connections"],
+    ["GET", "/v1/people/c1"],
+  ]) {
+    assert.ok(requestRefusal(method, path), `${method} ${path}`)
+  }
 })
 
-// ── 7. OAuth and the gate ───────────────────────────────────────────────────────────────────────────────────────
+test("read only: a People API request is always a GET, and one outside the two reads never leaves", async () => {
+  const c = connection(CONTACTS_SCOPE)
+  await peopleRequest(c.deps, "/v1/people/me/connections", { pageSize: "50" })
+  await peopleRequest(c.deps, "/v1/contactGroups")
+  assert.deepEqual(c.sent.map((r) => r.method), ["GET", "GET"])
+  await assert.rejects(peopleRequest(c.deps, "/v1/people/c1:updateContact"), (e: unknown) => e instanceof GcError && e.code === "refused")
+  assert.equal(c.sent.length, 2, "refused before anything was sent")
+})
 
-test("oauth: the contacts scope alone, offline access, consent prompt; a broader grant is refused", () => {
+test("read only: no code in the sync names a call that writes to Google, and no route switches one on", () => {
+  for (const f of ["client.ts", "sync.ts", "server.ts", "mapping.ts"]) {
+    const src = read(`lib/google-contacts/${f}`)
+    assert.doesNotMatch(src, /updateContact|createContact|deleteContact|batchCreate|batchUpdate|batchDelete|members:modify|resourceNamesTo/, f)
+    assert.doesNotMatch(src, /method:\s*"(PATCH|PUT|DELETE)"/, f)
+  }
+  assert.doesNotMatch(read("app/api/admin/core/google-contacts/route.ts"), /export async function (PATCH|POST|PUT)/)
+})
+
+test("read only: an edit in the CRM stays in the CRM, and a run only reads", async () => {
+  const h = harness()
+  h.api.pages = [{ connections: [gp("800", { biographies: [{ value: "original" }] })], nextSyncToken: "s1" }]
+  await runSync(h.deps)
+  const p = h.person("people/c800")
+  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, notes: "CRM edit" }, notes: "CRM edit", address_book_edited_at: "2026-11-13T12:30:00Z" })
+  // The phone changes another field: that is taken, and his edit is kept.
+  h.api.syncPages = [{ connections: [gp("800", { biographies: [{ value: "original" }], nicknames: [{ value: "Gee" }], updateTime: "2026-11-13T12:40:00Z", etag: "etag-800-2" })], nextSyncToken: "s2" }]
+  await runSync(h.deps)
+  const after = h.person("people/c800")
+  assert.equal(after.address_book?.notes, "CRM edit")
+  assert.equal(after.notes, "CRM edit")
+  assert.deepEqual(after.address_book?.nicknames, ["Gee"])
+  assert.deepEqual(h.api.calls.filter((c) => !/^list(Groups| full| sync)/.test(c)), [])
+})
+
+// ── 6. OAuth and the gate ───────────────────────────────────────────────────────────────────────────────────────
+
+test("oauth: the read-only contacts scope alone, offline access, consent prompt", () => {
   const u = new URL(authorizeUrl({ clientId: "client.apps.example", redirectUri: "https://www.434media.com/cb" }, "state123"))
-  assert.equal(u.searchParams.get("scope"), CONTACTS_SCOPE)
-  assert.equal(CONTACTS_SCOPE, "https://www.googleapis.com/auth/contacts")
+  assert.equal(u.searchParams.get("scope"), "https://www.googleapis.com/auth/contacts.readonly")
   assert.equal(u.searchParams.get("access_type"), "offline")
   assert.equal(u.searchParams.get("prompt"), "consent")
   assert.equal(u.searchParams.get("include_granted_scopes"), null)
-  assert.equal(scopeIsContactsOnly(CONTACTS_SCOPE), true)
-  assert.equal(scopeIsContactsOnly(`${CONTACTS_SCOPE} https://www.googleapis.com/auth/gmail.readonly`), false)
-  assert.equal(scopeIsContactsOnly(""), false)
+  assert.equal(scopeIsReadOnlyContacts(CONTACTS_SCOPE), true)
+  assert.equal(scopeIsReadOnlyContacts(BROAD_SCOPE), false)
+  assert.equal(scopeIsReadOnlyContacts(`${CONTACTS_SCOPE} ${BROAD_SCOPE}`), false)
+  assert.equal(scopeIsReadOnlyContacts(`${CONTACTS_SCOPE} https://www.googleapis.com/auth/gmail.readonly`), false)
+  assert.equal(scopeIsReadOnlyContacts(""), false)
+})
+
+test("oauth: a grant broader than read only is refused at the callback and nothing is stored", async () => {
+  const token = (scope: string) => () => ({ body: { access_token: "a", refresh_token: "r", expires_in: 3600, scope } })
+  const broad = connection(null, token(`${CONTACTS_SCOPE} ${BROAD_SCOPE}`))
+  await assert.rejects(completeConnect(broad.deps, { code: "c", by: "f@example.com" }), (e: unknown) => e instanceof GcError && e.code === "scope")
+  assert.equal(broad.stored(), null)
+  const ok = connection(null, token(CONTACTS_SCOPE))
+  await completeConnect(ok.deps, { code: "c", by: "f@example.com" })
+  assert.ok(ok.stored())
+  assert.equal(await grantIsReadOnly(ok.deps), true)
+})
+
+test("oauth: the broader grant from before TSK-117 is flagged and still reads, until he reconnects", async () => {
+  const c = connection(BROAD_SCOPE)
+  assert.equal(await grantIsReadOnly(c.deps), false)
+  await peopleRequest(c.deps, "/v1/contactGroups")
+  assert.equal(c.sent.length, 1, "the sync keeps working before the reconnect")
+  c.setStored({ ...c.stored()!, sealed: "unreadable" })
+  assert.equal(await grantIsReadOnly(c.deps), false, "a grant that cannot be read is not called read only")
+  assert.equal(await grantIsReadOnly(connection(null).deps), false)
+})
+
+test("oauth: a refresh keeps the scope Google gives back, so the flag stays true to the grant", async () => {
+  const c = connection(BROAD_SCOPE, (url) => (url === GOOGLE_TOKEN_URL ? { body: { access_token: "a2", expires_in: 3600, scope: BROAD_SCOPE } } : { body: {} }))
+  c.setStored({ ...c.stored()!, sealed: sealJson(KEY, { accessToken: "at", refreshToken: "rt", expiresAt: 0, scope: BROAD_SCOPE }) })
+  await peopleRequest(c.deps, "/v1/contactGroups")
+  assert.equal(await grantIsReadOnly(c.deps), false)
+})
+
+test("oauth: a disconnect revokes with Google, says whether Google confirmed it, and drops the stored token either way", async () => {
+  const yes = connection(BROAD_SCOPE)
+  assert.deepEqual(await disconnect(yes.deps), { revoked: true })
+  assert.ok(yes.sent[0].url.startsWith(GOOGLE_REVOKE_URL))
+  assert.equal(yes.stored(), null)
+  const no = connection(BROAD_SCOPE, () => ({ status: 400 }))
+  assert.deepEqual(await disconnect(no.deps), { revoked: false })
+  assert.equal(no.stored(), null)
 })
 
 test("oauth: every Google Contacts route is the founder who is a super admin; the cron runs under the cron secret", () => {
@@ -580,7 +568,7 @@ test("oauth: the token is sealed with its own key and kept in Firestore, never i
   assert.match(read("lib/google-contacts/client.ts"), /GOOGLE_CONTACTS_TOKEN_KEY/)
 })
 
-// ── 8. The time budget (production, 2026-11-14: one 200-contact page outran the 300 s function) ─────────────────
+// ── 7. The time budget (production, 2026-11-14: one 200-contact page outran the 300 s function) ─────────────────
 
 test("budget: a page larger than the budget stops mid-page, saves, and the next run continues without duplicates", async () => {
   const h = harness()

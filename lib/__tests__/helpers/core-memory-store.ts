@@ -88,6 +88,9 @@ export class MemoryStore implements CoreStore {
   async findAffiliation(personId: string, organizationId: string, role: string) {
     return [...this.affs.values()].find((a) => a.person_id === personId && a.organization_id === organizationId && a.role === role) ?? null
   }
+  async activeAffiliationsOf(personId: string) {
+    return [...this.affs.values()].filter((a) => a.person_id === personId && a.active !== false)
+  }
   async createAffiliation(input: NewAffiliation) {
     this.writes++
     const a: Affiliation = { ...input, id: this.id("a"), created_at: AT, updated_at: AT }

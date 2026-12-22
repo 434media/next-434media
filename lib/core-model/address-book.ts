@@ -2,7 +2,7 @@
 // and the one rule for two copies of it: **the latest edit wins** (founder, 2026-11-13).
 //
 // Who changed what is decided field by field against the snapshot, the copy as Google last held it:
-//   - changed only in the CRM     → the CRM value stays and is due to be written to Google;
+//   - changed only in the CRM     → the CRM value stays (nothing is written to the phone);
 //   - changed only in Google      → Google's value is taken;
 //   - changed in both, the same   → nothing to do;
 //   - changed in both, differently→ the later edit wins: Google's update time against the CRM's edit time.
@@ -12,7 +12,7 @@
 // Pure: no Firestore, no network. Tested in lib/__tests__/core-model-personal.test.ts.
 
 import type { AddressBook, AddressBookField, Person } from "@/types/core-model"
-import { ADDRESS_BOOK_WRITABLE } from "@/types/core-model"
+import { ADDRESS_BOOK_FIELDS } from "@/types/core-model"
 import { normalizeEmail, splitName } from "./identity"
 
 export function emptyAddressBook(): AddressBook {
@@ -90,11 +90,6 @@ function canonical(v: unknown): unknown {
 }
 const same = (a: unknown, b: unknown) => JSON.stringify(canonical(a)) === JSON.stringify(canonical(b))
 
-/** The writable fields where two books differ. */
-export function changedFields(a: AddressBook, b: AddressBook): AddressBookField[] {
-  return ADDRESS_BOOK_WRITABLE.filter((f) => !same(a[f], b[f]))
-}
-
 export interface FieldChange {
   field: string
   /** The value that was replaced. Kept in the activity history so it can be put back. */
@@ -106,8 +101,6 @@ export interface FieldChange {
 export interface MergeResult {
   /** The address book the Person should now hold. */
   book: AddressBook
-  /** Fields the CRM holds differently from Google: due to be written back (when write-back is on). */
-  toGoogle: AddressBookField[]
   /** Every value that was overwritten, for the activity history. */
   changes: FieldChange[]
 }
@@ -130,19 +123,15 @@ export function mergeLatestEditWins(input: {
 }): MergeResult {
   const { crm, snapshot, google } = input
   const book: AddressBook = { ...crm, labels: google.labels, photo_url: google.photo_url }
-  const toGoogle: AddressBookField[] = []
   const changes: FieldChange[] = []
   const googleLater = ms(input.googleUpdatedAt) >= ms(input.crmEditedAt)
   const set = <F extends AddressBookField>(f: F, v: AddressBook[F]) => {
     ;(book as unknown as Record<string, unknown>)[f] = v
   }
-  for (const f of ADDRESS_BOOK_WRITABLE) {
+  for (const f of ADDRESS_BOOK_FIELDS) {
     const crmChanged = !same(crm[f], snapshot[f])
     const googleChanged = !same(google[f], snapshot[f])
-    if (!googleChanged) {
-      if (crmChanged) toGoogle.push(f)
-      continue
-    }
+    if (!googleChanged) continue
     if (!crmChanged || same(crm[f], google[f])) {
       if (!same(crm[f], google[f])) changes.push({ field: f, before: crm[f] ?? null, after: google[f] ?? null, winner: "google" })
       set(f, google[f])
@@ -153,10 +142,9 @@ export function mergeLatestEditWins(input: {
       set(f, google[f])
     } else {
       changes.push({ field: f, before: google[f] ?? null, after: crm[f] ?? null, winner: "crm" })
-      toGoogle.push(f)
     }
   }
-  return { book, toGoogle, changes }
+  return { book, changes }
 }
 
 /** The display name Google would show, built from the structured parts. */
@@ -186,8 +174,8 @@ export function personFieldsFromBook(book: AddressBook): Pick<Person, "name" | "
 }
 
 /**
- * Apply a person's edit in the CRM to the Person's address book, so it can be written back. Only the fields the
- * Person form edits: name, emails, phones, notes and title. An email or phone that is kept keeps its Google type.
+ * Apply a person's edit in the CRM to the Person's address book, so the next change on the phone is merged against it.
+ * Only the fields the Person form edits: name, emails, phones, notes and title. An email or phone that is kept keeps its Google type.
  */
 export function applyPersonEditToBook(
   book: AddressBook,

@@ -255,7 +255,20 @@ test("personal: a personal contact stays private when edited, and its new organi
   assert.equal(viewOf(store, [], STAFF).organizations.length, 0)
 })
 
-test("google: an edit to a synced Person's address-book fields updates its address book and is stamped for write-back", async () => {
+test("links: a new company whose website belongs to a company in the Lookup is refused, and nothing is linked", async () => {
+  const store = new MemoryStore()
+  const friend = await storedPersonal(store)
+  const org = await store.createOrganization({ name: "Old Bakery", domain: "bakery.test", roles: [], visibility: "business", legacy_refs: [] })
+  await store.setLookupMark("organization", org.id, { at: AT, by: "editor@example.test", reason: "not-tied", via: "cleanup", before: { ended_links: [] } })
+  await assert.rejects(
+    editPersonRecord(store, viewOf(store, [], FOUNDER), friend.id, { links: [{ create: { name: "Bakery", domain: "bakery.test" }, role: "works_at" }] }, ctx(FOUNDER)),
+    (e: unknown) => e instanceof CoreRuleError && e.status === 409 && e.code === "in_lookup",
+  )
+  assert.equal(store.affs.size, 0)
+  assert.equal(store.orgs.size, 1)
+})
+
+test("google: an edit to a synced Person's address-book fields updates its address book and is stamped for latest edit wins", async () => {
   const store = new MemoryStore()
   const friend = await storedPersonal(store)
   store.people.set(friend.id, {
