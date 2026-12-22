@@ -8,6 +8,9 @@
 //   - Move runs at most 200 records a click, each through moveToLookup (./lookup-move.ts): one transaction per record,
 //     refused if someone else moved it first. A lease on the run lets one batch run at a time. A failure stops the run
 //     where it is; Move again resumes there, and a record already moved by this run is counted, not moved twice.
+//   - A record read from an old list has no stored copy to mark, so its move saves one first (./old-records.ts), and notes
+//     the copy's id before marking it. A batch that stopped in between carries on from that note. A copy with no such note
+//     was saved by someone's edit since the plan, and is left alone.
 //   - Each record moved writes `moves/<kind>_<id>`: what it ended and the notes it wrote.
 //   - Undo restores, 200 a click, every record still marked with this run's id (restoreFromLookup), so a record someone
 //     already restored by hand is left as it is. Notes written by the move stay, as history.
@@ -18,14 +21,18 @@ import { getAllTasks, getClients, getPMRecords, getSalesReps } from "@/lib/fires
 import { getContactForms } from "@/lib/firestore-contact-forms"
 import { getPMEventsFromFirestore, getSpeakersFromFirestore, getVendorsFromFirestore } from "@/lib/firestore-project-management"
 import { invalidateAffiliations, listAffiliations } from "@/lib/firestore-affiliations"
+import { invalidateOrganizations } from "@/lib/firestore-organizations"
+import { invalidatePeople } from "@/lib/firestore-people"
 import { CRM_COLLECTIONS } from "@/types/crm-types"
-import type { Affiliation, LookupReason } from "@/types/core-model"
+import type { Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
 import { classifyCleanup, countsLine, type CleanupCounts, type CleanupSources } from "./cleanup"
 import { firestoreCoreStore } from "./firestore-store"
+import { domainFromEmail, isOwnDomain } from "./identity"
 import { normalizeArchivedMark } from "./lookup-mark"
 import { moveToLookup, restoreFromLookup, type LookupKind } from "./lookup-move"
-import { getLookupView, rebuildVisibleCoreView, type Viewer } from "./read"
-import { CoreRuleError } from "./service"
+import { oldOrganizationIds, saveOldOrganization, saveOldPerson } from "./old-records"
+import { getCoreView, getLookupView, rebuildVisibleCoreView, type BuiltCoreView, type Viewer } from "./read"
+import { CoreRuleError, DuplicateError } from "./service"
 import { canSee, effectiveVisibility } from "./visibility"
 
 export const CLEANUP_BATCH = 200
@@ -46,6 +53,8 @@ export interface CleanupItem {
   note_people?: string[]
   /** The phone note's text (the organization's name as the phone held it). */
   note?: string
+  /** `id` is the id a record from an old list is read under; the move saves a stored copy. */
+  old_list?: true
 }
 
 export interface CleanupBatch {
@@ -66,7 +75,7 @@ export interface CleanupRun {
   counts: CleanupCounts
   line: string
   /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
-  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number; customer_names?: number }
+  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number; customer_names?: number; reviewed_ids?: number }
   total: number
   chunks: number
   cursor: number
@@ -84,12 +93,16 @@ export interface CleanupRun {
 const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
-/** What the caller supplies: the inbox scan's two-way addresses, domains and names, and QuickBooks' recent customers (names and domains). */
+/**
+ * What the caller supplies: the inbox scan's two-way addresses, domains and names, QuickBooks' recent customers (names and
+ * domains), and the ids of the records someone read and left out (./cleanup.ts, `reviewedIds`).
+ */
 export interface ScanLists {
   two_way_emails: string[]
   two_way_domains: string[]
   two_way_names: string[]
   customer_names: string[]
+  reviewed_ids: string[]
 }
 
 /**
@@ -115,6 +128,10 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
   // Tie I: who is a client, an open lead or a recent customer now.
   const currentNames: string[] = [...scan.customer_names]
   const currentDomains: string[] = [...scan.customer_names]
+  const currentEmails: string[] = []
+  // Companies named by today's work, without the old lists: what holds a company read from one.
+  const firmDomains: string[] = []
+  const firmOrganizations: string[] = [...scan.customer_names]
   // Tie H: a phone contact often lacks the email its client, lead or project record holds.
   const matchNames: string[] = [...scan.two_way_names]
   const matchPhones: string[] = []
@@ -127,7 +144,10 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     alsoMatch(l.name, l.phone)
     if (l.status !== "archived") {
       if (l.company) currentNames.push(l.company)
-      if (l.email) currentDomains.push(l.email)
+      if (l.email) {
+        currentDomains.push(l.email)
+        currentEmails.push(l.email)
+      }
     }
     if (l.company) namedOrganizations.push(l.company)
   }
@@ -144,6 +164,7 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     if (c.status === "active" || (c.is_opportunity && c.disposition !== "closed_lost")) {
       if (c.company_name) currentNames.push(c.company_name)
       for (const d of [c.website, c.email, ...(c.contacts ?? []).map((x) => x.email)]) if (d) currentDomains.push(d)
+      for (const e of [c.email, ...(c.contacts ?? []).map((x) => x.email)]) if (e) currentEmails.push(e)
     }
   }
   for (const f of forms) {
@@ -158,7 +179,7 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     taskEmails.push(...(t.tagged_users ?? []))
     const sent = (t as { sent?: { to?: unknown } }).sent
     if (Array.isArray(sent?.to)) taskEmails.push(...sent.to.filter((x): x is string => typeof x === "string"))
-    if (t.client_name) namedOrganizations.push(t.client_name)
+    if (t.client_name) firmOrganizations.push(t.client_name)
   }
 
   const projectEmails: string[] = []
@@ -166,16 +187,16 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     for (const c of e.client_contacts ?? []) {
       if (c.email) projectEmails.push(c.email)
       alsoMatch(c.name, c.phone)
-      if (c.company) namedOrganizations.push(c.company)
+      if (c.company) firmOrganizations.push(c.company)
     }
   }
   for (const v of [...vendors, ...speakers]) {
     if (v.email) projectEmails.push(v.email)
     alsoMatch(v.name, v.phone)
-    if (v.company) namedOrganizations.push(v.company)
-    if (v.website) namedDomains.push(v.website)
+    if (v.company) firmOrganizations.push(v.company)
+    if (v.website) firmDomains.push(v.website)
   }
-  for (const r of pmRecords) if (r.client_name) namedOrganizations.push(r.client_name)
+  for (const r of pmRecords) if (r.client_name) firmOrganizations.push(r.client_name)
 
   for (const r of reps) alsoMatch(r.name, r.phone)
   for (const d of roster.docs) alsoMatch((d.data() as { name?: unknown }).name)
@@ -194,9 +215,14 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     matchNames,
     matchPhones,
     currentNames,
-    currentDomains,
-    namedDomains,
-    namedOrganizations,
+    // 434's own domain is on test sign-ups and staff rows, never a client.
+    currentDomains: currentDomains.filter((d) => !isOwnDomain(d) && !isOwnDomain(domainFromEmail(d))),
+    currentEmails,
+    reviewedIds: scan.reviewed_ids,
+    firmDomains,
+    firmOrganizations,
+    namedDomains: [...namedDomains, ...firmDomains],
+    namedOrganizations: [...namedOrganizations, ...firmOrganizations],
   }
 }
 
@@ -204,7 +230,7 @@ function itemsOf(plan: ReturnType<typeof classifyCleanup>, orgNames: Map<string,
   const items: CleanupItem[] = []
   for (const d of [...plan.people, ...plan.organizations]) {
     if (d.decision !== "move" || !d.reason) continue
-    const item: CleanupItem = { kind: d.kind, id: d.id, reason: d.reason }
+    const item: CleanupItem = { kind: d.kind, id: d.id, reason: d.reason, ...(d.old_list ? { old_list: true as const } : {}) }
     if (d.end_links?.length) item.end_links = d.end_links
     if (d.note_people?.length) {
       item.note_people = d.note_people
@@ -241,7 +267,7 @@ export async function planCleanup(input: {
     created_by: input.actor,
     counts: plan.counts,
     line: countsLine(plan.counts),
-    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length, customer_names: input.customer_names.length },
+    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length, customer_names: input.customer_names.length, reviewed_ids: input.reviewed_ids.length },
     total: items.length,
     chunks: Math.ceil(items.length / CHUNK),
     cursor: 0,
@@ -282,13 +308,15 @@ export async function listCleanupRuns(limit = 10): Promise<CleanupRun[]> {
   })
 }
 
-/** What the CRM and the Lookup hold now, for the screen's recount. Stored records only, as the plan counts them. */
+/** What the CRM and the Lookup hold now, for the screen's recount: stored records, and those read from the old lists. */
 export async function recountCleanup(viewer: Viewer) {
   const view = await rebuildVisibleCoreView(viewer)
   const lookup = await getLookupView(viewer)
   return {
     crm_people: view.people.filter((p) => !p.read_only).length,
     crm_organizations: view.organizations.filter((o) => !o.read_only).length,
+    crm_old_people: view.people.filter((p) => p.read_only).length,
+    crm_old_organizations: view.organizations.filter((o) => o.read_only).length,
     lookup_people: lookup.people.filter((p) => !p.read_only).length,
     lookup_organizations: lookup.organizations.filter((o) => !o.read_only).length,
   }
@@ -324,8 +352,61 @@ async function readItems(runId: string, from: number, count: number): Promise<Cl
 
 type Outcome = "moved" | "skipped" | { error: string }
 
-async function moveOne(run: CleanupRun, item: CleanupItem, links: Map<string, Affiliation>, actor: string, viewer: Viewer, now: string): Promise<Outcome> {
+/** The view a batch reads old-list records from, and the stored copies that already replace one, by the old id. */
+interface OldRecords {
+  view: BuiltCoreView
+  copies: Map<string, Person | Organization>
+}
+
+function oldRecordsOf(view: BuiltCoreView): OldRecords {
+  const copies = new Map<string, Person | Organization>()
+  for (const r of [...view.people, ...view.organizations]) if (!r.read_only) for (const id of r.supersedes ?? []) copies.set(id, r)
+  return { view, copies }
+}
+
+/** The stored copy to mark for a record read from an old list, saved now if there is none. Null: leave it alone. */
+async function copyOfOldRecord(run: CleanupRun, item: CleanupItem, old: OldRecords, actor: string, viewer: Viewer, now: string): Promise<string | null> {
+  const moves = runs().doc(run.id).collection("moves")
+  const copy = old.copies.get(item.id)
+  if (copy) {
+    // Saved by this run in a batch that stopped before the mark, or by someone's edit since the plan.
+    const note = await moves.doc(`${item.kind}_${copy.id}`).get()
+    return note.exists ? copy.id : null
+  }
   const store = firestoreCoreStore
+  const record = item.kind === "person" ? old.view.people.find((p) => p.id === item.id) : old.view.organizations.find((o) => o.id === item.id)
+  if (!record?.read_only || !canSee(record, viewer)) return null
+  let saved: Person | Organization
+  try {
+    saved = item.kind === "person" ? await saveOldPerson(store, old.view, record as Person, actor) : await saveOldOrganization(store, record as Organization)
+  } catch (e) {
+    // Another record holds the address or domain (an old claim the view does not show): a person sorts that out.
+    if (e instanceof DuplicateError) return null
+    throw e
+  }
+  await moves.doc(`${item.kind}_${saved.id}`).set({ kind: item.kind, id: saved.id, old_id: item.id, saved_at: now })
+  return saved.id
+}
+
+async function moveOne(run: CleanupRun, planned: CleanupItem, links: Map<string, Affiliation>, old: OldRecords, actor: string, viewer: Viewer, now: string): Promise<Outcome> {
+  const store = firestoreCoreStore
+  let item = planned
+  try {
+    if (planned.old_list) {
+      const id = await copyOfOldRecord(run, planned, old, actor, viewer, now)
+      if (!id) return "skipped"
+      item = { ...planned, id }
+    } else if (planned.kind === "organization") {
+      // Old rows fold into this company by name, and a company in the Lookup is not matched by name: name them on it first.
+      const o = old.view.organizations.find((x) => x.id === planned.id)
+      const ids = o ? oldOrganizationIds(o) : []
+      if (o && ids.some((x) => !o.supersedes?.includes(x))) {
+        await store.updateOrganization(o.id, { supersedes: Array.from(new Set([...(o.supersedes ?? []), ...ids])) })
+      }
+    }
+  } catch (e) {
+    return { error: e instanceof Error ? e.message : "unknown error" }
+  }
   const endLinks = (item.end_links ?? []).map((id) => links.get(id)).filter((a): a is Affiliation => !!a && a.active !== false)
   try {
     const mark = await moveToLookup(store, { kind: item.kind, id: item.id, reason: item.reason, via: "cleanup", actor, viewer, run_id: run.id, endLinks })
@@ -352,7 +433,7 @@ async function moveOne(run: CleanupRun, item: CleanupItem, links: Map<string, Af
       .doc(run.id)
       .collection("moves")
       .doc(`${item.kind}_${item.id}`)
-      .set({ kind: item.kind, id: item.id, at: mark.at, reason: item.reason, ended_links: mark.before.ended_links.map((l) => l.id), note_activity_ids: notes })
+      .set({ kind: item.kind, id: item.id, at: mark.at, reason: item.reason, ended_links: mark.before.ended_links.map((l) => l.id), note_activity_ids: notes }, { merge: true })
     return "moved"
   } catch (e) {
     if (e instanceof CoreRuleError && e.code === "already_in_lookup") {
@@ -379,13 +460,18 @@ export async function moveCleanupBatch(runId: string, actor: string, viewer: Vie
   invalidateAffiliations()
   const links = new Map((await listAffiliations()).map((a) => [a.id, a]))
   const items = await readItems(runId, run.cursor, Math.min(size, run.total - run.cursor))
+  // Read once a batch, fresh and whole, so a copy already in the Lookup is found.
+  invalidatePeople()
+  invalidateOrganizations()
+  await rebuildVisibleCoreView(viewer)
+  const old = oldRecordsOf(await getCoreView())
   let done = 0
   let skipped = 0
   let processed = 0
   let error: string | undefined
   for (let i = 0; i < items.length && !error; i += CONCURRENCY) {
     const group = items.slice(i, i + CONCURRENCY)
-    const outcomes = await Promise.all(group.map((item) => moveOne(run, item, links, actor, viewer, now)))
+    const outcomes = await Promise.all(group.map((item) => moveOne(run, item, links, old, actor, viewer, now)))
     const failed = outcomes.find((o): o is { error: string } => typeof o === "object")
     if (failed) {
       // The cursor stays at this group and none of it is counted: a rerun counts the records it did move (their mark
@@ -464,8 +550,12 @@ export async function undoCleanupBatch(runId: string, actor: string, viewer: Vie
   return { run: { ...run, ...patch }, done, skipped, finished }
 }
 
-/** The scan's lists from a request body: addresses, domains and names, and the customer names, trimmed and lower-cased, at most 20,000 of each. */
+/**
+ * The scan's lists from a request body: addresses, domains and names, and the customer names, trimmed and lower-cased, at
+ * most 20,000 of each. The reviewed ids are kept as sent: a record id is case-sensitive.
+ */
 export function scanLists(body: Record<string, unknown>): ScanLists {
   const list = (v: unknown) => (Array.isArray(v) ? Array.from(new Set(v.map(lower).filter(Boolean))).slice(0, 20_000) : [])
-  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains), two_way_names: list(body.two_way_names), customer_names: list(body.customer_names) }
+  const ids = (v: unknown) => (Array.isArray(v) ? Array.from(new Set(v.filter((x): x is string => typeof x === "string" && !!x.trim() && x.length <= 300))).slice(0, 20_000) : [])
+  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains), two_way_names: list(body.two_way_names), customer_names: list(body.customer_names), reviewed_ids: ids(body.reviewed_ids) }
 }

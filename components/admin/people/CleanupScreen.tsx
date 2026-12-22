@@ -21,6 +21,7 @@ interface Run {
     people: { stored: number; stay: number; move: number }
     organizations: { stored: number; stay: number; move: number }
     already_in_lookup: { people: number; organizations: number }
+    old_lists?: { people_stay: number; organizations_stay: number }
   }
   line: string
   inputs: { two_way_emails: number; two_way_domains: number }
@@ -39,6 +40,8 @@ interface Run {
 interface Totals {
   crm_people: number
   crm_organizations: number
+  crm_old_people: number
+  crm_old_organizations: number
   lookup_people: number
   lookup_organizations: number
 }
@@ -136,7 +139,16 @@ export function CleanupScreen() {
   const canMove = run && ["proposed", "running", "stopped"].includes(run.status)
   const canUndo = run && ["running", "stopped", "done", "undoing"].includes(run.status) && run.moved > 0
   // After a run is moved, the CRM should hold what the plan said stays: expected against found.
-  const expected = run && run.status === "done" ? { people: run.counts.people.stay, organizations: run.counts.organizations.stay } : null
+  // A plan that read the old lists counts those records too; one that did not is compared on the stored ones alone.
+  const old = run?.counts.old_lists
+  const expected =
+    run && run.status === "done"
+      ? { people: run.counts.people.stay + (old?.people_stay ?? 0), organizations: run.counts.organizations.stay + (old?.organizations_stay ?? 0) }
+      : null
+  const found = totals && {
+    people: totals.crm_people + (old ? totals.crm_old_people : 0),
+    organizations: totals.crm_organizations + (old ? totals.crm_old_organizations : 0),
+  }
 
   return (
     <div className="min-dvh bg-neutral-50 text-neutral-900">
@@ -174,17 +186,19 @@ export function CleanupScreen() {
           </div>
           {totals ? (
             <p className="mt-2 text-sm text-neutral-700 tabular-nums">
-              CRM: {people(totals.crm_people)}, {organizations(totals.crm_organizations)}. Lookup: {people(totals.lookup_people)},{" "}
-              {organizations(totals.lookup_organizations)}.
+              CRM: {people(totals.crm_people + totals.crm_old_people)}, {organizations(totals.crm_organizations + totals.crm_old_organizations)}
+              {totals.crm_old_people + totals.crm_old_organizations > 0 &&
+                ` (${n(totals.crm_old_people)} and ${n(totals.crm_old_organizations)} of them read from the old client, lead and form lists)`}
+              . Lookup: {people(totals.lookup_people)}, {organizations(totals.lookup_organizations)}.
             </p>
           ) : (
             <p className="mt-2 text-sm text-neutral-500">{runs === null ? "Reading…" : "Could not be read."}</p>
           )}
-          {expected && totals && (
-            <p className={`mt-1 text-xs tabular-nums ${expected.people === totals.crm_people && expected.organizations === totals.crm_organizations ? "text-neutral-500" : "text-amber-800"}`}>
+          {expected && found && (
+            <p className={`mt-1 text-xs tabular-nums ${expected.people === found.people && expected.organizations === found.organizations ? "text-neutral-500" : "text-amber-800"}`}>
               The plan expected {people(expected.people)} and {organizations(expected.organizations)} to stay; found{" "}
-              {n(totals.crm_people)} and {n(totals.crm_organizations)}.
-              {(expected.people !== totals.crm_people || expected.organizations !== totals.crm_organizations) &&
+              {n(found.people)} and {n(found.organizations)}.
+              {(expected.people !== found.people || expected.organizations !== found.organizations) &&
                 " A difference means a record was added, restored or moved since the plan; explain it before the next step."}
             </p>
           )}

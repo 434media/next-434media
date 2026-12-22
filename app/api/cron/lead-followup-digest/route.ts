@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server"
 import { runCronJob } from "@/lib/cron-auth"
 import { getLeads } from "@/lib/firestore-leads"
 import { getClients } from "@/lib/firestore-crm"
+import { withoutLookupRows } from "@/lib/core-model/client-rows"
 import { getResend, DEFAULT_FROM, assertVerifiedSender } from "@/lib/resend"
 import { getDb } from "@/lib/firebase-admin"
 import type { Lead } from "@/types/crm-types"
@@ -127,7 +128,7 @@ export async function GET(request: NextRequest) {
     // Pull both datasets in parallel
     const [leads, clients, repEmailMap] = await Promise.all([
       getLeads(),
-      getClients(),
+      getClients().then(withoutLookupRows),
       loadTeamEmailMap(),
     ])
 
