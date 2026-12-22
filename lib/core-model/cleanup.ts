@@ -16,6 +16,8 @@
 //   match    the same full name or phone number as a lead, client or project contact, form sender, teammate or inbox
 //            correspondent (H). Many phone contacts hold no work email, so the ties above miss them. A shared name keeps
 //            a few people too many, which is the safe side;
+//   customer their email is on the domain of a current client, open lead or recent customer, or their company as the phone
+//            holds it names one (I). The phone's company field is used for notes, so the name may sit inside other words;
 //   stage    a lead or a customer. A safety rule: an open lead or a client never moves. If it is the only tie, the
 //            counts say so (`stage_only`), because then a tie above is missing and the rule needs fixing first.
 // Otherwise it moves: reason `personal` for a personal contact, `not-tied` for the rest.
@@ -28,11 +30,11 @@
 // `not-tied`.
 
 import type { Activity, Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
-import { domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey, personNameKeys, phoneKey } from "./identity"
+import { companyNoteKey, domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey, personNameKeys, phoneKey } from "./identity"
 import { isInLookup } from "./lookup-mark"
 
-export type PersonTie = "source" | "task" | "mail" | "project" | "consent" | "team" | "hand" | "match" | "stage"
-export const PERSON_TIES: PersonTie[] = ["source", "task", "mail", "project", "consent", "team", "hand", "match", "stage"]
+export type PersonTie = "source" | "task" | "mail" | "project" | "consent" | "team" | "hand" | "match" | "customer" | "stage"
+export const PERSON_TIES: PersonTie[] = ["source", "task", "mail", "project", "consent", "team", "hand", "match", "customer", "stage"]
 
 export type OrganizationTie = "own" | "set_up" | "named" | "mail" | "linked" | "domain"
 export const ORGANIZATION_TIES: OrganizationTie[] = ["own", "set_up", "named", "mail", "linked", "domain"]
@@ -56,6 +58,9 @@ export interface CleanupSources {
   /** Tie H: names and phone numbers on the same records as ties A, D and F, and the inbox scan's names. */
   matchNames?: Iterable<string>
   matchPhones?: Iterable<string>
+  /** Tie I: companies that are clients, open leads or recent customers now: names, and domains (or websites, emails). */
+  currentNames?: Iterable<string>
+  currentDomains?: Iterable<string>
   /** Organizations a client, deal, project or task names: domains (or websites) and names. */
   namedDomains: Iterable<string>
   namedOrganizations: Iterable<string>
@@ -164,6 +169,14 @@ export function classifyCleanup(
   const teamEmails = lowerSet(sources.teamEmails, normalizeEmail)
   const matchNames = new Set(Array.from(sources.matchNames ?? []).flatMap(personNameKeys))
   const matchPhones = lowerSet(sources.matchPhones, phoneKey)
+  const currentNames = Array.from(lowerSet(sources.currentNames, companyNoteKey))
+  const currentDomains = lowerSet(sources.currentDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
+  const orgNames = new Map(view.organizations.map((o) => [o.id, companyNoteKey(o.name)]))
+  const atCurrent = new Set<string>()
+  for (const a of view.affiliations) {
+    const at = a.active === false ? "" : orgNames.get(a.organization_id)
+    if (at && currentNames.some((n) => at.includes(n))) atCurrent.add(a.person_id)
+  }
   const namedDomains = lowerSet(sources.namedDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
   const namedNames = lowerSet(sources.namedOrganizations, organizationNameKey)
   const mailDomains = lowerSet(sources.twoWayDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
@@ -202,6 +215,7 @@ export function classifyCleanup(
     if (personNameKeys(p.name).some((k) => matchNames.has(k)) || (p.phones ?? []).some((x) => matchPhones.has(phoneKey(x)))) {
       ties.push("match")
     }
+    if (atCurrent.has(p.id) || emails.some((e) => currentDomains.has(domainFromEmail(e)))) ties.push("customer")
     if (p.lifecycle_stage === "lead" || p.lifecycle_stage === "customer") ties.push("stage")
     const relationship = p.relationship === "personal" ? "personal" : "business"
     if (ties.length) {

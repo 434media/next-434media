@@ -4,6 +4,8 @@
  *   1. each tie keeps a person on its own, and a person with none moves, as `personal` or `not-tied`;
  *   1b. a phone contact with no work email stays when a full name or phone number matches a record; a first name or a
  *      short number never matches;
+ *   1c. spelling and middle names still match, and someone at a current client, open lead or recent customer stays, by
+ *       email domain or by the phone's company note;
  *   2. two-way mail counts only both ways, inside 12 months, and never from a broadcast;
  *   3. the stage rule keeps a lead or customer, and the counts say when it is the only tie;
  *   4. organizations: own, set up, named, mailed both ways, linked to a staying person, or on a staying person's
@@ -17,7 +19,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Activity, Affiliation, Organization, Person } from "../../types/core-model"
 import { classifyCleanup, countOf, countsLine, notesLikeName, twoWayFromActivities, type CleanupSources } from "../core-model/cleanup"
-import { personNameKeys, phoneKey } from "../core-model/identity"
+import { companyNoteKey, personNameKeys, phoneKey } from "../core-model/identity"
 
 const NOW = "2026-12-15T15:00:00.000Z"
 const OLD = "2025-11-01T15:00:00.000Z"
@@ -144,6 +146,41 @@ test("1b. a phone contact with no work email stays on a matching full name or ph
   assert.match(countsLine(plan.counts), /Kept by: match 4\./)
   assert.deepEqual(personNameKeys("someone@example.test"), [], "an address is not a name")
   assert.equal(phoneKey(undefined), "")
+})
+
+test("1c. a name matches across spacing, middle names, nicknames and titles", () => {
+  const same = (a: string, b: string) => personNameKeys(a).some((k) => personNameKeys(b).includes(k))
+  assert.ok(same("Ona DeSample", "ona de sample"))
+  assert.ok(same("Pim Middle Placeholder", "Pim Placeholder"))
+  assert.ok(same("Pim \u201cPimmy\u201d Placeholder", "Placeholder, Pim"))
+  assert.ok(same("Dr. Pim Placeholder III", "pim placeholder"))
+  assert.ok(!same("Pim Placeholder", "Ona Placeholder"))
+  assert.ok(!same("The Sample Center", "The Other Center"), "a venue's first and last words are not a name")
+  assert.deepEqual(personNameKeys("Dr. Pim"), [], "a title and one word is still one word")
+})
+
+test("1c. someone at a current client, open lead or recent customer stays", () => {
+  const people = [
+    person("on-domain", ["ona@client.test"]),
+    person("on-site", ["pim@customer.test"]),
+    person("in-note", []),
+    person("ended", []),
+    person("elsewhere", ["x@other.test"]),
+    person("free-mail", ["x@gmail.com"]),
+  ]
+  const orgs = [org("note", { name: "Pim's boss, Sample Works TX" }), org("past", { name: "Sample Works" }), org("other", { name: "Unrelated" })]
+  const links = [link("1", "in-note", "note"), link("2", "ended", "past", { active: false }), link("3", "elsewhere", "other")]
+  const plan = classifyCleanup(view(people, orgs, links), {
+    ...NONE,
+    currentNames: ["SampleWorks, LLC", "Co", ""],
+    currentDomains: ["billing@client.test", "https://www.customer.test/about", "x@gmail.com"],
+  }, NOW)
+  for (const id of ["on-domain", "on-site", "in-note"]) assert.deepEqual(decisionOf(plan, id)?.ties, ["customer"], id)
+  for (const id of ["ended", "elsewhere", "free-mail"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
+  assert.equal(decisionOf(plan, "note")?.reason, "phone-note", "the note itself still moves, and its text is kept")
+  assert.deepEqual(decisionOf(plan, "note")?.note_people, ["in-note"])
+  assert.match(countsLine(plan.counts), /Kept by: customer 3\./)
+  assert.equal(companyNoteKey("Co"), "")
 })
 
 test("2. two-way mail: both ways, inside 12 months, never a broadcast", () => {

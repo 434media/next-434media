@@ -66,7 +66,7 @@ export interface CleanupRun {
   counts: CleanupCounts
   line: string
   /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
-  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number }
+  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number; customer_names?: number }
   total: number
   chunks: number
   cursor: number
@@ -84,11 +84,12 @@ export interface CleanupRun {
 const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
-/** What the 434 inbox scan supplies: two-way correspondents' addresses, company domains and names. */
+/** What the caller supplies: the inbox scan's two-way addresses, domains and names, and QuickBooks' recent customers (names and domains). */
 export interface ScanLists {
   two_way_emails: string[]
   two_way_domains: string[]
   two_way_names: string[]
+  customer_names: string[]
 }
 
 /**
@@ -110,7 +111,10 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
   ])
   const sourceEmails: string[] = []
   const namedDomains: string[] = []
-  const namedOrganizations: string[] = []
+  const namedOrganizations: string[] = [...scan.customer_names]
+  // Tie I: who is a client, an open lead or a recent customer now.
+  const currentNames: string[] = [...scan.customer_names]
+  const currentDomains: string[] = [...scan.customer_names]
   // Tie H: a phone contact often lacks the email its client, lead or project record holds.
   const matchNames: string[] = [...scan.two_way_names]
   const matchPhones: string[] = []
@@ -121,6 +125,10 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
   for (const l of leads) {
     sourceEmails.push(l.email)
     alsoMatch(l.name, l.phone)
+    if (l.status !== "archived") {
+      if (l.company) currentNames.push(l.company)
+      if (l.email) currentDomains.push(l.email)
+    }
     if (l.company) namedOrganizations.push(l.company)
   }
   for (const c of clients) {
@@ -133,6 +141,10 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     if (c.company_name) namedOrganizations.push(c.company_name)
     if (c.website) namedDomains.push(c.website)
     if (c.email) namedDomains.push(c.email)
+    if (c.status === "active" || (c.is_opportunity && c.disposition !== "closed_lost")) {
+      if (c.company_name) currentNames.push(c.company_name)
+      for (const d of [c.website, c.email, ...(c.contacts ?? []).map((x) => x.email)]) if (d) currentDomains.push(d)
+    }
   }
   for (const f of forms) {
     sourceEmails.push(f.email)
@@ -181,6 +193,8 @@ export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSour
     teamEmails,
     matchNames,
     matchPhones,
+    currentNames,
+    currentDomains,
     namedDomains,
     namedOrganizations,
   }
@@ -227,7 +241,7 @@ export async function planCleanup(input: {
     created_by: input.actor,
     counts: plan.counts,
     line: countsLine(plan.counts),
-    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length },
+    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length, customer_names: input.customer_names.length },
     total: items.length,
     chunks: Math.ceil(items.length / CHUNK),
     cursor: 0,
@@ -450,8 +464,8 @@ export async function undoCleanupBatch(runId: string, actor: string, viewer: Vie
   return { run: { ...run, ...patch }, done, skipped, finished }
 }
 
-/** The scan's lists from a request body: addresses, domains and names, trimmed and lower-cased, at most 20,000 of each. */
+/** The scan's lists from a request body: addresses, domains and names, and the customer names, trimmed and lower-cased, at most 20,000 of each. */
 export function scanLists(body: Record<string, unknown>): ScanLists {
   const list = (v: unknown) => (Array.isArray(v) ? Array.from(new Set(v.map(lower).filter(Boolean))).slice(0, 20_000) : [])
-  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains), two_way_names: list(body.two_way_names) }
+  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains), two_way_names: list(body.two_way_names), customer_names: list(body.customer_names) }
 }

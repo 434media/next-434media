@@ -8,8 +8,9 @@ export const maxDuration = 120
 
 // POST /api/admin/core/cleanup/plan — make a Cleanup plan (TSK-117, the plan's 4.1): classify every stored Person and
 // Organization and store the result as a proposed run. Moves nothing and writes no contact; Move on the Cleanup screen
-// does that, on the founder's click. Founder only. Body: { two_way_emails?, two_way_domains?, two_way_names?: string[] },
-// the 434 inbox scan's two-way correspondents (ties C and H; the lists themselves are not kept). Returns the run: its counts and the one counts line.
+// does that, on the founder's click. Founder only. Body: { two_way_emails?, two_way_domains?, two_way_names?, customer_names?:
+// string[] }: the 434 inbox scan's two-way correspondents (ties C and H) and QuickBooks' recent customers (tie I); the
+// lists themselves are not kept. Returns the run: its counts and the one counts line.
 export async function POST(request: NextRequest) {
   const auth = await requireFounder("POST /api/admin/core/cleanup/plan")
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })

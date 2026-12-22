@@ -104,27 +104,43 @@ export function organizationNameKey(name: unknown): string {
     .trim()
 }
 
-const NAME_SUFFIX = /\b(jr|sr|ii|iii|iv|md|phd|esq|mba|cpa)\b/g
+const NAME_TITLES = /\b(jr|sr|ii|iii|iv|md|phd|esq|mba|cpa|dr|mr|mrs|ms)\b/g
 
 /**
- * Keys a person's name can be matched on: accents, case, punctuation and suffixes folded, and "Last, First" also read
- * as "First Last". A single word is no key (it would match anyone with that first name), so the list may be empty.
+ * Keys a person's name can be matched on. Accents, case, punctuation, titles, suffixes and a quoted or bracketed
+ * nickname are folded, and "Last, First" is also read as "First Last". Two keys per reading: the whole name without
+ * spaces ("deLuna" is "de Luna"), and the first and last word (a middle name on one side only). A single word is no key
+ * (it would match anyone with that first name), so the list may be empty.
  */
 export function personNameKeys(name: unknown): string[] {
   if (typeof name !== "string" || name.includes("@")) return []
-  const fold = (s: string) =>
+  const words = (s: string) =>
     s
       .normalize("NFD")
       .replace(/[\u0300-\u036f]/g, "")
       .toLowerCase()
+      .replace(/["\u201c(\[][^"\u201d)\]]*["\u201d)\]]/g, " ")
       .replace(/[^a-z0-9]+/g, " ")
-      .replace(NAME_SUFFIX, " ")
-      .replace(/\s+/g, " ")
-      .trim()
-  const forms = [fold(name)]
+      .replace(NAME_TITLES, " ")
+      .split(" ")
+      .filter(Boolean)
+  const readings = [words(name)]
   const [last, first, ...rest] = name.split(",")
-  if (first !== undefined && !rest.length && fold(first)) forms.push(fold(`${first} ${last}`))
-  return Array.from(new Set(forms.filter((k) => k.includes(" "))))
+  if (first !== undefined && !rest.length) readings.push(words(`${first} ${last}`))
+  const keys = new Set<string>()
+  for (const w of readings) {
+    if (w.length < 2) continue
+    keys.add(w.join(""))
+    const [a, z] = [w[0], w[w.length - 1]]
+    if (a.length > 1 && z.length > 1 && a !== "the") keys.add(`${a} ${z}`)
+  }
+  return Array.from(keys)
+}
+
+/** A company name without spaces or punctuation, to find it inside a phone note. Under four characters is no key. */
+export function companyNoteKey(name: unknown): string {
+  const key = organizationNameKey(name).replace(/ /g, "")
+  return key.length >= 4 ? key : ""
 }
 
 /** A phone number's last ten digits, or "" when it holds fewer. */
