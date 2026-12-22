@@ -66,7 +66,7 @@ export interface CleanupRun {
   counts: CleanupCounts
   line: string
   /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
-  inputs: { two_way_emails: number; two_way_domains: number }
+  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number }
   total: number
   chunks: number
   cursor: number
@@ -84,11 +84,18 @@ export interface CleanupRun {
 const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
+/** What the 434 inbox scan supplies: two-way correspondents' addresses, company domains and names. */
+export interface ScanLists {
+  two_way_emails: string[]
+  two_way_domains: string[]
+  two_way_names: string[]
+}
+
 /**
  * The classifier's inputs from the old collections. Each read fails loudly: a plan made without one of them would
  * move people a missing source ties, so a failed read stops the plan rather than shrinking the ties.
  */
-export async function gatherCleanupSources(scan: { two_way_emails: string[]; two_way_domains: string[] }): Promise<CleanupSources> {
+export async function gatherCleanupSources(scan: ScanLists): Promise<CleanupSources> {
   const [leads, clients, forms, tasks, events, vendors, speakers, reps, pmRecords, roster] = await Promise.all([
     getLeads(),
     getClients({ fresh: true }),
@@ -104,18 +111,33 @@ export async function gatherCleanupSources(scan: { two_way_emails: string[]; two
   const sourceEmails: string[] = []
   const namedDomains: string[] = []
   const namedOrganizations: string[] = []
+  // Tie H: a phone contact often lacks the email its client, lead or project record holds.
+  const matchNames: string[] = [...scan.two_way_names]
+  const matchPhones: string[] = []
+  const alsoMatch = (name?: unknown, phone?: unknown) => {
+    if (typeof name === "string") matchNames.push(name)
+    if (typeof phone === "string") matchPhones.push(phone)
+  }
   for (const l of leads) {
     sourceEmails.push(l.email)
+    alsoMatch(l.name, l.phone)
     if (l.company) namedOrganizations.push(l.company)
   }
   for (const c of clients) {
     if (c.email) sourceEmails.push(c.email)
-    for (const x of c.contacts ?? []) if (x.email) sourceEmails.push(x.email)
+    alsoMatch(c.name, c.phone)
+    for (const x of c.contacts ?? []) {
+      if (x.email) sourceEmails.push(x.email)
+      alsoMatch(`${x.first_name ?? ""} ${x.last_name ?? ""}`, x.phone)
+    }
     if (c.company_name) namedOrganizations.push(c.company_name)
     if (c.website) namedDomains.push(c.website)
     if (c.email) namedDomains.push(c.email)
   }
-  for (const f of forms) sourceEmails.push(f.email)
+  for (const f of forms) {
+    sourceEmails.push(f.email)
+    alsoMatch(`${f.firstName ?? ""} ${f.lastName ?? ""}`)
+  }
 
   const taskPersonIds: string[] = []
   const taskEmails: string[] = []
@@ -131,16 +153,20 @@ export async function gatherCleanupSources(scan: { two_way_emails: string[]; two
   for (const e of events) {
     for (const c of e.client_contacts ?? []) {
       if (c.email) projectEmails.push(c.email)
+      alsoMatch(c.name, c.phone)
       if (c.company) namedOrganizations.push(c.company)
     }
   }
   for (const v of [...vendors, ...speakers]) {
     if (v.email) projectEmails.push(v.email)
+    alsoMatch(v.name, v.phone)
     if (v.company) namedOrganizations.push(v.company)
     if (v.website) namedDomains.push(v.website)
   }
   for (const r of pmRecords) if (r.client_name) namedOrganizations.push(r.client_name)
 
+  for (const r of reps) alsoMatch(r.name, r.phone)
+  for (const d of roster.docs) alsoMatch((d.data() as { name?: unknown }).name)
   const teamEmails = [
     ...reps.map((r) => r.email),
     ...roster.docs.map((d) => (d.data() as { email?: unknown }).email).filter((e): e is string => typeof e === "string"),
@@ -153,6 +179,8 @@ export async function gatherCleanupSources(scan: { two_way_emails: string[]; two
     twoWayDomains: scan.two_way_domains,
     projectEmails,
     teamEmails,
+    matchNames,
+    matchPhones,
     namedDomains,
     namedOrganizations,
   }
@@ -177,10 +205,8 @@ function itemsOf(plan: ReturnType<typeof classifyCleanup>, orgNames: Map<string,
 export async function planCleanup(input: {
   actor: string
   viewer: Viewer
-  two_way_emails: string[]
-  two_way_domains: string[]
   now?: string
-}): Promise<CleanupRun> {
+} & ScanLists): Promise<CleanupRun> {
   const now = input.now ?? new Date().toISOString()
   const sources = await gatherCleanupSources(input)
   // Built fresh, so a plan never classifies a view from before the last write.
@@ -201,7 +227,7 @@ export async function planCleanup(input: {
     created_by: input.actor,
     counts: plan.counts,
     line: countsLine(plan.counts),
-    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length },
+    inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length },
     total: items.length,
     chunks: Math.ceil(items.length / CHUNK),
     cursor: 0,
@@ -424,8 +450,8 @@ export async function undoCleanupBatch(runId: string, actor: string, viewer: Vie
   return { run: { ...run, ...patch }, done, skipped, finished }
 }
 
-/** The scan's lists from a request body: addresses and domains, trimmed and lower-cased, at most 20,000 of each. */
-export function scanLists(body: Record<string, unknown>): { two_way_emails: string[]; two_way_domains: string[] } {
+/** The scan's lists from a request body: addresses, domains and names, trimmed and lower-cased, at most 20,000 of each. */
+export function scanLists(body: Record<string, unknown>): ScanLists {
   const list = (v: unknown) => (Array.isArray(v) ? Array.from(new Set(v.map(lower).filter(Boolean))).slice(0, 20_000) : [])
-  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains) }
+  return { two_way_emails: list(body.two_way_emails), two_way_domains: list(body.two_way_domains), two_way_names: list(body.two_way_names) }
 }
