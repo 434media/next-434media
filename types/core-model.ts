@@ -240,6 +240,8 @@ export interface Person {
    * The old collection is never written.
    */
   supersedes?: string[]
+  /** The Cleanup run that saved this copy of a record read from an old list (TSK-117), so a run that stopped can finish it. */
+  saved_by_run?: string
   /** Set when an explicit merge absorbed this Person into another. The record is kept, never deleted. */
   merged_into?: string
   /** Set while the Person is in the Lookup (TSK-117): out of the CRM, kept whole, restorable. Absent in the CRM. */
@@ -280,6 +282,8 @@ export interface Organization {
   legacy_refs: LegacyRef[]
   /** The read-time ids this stored record replaces (as on Person). */
   supersedes?: string[]
+  /** The Cleanup run that saved this copy (as on Person). */
+  saved_by_run?: string
   merged_into?: string
   /** Set while the Organization is in the Lookup (TSK-117). Its people are not moved with it. */
   archived?: LookupMark

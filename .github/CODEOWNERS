@@ -178,6 +178,8 @@
 /lib/core-model/company-rule.ts              @434media/founder
 /lib/core-model/cleanup.ts                   @434media/founder
 /lib/core-model/cleanup-server.ts            @434media/founder
+/lib/core-model/old-records.ts               @434media/founder
+/lib/core-model/client-rows.ts               @434media/founder
 /lib/core-model/assemble.ts                  @434media/founder
 /lib/firestore-organizations.ts              @434media/founder
 /lib/firestore-affiliations.ts               @434media/founder

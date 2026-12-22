@@ -11,7 +11,9 @@
  *   4. organizations: own, set up, named, mailed both ways, linked to a staying person, or on a staying person's
  *      domain stay; a phone-note organization moves even with one staying person, whose link ends and who keeps a note;
  *   5. records already in the Lookup, read-time records and merged records are left alone;
- *   6. the counts line.
+ *   6. the counts line;
+ *   7. records from the old lists: none is planned without the reviewed list; with it, only a named one moves, a firm tie
+ *      still holds it, one nobody read stays, and a company goes when nobody left is linked to it.
  *
  * Run: tsx --test lib/__tests__/core-model-cleanup.test.ts
  */
@@ -323,4 +325,91 @@ test("6b. a count of one reads in the singular; zero and more in the plural", ()
   assert.match(countsLine(twos), /\(2 made from phone notes, /)
   assert.match(countsLine(twos), /2 links to phone-note companies end; those people keep the text as a note\./)
   assert.match(countsLine(twos), /Check first: 2 leads or clients stay only because of their stage\./)
+})
+
+// ── 7. Records read from the old lists ──────────────────────────────────────────────────────────────────────────
+
+const oldPerson = (id: string, emails: string[], extra: Partial<Person> = {}) =>
+  person(id, emails, { read_only: true, relationship: "business", visibility: "business", source: "manual", added_by: undefined, lifecycle_stage: "lead", ...extra })
+const oldOrg = (id: string, extra: Partial<Organization> = {}) => org(id, { read_only: true, roles: ["prospect"], ...extra })
+
+test("7. old lists: only a reviewed record moves, and a firm tie still holds it", () => {
+  const people = [
+    oldPerson("client:1:primary", ["noise@example.test"]),
+    oldPerson("client:2:primary", ["unread@example.test"]),
+    oldPerson("client:3:primary", ["mailed@example.test"]),
+    oldPerson("client:4:primary", ["tasked@example.test"]),
+    oldPerson("client:5:primary", ["ona@client.test"]),
+    oldPerson("lead:6", ["x@gmail.com"]),
+    oldPerson("form:7", ["test+one@434media.com"], { consent: { email: { status: "granted", basis: "requested_contact", source: "web", at: OLD } }, source: "web" }),
+    oldPerson("client:8:primary", ["roster@434media.com"]),
+    person("phone-twin", [], { name: "Pim Placeholder" }),
+    person("phone-other", [], { name: "Ona Placeholder" }),
+  ]
+  const reviewedIds = ["client:1:primary", "client:3:primary", "client:4:primary", "client:5:primary", "lead:6", "form:7", "client:8:primary", "phone-twin"]
+  const sources: CleanupSources = {
+    ...NONE,
+    // An old row is its own source, and a phone contact matches the old row with the same name.
+    sourceEmails: people.flatMap((p) => p.emails),
+    matchNames: ["Pim Placeholder", "Ona Placeholder"],
+    taskEmails: ["tasked@example.test"],
+    twoWayEmails: ["mailed@example.test"],
+    teamEmails: ["roster@434media.com"],
+    currentDomains: ["client.test"],
+    currentEmails: ["x@gmail.com"],
+  }
+  const without = classifyCleanup(view(people), sources, NOW)
+  assert.equal(without.counts.old_lists, undefined)
+  assert.deepEqual(without.people.map((d) => d.id).sort(), ["phone-other", "phone-twin"], "without the list, no old record is planned")
+
+  const plan = classifyCleanup(view(people), { ...sources, reviewedIds }, NOW)
+  for (const id of ["client:1:primary", "form:7", "phone-twin"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
+  assert.equal(decisionOf(plan, "client:1:primary")?.old_list, true)
+  assert.equal(decisionOf(plan, "phone-twin")?.old_list, undefined)
+  assert.equal(decisionOf(plan, "client:2:primary"), undefined, "nobody read it, so it is not planned")
+  for (const [id, tie] of [["client:3:primary", "mail"], ["client:4:primary", "task"], ["client:5:primary", "customer"], ["lead:6", "customer"], ["client:8:primary", "team"]]) {
+    assert.equal(decisionOf(plan, id)?.decision, "stay", id)
+    assert.ok(decisionOf(plan, id)?.ties.includes(tie), `${id}: ${decisionOf(plan, id)?.ties}`)
+  }
+  assert.equal(decisionOf(plan, "phone-other")?.decision, "stay", "a stored record nobody named keeps every tie")
+  assert.deepEqual(plan.counts.old_lists, { people_stay: 6, people_move: 2, organizations_stay: 0, organizations_move: 0, held: 5 })
+  assert.deepEqual(plan.counts.people, { stored: 2, stay: 1, move: 1, move_personal: 1, move_business: 0 })
+})
+
+test("7b. old lists: a company goes when everyone linked to it goes, or it was read with nobody on it", () => {
+  const people = [oldPerson("client:a:primary", []), oldPerson("client:b:primary", []), oldPerson("client:c:primary", []), oldPerson("client:h:primary", ["h@staying.test"])]
+  const orgs = [
+    oldOrg("client:a"),
+    oldOrg("client:b"),
+    oldOrg("client:empty-read"),
+    oldOrg("client:empty-unread"),
+    oldOrg("client:named", { name: "Project Placeholder LLC" }),
+    oldOrg("client:mailed", { domain: "mailed.test" }),
+    oldOrg("client:staying-domain", { domain: "staying.test" }),
+    org("stored-read", { roles: ["prospect"] }),
+    org("stored-unread", { roles: ["prospect"] }),
+  ]
+  const links = [
+    link("1", "client:a:primary", "client:a", { read_only: true, role: "prospect" }),
+    link("2", "client:b:primary", "client:b", { read_only: true, role: "prospect" }),
+    link("3", "client:c:primary", "client:b", { read_only: true, role: "prospect" }),
+  ]
+  const plan = classifyCleanup(view(people, orgs, links), {
+    ...NONE,
+    twoWayDomains: ["mailed.test"],
+    firmOrganizations: ["Project Placeholder"],
+    reviewedIds: ["client:a:primary", "client:b:primary", "client:empty-read", "client:named", "client:mailed", "client:staying-domain", "stored-read"],
+  }, NOW)
+  const move = plan.organizations.filter((d) => d.decision === "move").map((d) => d.id).sort()
+  assert.deepEqual(move, ["client:a", "client:empty-read", "stored-read"])
+  assert.deepEqual(decisionOf(plan, "client:b")?.ties, ["linked"], "one person on it stays")
+  assert.deepEqual(decisionOf(plan, "client:named")?.ties, ["named"])
+  assert.deepEqual(decisionOf(plan, "client:mailed")?.ties, ["named"])
+  assert.deepEqual(decisionOf(plan, "client:staying-domain")?.ties, ["domain"])
+  assert.deepEqual(decisionOf(plan, "client:empty-unread")?.decision, "stay", "nobody read it")
+  assert.deepEqual(decisionOf(plan, "stored-unread")?.ties, ["set_up"])
+  assert.equal(plan.counts.old_lists?.organizations_move, 2)
+  assert.equal(plan.counts.old_lists?.organizations_stay, 5)
+  assert.equal(plan.counts.organizations.move, 1)
+  assert.match(countsLine(plan.counts), /^From the old client, lead and form lists: 2 people stay, 2 move; 5 companies stay, 2 move\. 3 records were listed to move and kept/)
 })

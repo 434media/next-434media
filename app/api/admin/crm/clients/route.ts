@@ -10,6 +10,7 @@ import {
 } from "@/lib/firestore-crm"
 import { afterClientUpdate } from "@/lib/opportunity-won"
 import { clientDeleteRefusal } from "@/lib/client-delete"
+import { withoutLookupRows } from "@/lib/core-model/client-rows"
 
 // Check admin access
 async function requireAdmin() {
@@ -64,7 +65,8 @@ export async function GET(request: NextRequest) {
     // it but another instance can still answer the reload after the save with
     // the pre-save record. The page asks for a fresh read right after a write.
     const fresh = searchParams.get("fresh") === "1"
-    const clients = await getClients(fresh ? { fresh: true } : undefined)
+    // Contacts moved to the Lookup are left out (TSK-117); ?id= still opens one.
+    const clients = await withoutLookupRows(await getClients(fresh ? { fresh: true } : undefined))
     return NextResponse.json({ success: true, clients })
   } catch (error) {
     console.error("Error fetching clients:", error)

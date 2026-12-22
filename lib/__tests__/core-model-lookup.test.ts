@@ -13,7 +13,9 @@
  *   6. the sync's index includes marked records, so the phone never re-imports one, and the sync never clears a mark;
  *   7. the company rule: a business email domain, then a card the person supplied, else the founder is asked; never a
  *      free mail provider, never the phone's company or notes field;
- *   8. move and restore: one mark, refused twice, links ended and reopened, every step logged.
+ *   8. move and restore: one mark, refused twice, links ended and reopened, every step logged;
+ *   9. a record from an old list: its move saves a stored copy and marks it, the old row never written; the copy leaves the
+ *      CRM, shows in the Lookup, walls outreach and restores with its company; the Clients tab's rows follow.
  *
  * Run: tsx --test lib/__tests__/core-model-lookup.test.ts
  */
@@ -23,7 +25,9 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { Activity, Organization, Person } from "../../types/core-model"
 import type { ContactFormSubmission } from "../firestore-contact-forms"
-import { adaptContactForm, type CoreBundle } from "../core-model/adapters"
+import type { ClientRecord, Lead } from "../../types/crm-types"
+import { adaptClient, adaptContactForm, adaptLead, type CoreBundle } from "../core-model/adapters"
+import { clientRowsInLookup, OLD_LIST_ADDED_BY, oldOrganizationIds, saveOldOrganization, saveOldPerson } from "../core-model/old-records"
 import { assembleCoreView, type CoreView } from "../core-model/assemble"
 import { companyFromContact, companyNeeded } from "../core-model/company-rule"
 import { candidatesFromInbox, lookupCompany, lookupGate, type CompanyLookupStore } from "../core-model/company-lookup"
@@ -720,4 +724,96 @@ test("restore: the mark is cleared, the links its move ended are reopened, and t
   await refused(restoreFromLookup(store, { kind: "person", id: a.person.id, actor: MOVER, viewer: FOUNDER, via: "admin" }), 409, "not_in_lookup")
   // Restored, they are a person again for every path: an arrival matches them.
   assert.equal((await ensurePerson(store, { contact: { email: "casey@made-up-co.test" }, source: "web", at: AT })).person.id, a.person.id)
+})
+
+// ── 9. Records read from the old lists ──────────────────────────────────────────────────────────────────────────
+
+const clientRow = (id: string, over: Partial<ClientRecord> = {}) =>
+  ({ id, name: `Sample ${id}`, company_name: "", email: "", status: "prospect", created_at: AT, updated_at: AT, ...over }) as ClientRecord
+const leadRow = (id: string, over: Partial<Lead> = {}) =>
+  ({ id, name: `Sample ${id}`, company: "", email: "", source: "manual", status: "new", created_at: AT, updated_at: AT, ...over }) as Lead
+
+async function moveOldPerson(store: MemoryStore, adapted: CoreBundle[], id: string) {
+  const view = wholeView(store, adapted)
+  const saved = await saveOldPerson(store, view, view.people.find((p) => p.id === id)!, MOVER)
+  await move(store, { kind: "person", id: saved.id })
+  return saved
+}
+async function moveOldOrganization(store: MemoryStore, adapted: CoreBundle[], id: string) {
+  const saved = await saveOldOrganization(store, wholeView(store, adapted).organizations.find((o) => o.id === id)!)
+  await move(store, { kind: "organization", id: saved.id })
+  return saved
+}
+
+test("old lists: a client row's person and company move to the Lookup as stored copies, and restore whole", async () => {
+  const store = new MemoryStore()
+  const row = Object.freeze(clientRow("c1", { name: "Pim Placeholder", company_name: "Northwind Example", email: "pim@northwind-example.test", phone: "210-555-0142" }))
+  const keep = clientRow("c2", { name: "Ona Sample", company_name: "Southbay Example", email: "ona@southbay-example.test" })
+  const adapted = [adaptClient(row), adaptClient(keep)]
+  assert.equal(crmView(store, STAFF, adapted).people.length, 2)
+
+  const person = await moveOldPerson(store, adapted, "client:c1:primary")
+  const company = await moveOldOrganization(store, adapted, "client:c1")
+  assert.equal(person.added_by, OLD_LIST_ADDED_BY)
+  const crm = crmView(store, FOUNDER, adapted)
+  assert.deepEqual(crm.people.map((p) => p.name), ["Ona Sample"])
+  assert.deepEqual(crm.organizations.map((o) => o.name), ["Southbay Example"])
+  const lookup = lookupView(store, FOUNDER, adapted)
+  assert.deepEqual(lookup.people.map((p) => [p.id, p.name, p.phones[0], !!p.read_only]), [[person.id, "Pim Placeholder", "210-555-0142", false]])
+  assert.deepEqual(lookup.organizations.map((o) => o.id), [company.id])
+
+  const wall = await lookupWall("pim@northwind-example.test", { personByEmail: (e) => store.findPersonByEmail(e) })
+  assert.equal(wall.kind, "refuse", "nobody writes to a person in the Lookup")
+
+  for (const [kind, id] of [["person", person.id], ["organization", company.id]] as const) {
+    await restoreFromLookup(store, { kind, id, actor: MOVER, viewer: FOUNDER, via: "admin", now: () => AT })
+  }
+  const back = crmView(store, STAFF, adapted)
+  assert.deepEqual(back.people.map((p) => p.name).sort(), ["Ona Sample", "Pim Placeholder"], "once each")
+  assert.equal(back.organizations.length, 2)
+  assert.ok(back.affiliations.some((a) => a.person_id === person.id && a.organization_id === company.id), "their company comes back with them")
+})
+
+test("old lists: every old row behind a company goes with it, and a later lead of the same name still shows its company", async () => {
+  const store = new MemoryStore()
+  // Three rows with one company name: two client rows and a lead, none with a company domain.
+  const adapted = [
+    adaptClient(clientRow("c1", { company_name: "Placeholder Works" })),
+    adaptClient(clientRow("c2", { company_name: "Placeholder Works LLC" })),
+    adaptLead(leadRow("l1", { company: "placeholder works", email: "x@gmail.com" })),
+  ]
+  const [shown] = crmView(store, STAFF, adapted).organizations
+  assert.deepEqual(oldOrganizationIds(shown).sort(), ["client:c1", "client:c2", "org:name:placeholder works"])
+  await moveOldOrganization(store, adapted, shown.id)
+  assert.equal(crmView(store, STAFF, adapted).organizations.length, 0, "no other row brings it back")
+
+  const later = adaptLead(leadRow("l2", { company: "Placeholder Works" }))
+  const crm = crmView(store, STAFF, [...adapted, later])
+  assert.deepEqual(crm.organizations.map((o) => o.legacy_refs), [[{ collection: "leads", id: "l2" }]])
+})
+
+test("old lists: the Clients tab leaves out rows in the Lookup, never an opportunity, its client or an active client", async () => {
+  const store = new MemoryStore()
+  const rows = [
+    clientRow("gone", { email: "gone@example.test" }),
+    clientRow("half", { contacts: [{ id: "k1", name: "Kept Sample", email: "kept@example.test" }, { id: "k2", name: "Gone Sample", email: "gone2@example.test" }] as ClientRecord["contacts"] }),
+    clientRow("company-only", { name: "Quiet Placeholder", company_name: "Quiet Placeholder" }),
+    clientRow("stays", { email: "stays@example.test" }),
+    clientRow("parent", { email: "parent@example.test" }),
+    clientRow("active", { email: "active@example.test", status: "active" }),
+    clientRow("deal", { email: "gone@example.test", is_opportunity: true, client_id: "parent" }),
+  ]
+  const adapted = rows.map(adaptClient)
+  for (const id of ["client:gone:primary", "client-contact:half:k2", "client:parent:primary", "client:active:primary"]) await moveOldPerson(store, adapted, id)
+  await moveOldOrganization(store, adapted, "client:company-only")
+  const hidden = clientRowsInLookup(rows, [...store.people.values()], [...store.orgs.values()])
+  assert.deepEqual([...hidden].sort(), ["company-only", "gone"])
+  assert.equal(clientRowsInLookup(rows, [], []).size, 0)
+})
+
+test("old lists: every list that reads client rows leaves the Lookup's out, and a failed read hides nothing", () => {
+  for (const f of ["app/api/admin/crm/clients/route.ts", "app/api/admin/followups/route.ts", "app/api/cron/lead-followup-digest/route.ts"]) {
+    assert.match(read(f), /withoutLookupRows/, f)
+  }
+  assert.match(read("lib/core-model/client-rows.ts"), /catch \(err\) \{[\s\S]*return clients\n/)
 })

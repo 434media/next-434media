@@ -122,12 +122,19 @@ export function assembleCoreView(stored: CoreBundle, adapted: CoreBundle[], tria
     indexOrg(o)
   }
   const supersededOrg = new Map<string, string>()
+  const savedFrom = (saved: Organization, o: Organization) => {
+    if (!isInLookup(saved) || !o.id.startsWith("org:name:")) return true
+    const from = new Set(saved.legacy_refs.map(refKey))
+    return o.legacy_refs.some((r) => from.has(refKey(r)))
+  }
   for (const o of orgs.values()) for (const old of o.supersedes ?? []) supersededOrg.set(old, o.id)
   for (const bundle of adapted) {
     for (const o of bundle.organizations) {
       // Replaced by a stored record saved from it: shown once, as edited.
       const by = supersededOrg.get(o.id)
-      if (by) {
+      // A read-time company id made from a name is shared by every old record with that name. One in the Lookup replaces
+      // only the records it was saved from, so a later lead whose company has the same name still shows its company.
+      if (by && savedFrom(orgs.get(by) as Organization, o)) {
         const cur = orgs.get(by) as Organization
         orgs.set(by, { ...cur, legacy_refs: unionRefs(cur.legacy_refs, o.legacy_refs) })
         orgRemap.set(o.id, by)

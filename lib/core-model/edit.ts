@@ -210,7 +210,7 @@ function linksOf(view: CoreView, personId: string): Affiliation[] {
  * Save a read-time Person as a stored one that replaces it, with its current links copied as stored links. The
  * Person's emails are claimed (409 if another stored Person holds one).
  */
-async function savePerson(store: CoreStore, view: CoreView, current: Person, ctx: EditContext): Promise<Person> {
+export async function savePerson(store: CoreStore, view: CoreView, current: Person, ctx: Pick<EditContext, "actor">): Promise<Person> {
   const rest: Partial<Person> = { ...current }
   const oldId = current.id
   delete rest.id

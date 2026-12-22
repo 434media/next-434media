@@ -28,6 +28,16 @@
 // linked, not set up and not named. It was made from the phone's company field, which the founder uses for notes
 // (his rule of 2026-12-15). That person's link ends and they keep the text as a note. Anything else moves as
 // `not-tied`.
+//
+// Records read from the old lists (`leads`, `crm_clients`, contact forms, AIM) have no stored copy, and the ties above say
+// little about them: an old client row is its own `source`. Whether one shows real contact or an opportunity is in its
+// notes, so it is read first, and the plan names the ones the reading left out (`reviewedIds`; founder, 2026-12-22: "keeping
+// people I have done business with or had direct contact with"). The rule fails safe both ways:
+//   - an old record the list does not name stays, so one that arrived after the reading is never moved unread;
+//   - a named one still stays when a firm tie holds it: two-way mail, a task, a project, a teammate, a person's own add, or
+//     a current client, open lead or recent customer. The counts say how many were held.
+// An old company moves when it is named, or when every person linked to it moves, and nothing firm holds it. A stored
+// record may be named too: a phone contact kept only because an old row had the same name.
 
 import type { Activity, Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
 import { companyNoteKey, domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey, personNameKeys, phoneKey } from "./identity"
@@ -61,6 +71,13 @@ export interface CleanupSources {
   /** Tie I: companies that are clients, open leads or recent customers now: names, and domains (or websites, emails). */
   currentNames?: Iterable<string>
   currentDomains?: Iterable<string>
+  /** Tie I, for a record named in `reviewedIds`: the addresses of open leads and current clients, free mail included. */
+  currentEmails?: Iterable<string>
+  /** Records someone read and left out: ids as the view holds them. Without it, no record from an old list is planned. */
+  reviewedIds?: Iterable<string>
+  /** Companies a task, project, vendor or recent customer names, without the old lists: domains (or websites) and names. */
+  firmDomains?: Iterable<string>
+  firmOrganizations?: Iterable<string>
   /** Organizations a client, deal, project or task names: domains (or websites) and names. */
   namedDomains: Iterable<string>
   namedOrganizations: Iterable<string>
@@ -82,6 +99,8 @@ export interface CleanupDecision {
   end_links?: string[]
   /** For a moving phone-note organization: the people who stay and keep its name as a note. */
   note_people?: string[]
+  /** Read from an old list: the move saves a stored copy first (lib/core-model/old-records.ts). */
+  old_list?: true
 }
 
 export interface CleanupCounts {
@@ -96,6 +115,8 @@ export interface CleanupCounts {
   notes_kept: number
   /** Records already in the Lookup, left as they are. */
   already_in_lookup: { people: number; organizations: number }
+  /** Records read from the old lists. Only when the plan named the reviewed ones; `held` were named and still stay. */
+  old_lists?: { people_stay: number; people_move: number; organizations_stay: number; organizations_move: number; held: number }
 }
 
 export interface CleanupPlan {
@@ -150,6 +171,9 @@ const lowerSet = (xs: Iterable<string> | undefined, norm: (s: string) => string)
 
 const isStoredLive = (r: { read_only?: boolean; merged_into?: string }) => !r.read_only && !r.merged_into
 
+/** The ties that hold a person even when someone read their record and left them out. */
+const FIRM_PERSON_TIES: ReadonlySet<PersonTie> = new Set<PersonTie>(["task", "mail", "project", "team", "hand", "customer"])
+
 /**
  * The plan: a decision for every stored Person and Organization not already in the Lookup. `view` is the whole
  * assembled view (every record, unfiltered); the route reads it as the founder. `now` is an ISO time, for the 12-month
@@ -180,6 +204,10 @@ export function classifyCleanup(
   const namedDomains = lowerSet(sources.namedDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
   const namedNames = lowerSet(sources.namedOrganizations, organizationNameKey)
   const mailDomains = lowerSet(sources.twoWayDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
+  const reviewed = new Set(Array.from(sources.reviewedIds ?? []).filter(Boolean))
+  const currentEmails = lowerSet(sources.currentEmails, normalizeEmail)
+  const firmDomains = new Set([...lowerSet(sources.firmDomains, (d) => normalizeDomain(d) || domainFromEmail(d)), ...currentDomains, ...mailDomains])
+  const firmNames = new Set([...lowerSet(sources.firmOrganizations, organizationNameKey), ...lowerSet(sources.currentNames, organizationNameKey)])
 
   const counts: CleanupCounts = {
     people: { stored: 0, stay: 0, move: 0, move_personal: 0, move_business: 0 },
@@ -190,18 +218,27 @@ export function classifyCleanup(
     links_ended: 0,
     notes_kept: 0,
     already_in_lookup: { people: 0, organizations: 0 },
+    ...(reviewed.size ? { old_lists: { people_stay: 0, people_move: 0, organizations_stay: 0, organizations_move: 0, held: 0 } } : {}),
   }
+  const old = counts.old_lists
 
   // People first: an organization's decision depends on who stays.
   const people: CleanupDecision[] = []
   const staying = new Set<string>()
+  const movingOld = new Set<string>()
   for (const p of view.people) {
-    if (!isStoredLive(p)) continue
+    if (p.merged_into || (p.read_only && !old)) continue
     if (isInLookup(p)) {
       counts.already_in_lookup.people++
       continue
     }
-    counts.people.stored++
+    const named = reviewed.has(p.id)
+    if (p.read_only && !named) {
+      // Not read, or read and kept: it stays.
+      if (old) old.people_stay++
+      continue
+    }
+    if (!p.read_only) counts.people.stored++
     const emails = p.emails.map(normalizeEmail).filter(Boolean)
     const has = (set: Set<string>) => emails.some((e) => set.has(e))
     const ties: PersonTie[] = []
@@ -210,14 +247,32 @@ export function classifyCleanup(
     if (has(twoWay)) ties.push("mail")
     if (has(projectEmails)) ties.push("project")
     if (p.consent?.email?.status === "granted") ties.push("consent")
-    if (has(teamEmails) || emails.some((e) => e.endsWith("@434media.com"))) ties.push("team")
+    // An address like name+test@434media.com is a test sign-up, not a teammate: a named record needs the roster itself.
+    if (has(teamEmails) || (!named && emails.some((e) => e.endsWith("@434media.com")))) ties.push("team")
     if (!addedByMachine(p)) ties.push("hand")
     if (personNameKeys(p.name).some((k) => matchNames.has(k)) || (p.phones ?? []).some((x) => matchPhones.has(phoneKey(x)))) {
       ties.push("match")
     }
-    if (atCurrent.has(p.id) || emails.some((e) => currentDomains.has(domainFromEmail(e)))) ties.push("customer")
+    if (atCurrent.has(p.id) || emails.some((e) => currentDomains.has(domainFromEmail(e))) || (named && has(currentEmails))) ties.push("customer")
     if (p.lifecycle_stage === "lead" || p.lifecycle_stage === "customer") ties.push("stage")
-    const relationship = p.relationship === "personal" ? "personal" : "business"
+    const relationship: "personal" | "business" = p.relationship === "personal" ? "personal" : "business"
+    if (named) {
+      const firm = ties.filter((t) => FIRM_PERSON_TIES.has(t))
+      if (old && firm.length) old.held++
+      if (!firm.length) ties.length = 0
+    }
+    if (p.read_only) {
+      const entry = { kind: "person" as const, id: p.id, name: p.name, relationship, old_list: true as const }
+      if (ties.length) {
+        if (old) old.people_stay++
+        people.push({ ...entry, decision: "stay", ties })
+      } else {
+        if (old) old.people_move++
+        movingOld.add(p.id)
+        people.push({ ...entry, decision: "move", ties: [], reason: relationship === "personal" ? "personal" : "not-tied" })
+      }
+      continue
+    }
     if (ties.length) {
       staying.add(p.id)
       counts.people.stay++
@@ -255,8 +310,48 @@ export function classifyCleanup(
     }
   }
 
+  // For a company from an old list, or a named one: anyone who is not moving, stored or not, keeps it.
+  const leaving = new Set([...movingOld, ...people.filter((d) => d.decision === "move").map((d) => d.id)])
+  const keptDomains = new Set(view.people.filter((p) => !p.merged_into && !isInLookup(p) && !leaving.has(p.id)).flatMap((p) => p.emails.map(domainFromEmail)).filter(Boolean))
+  const firmOrganizationTies = (o: Organization): OrganizationTie[] => {
+    const ties: OrganizationTie[] = []
+    const domain = normalizeDomain(o.domain)
+    if (o.own) ties.push("own")
+    if (o.capabilities?.trim() || o.rates?.trim()) ties.push("set_up")
+    if ((domain && firmDomains.has(domain)) || firmNames.has(organizationNameKey(o.name))) ties.push("named")
+    if ((linksByOrg.get(o.id) ?? []).some((a) => a.active !== false && !leaving.has(a.person_id))) ties.push("linked")
+    if (domain && keptDomains.has(domain)) ties.push("domain")
+    return ties
+  }
+
   const organizations: CleanupDecision[] = []
   for (const o of view.organizations) {
+    if (o.merged_into || (o.read_only && !old)) continue
+    if (o.read_only || (old && reviewed.has(o.id) && !isInLookup(o))) {
+      const named = reviewed.has(o.id)
+      const ties = firmOrganizationTies(o)
+      // Nobody linked and nobody read it: it stays, like a person who was not read.
+      const stays = ties.length > 0 || (!named && !(linksByOrg.get(o.id) ?? []).length)
+      if (!o.read_only) counts.organizations.stored++
+      if (old && named && ties.length) old.held++
+      const entry = { kind: "organization" as const, id: o.id, name: o.name, ...(o.read_only ? { old_list: true as const } : {}) }
+      if (stays) {
+        if (o.read_only && old) old.organizations_stay++
+        if (!o.read_only) {
+          counts.organizations.stay++
+          for (const t of ties) counts.organization_ties[t]++
+        }
+        organizations.push({ ...entry, decision: "stay", ties })
+      } else {
+        if (o.read_only && old) old.organizations_move++
+        if (!o.read_only) {
+          counts.organizations.move++
+          counts.organizations.move_not_tied++
+        }
+        organizations.push({ ...entry, decision: "move", ties: [], reason: "not-tied" })
+      }
+      continue
+    }
     if (!isStoredLive(o)) continue
     if (isInLookup(o)) {
       counts.already_in_lookup.organizations++
@@ -322,8 +417,13 @@ export function countsLine(c: CleanupCounts): string {
   const ties = PERSON_TIES.filter((t) => c.people_ties[t] > 0)
     .map((t) => `${t} ${n(c.people_ties[t])}`)
     .join(", ")
+  const old = c.old_lists
   const parts = [
-    `People: ${countOf(c.people.stay, "stays", "stay")}, ${countOf(c.people.move, "moves", "move")} (${n(c.people.move_personal)} personal, ${n(c.people.move_business)} business, tied to nothing).`,
+    old
+      ? `From the old client, lead and form lists: ${countOf(old.people_stay, "person stays", "people stay")}, ${countOf(old.people_move, "moves", "move")}; ${countOf(old.organizations_stay, "company stays", "companies stay")}, ${countOf(old.organizations_move, "moves", "move")}.`
+      : "",
+    old?.held ? `${countOf(old.held, "record was", "records were")} listed to move and kept, because mail, a task, a project or a current client holds ${old.held === 1 ? "it" : "them"}.` : "",
+    `${old ? "Already stored: people" : "People"}: ${countOf(c.people.stay, "stays", "stay")}, ${countOf(c.people.move, "moves", "move")} (${n(c.people.move_personal)} personal, ${n(c.people.move_business)} business, tied to nothing).`,
     ties ? `Kept by: ${ties}.` : "",
     `Organizations: ${countOf(c.organizations.stay, "stays", "stay")}, ${countOf(c.organizations.move, "moves", "move")} (${countOf(c.organizations.move_phone_note, "made from a phone note", "made from phone notes")}, ${n(c.organizations.move_not_tied)} tied to nothing).`,
     c.links_ended === 1

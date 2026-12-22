@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getLeads } from "@/lib/firestore-leads"
 import { getClients } from "@/lib/firestore-crm"
+import { withoutLookupRows } from "@/lib/core-model/client-rows"
 
 export const dynamic = "force-dynamic"
 
@@ -39,7 +40,7 @@ export async function GET() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
   }
   try {
-    const [leads, clients] = await Promise.all([getLeads(), getClients()])
+    const [leads, clients] = await Promise.all([getLeads(), getClients().then(withoutLookupRows)])
     const today = new Date().toISOString().split("T")[0]
     const items: FollowupItem[] = []
 
