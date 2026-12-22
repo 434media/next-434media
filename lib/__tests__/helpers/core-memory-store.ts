@@ -4,7 +4,7 @@ import type { Activity, Affiliation, LookupMark, MergeRecord, Organization, Pers
 import type { ActivityInput } from "../../core-model/activity"
 import { normalizeEmail, organizationNameKey } from "../../core-model/identity"
 import { stageMoveRefusal } from "../../core-model/lifecycle"
-import { CoreRuleError, DuplicateError, lookupMarkRefusal, type CoreStore, type LeadPath, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type CoreStore, type LeadPath, type LookupMarkOptions, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
 
 export const AT = "2026-11-13T15:00:00.000Z"
 
@@ -104,6 +104,12 @@ export class MemoryStore implements CoreStore {
     this.activities.set(a.id, a)
     return a
   }
+  async createActivityOnce(id: string, input: ActivityInput) {
+    if (this.activities.has(id)) return false
+    this.writes++
+    this.activities.set(id, { ...input, id, triaged: false, created_at: AT })
+    return true
+  }
   async getTriage(id: string) {
     return this.triage.get(id) ?? null
   }
@@ -135,11 +141,11 @@ export class MemoryStore implements CoreStore {
     return kept
   }
   /** As the Firestore store: checked on the current read, then written; nothing else is touched. */
-  async setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null) {
+  async setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null, opts?: LookupMarkOptions) {
     const map = (kind === "person" ? this.people : this.orgs) as Map<string, Person | Organization>
-    lookupMarkRefusal(map.get(id) ?? null, mark)
+    lookupMarkRefusal(map.get(id) ?? null, mark, opts)
     this.writes++
-    const next = { ...(map.get(id) as Person | Organization), updated_at: AT } as Person & Organization
+    const next = { ...(map.get(id) as Person | Organization), ...restoredByPatch(map.get(id) ?? null, mark, opts, AT), updated_at: AT } as Person & Organization
     if (mark) next.archived = mark
     else delete next.archived
     map.set(id, next)

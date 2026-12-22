@@ -7,8 +7,8 @@ import { normalizeRelationship, normalizeVisibility } from "./core-model/visibil
 import { stageMoveRefusal } from "./core-model/lifecycle"
 import { normalizeAddressBook } from "./core-model/address-book"
 import { normalizeEmail } from "./core-model/identity"
-import { normalizeArchivedMark } from "./core-model/lookup-mark"
-import { CoreRuleError, DuplicateError, lookupMarkRefusal, type NewPerson, type PersonMergePlan } from "./core-model/service"
+import { normalizeArchivedMark, normalizeRestoredBy } from "./core-model/lookup-mark"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type LookupMarkOptions, type NewPerson, type PersonMergePlan } from "./core-model/service"
 import { asStringArray, emailClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
 
 // People (the core model). One Person per email: each address is claimed in `crm_person_emails` inside the same
@@ -53,6 +53,7 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Person {
     merged_into: typeof raw.merged_into === "string" && raw.merged_into ? raw.merged_into : undefined,
     // The Lookup mark (TSK-117). An unreadable one reads as none: a half-written mark never hides a record.
     archived: normalizeArchivedMark(raw.archived),
+    restored_by_run: normalizeRestoredBy(raw.restored_by_run),
     created_at: created,
     updated_at: toIsoString(raw.updated_at),
   }
@@ -162,14 +163,15 @@ export async function updatePerson(id: string, patch: Partial<NewPerson>): Promi
  * Set or clear a Person's Lookup mark (TSK-117), in one transaction on its own read (lookupMarkRefusal). Their email
  * claims, links and history are untouched, so the phone sync still finds them and a restore loses nothing.
  */
-export async function setPersonLookupMark(id: string, mark: LookupMark | null): Promise<void> {
+export async function setPersonLookupMark(id: string, mark: LookupMark | null, opts?: LookupMarkOptions): Promise<void> {
   const db = getDb()
   const ref = db.collection(COLLECTION).doc(id)
   const now = new Date().toISOString()
   await db.runTransaction(async (tx) => {
     const cur = await tx.get(ref)
-    lookupMarkRefusal(cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null, mark)
-    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, updated_at: now })
+    const current = cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null
+    lookupMarkRefusal(current, mark, opts)
+    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, ...restoredByPatch(current, mark, opts, now), updated_at: now })
   })
   invalidatePeople()
 }

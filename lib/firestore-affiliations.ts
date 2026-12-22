@@ -24,6 +24,7 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Affiliation
     role: (AFFILIATION_ROLES.includes(raw.role) ? raw.role : "prospect") as AffiliationRole,
     title: typeof raw.title === "string" && raw.title ? raw.title : undefined,
     active: raw.active !== false,
+    saved_by_run: typeof raw.saved_by_run === "string" && raw.saved_by_run ? raw.saved_by_run : undefined,
     created_at: toIsoString(raw.created_at),
     updated_at: toIsoString(raw.updated_at),
   }

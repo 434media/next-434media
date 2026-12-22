@@ -5,7 +5,7 @@
  *   1b. a phone contact with no work email stays when a full name or phone number matches a record; a first name or a
  *      short number never matches;
  *   1c. spelling and middle names still match, and someone at a current client, open lead or recent customer stays, by
- *       email domain or by the phone's company note;
+ *       email domain or by the phone's company note, whether or not their link to a company made from it is still open;
  *   2. two-way mail counts only both ways, inside 12 months, and never from a broadcast;
  *   3. the stage rule keeps a lead or customer, and the counts say when it is the only tie;
  *   4. organizations: own, set up, named, mailed both ways, linked to a staying person, or on a staying person's
@@ -21,6 +21,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import type { Activity, Affiliation, Organization, Person } from "../../types/core-model"
 import { classifyCleanup, countOf, countsLine, notesLikeName, twoWayFromActivities, type CleanupSources } from "../core-model/cleanup"
+import { emptyAddressBook } from "../core-model/address-book"
 import { companyNoteKey, personNameKeys, phoneKey } from "../core-model/identity"
 
 const NOW = "2026-12-15T15:00:00.000Z"
@@ -183,6 +184,19 @@ test("1c. someone at a current client, open lead or recent customer stays", () =
   assert.deepEqual(decisionOf(plan, "note")?.note_people, ["in-note"])
   assert.match(countsLine(plan.counts), /Kept by: customer 3\./)
   assert.equal(companyNoteKey("Co"), "")
+})
+
+test("1c. the phone's own company text keeps someone at a current client, after a move ended their link to it", () => {
+  const book = (...companies: (string | undefined)[]) => ({ address_book: { ...emptyAddressBook(), organizations: companies.map((name) => ({ name })) } })
+  const people = [
+    person("in-text", [], book(undefined, "Pim's boss, Sample Works TX")),
+    person("other-text", [], book("Unrelated")),
+    person("no-text", [], book()),
+  ]
+  const note = org("note", { name: "Pim's boss, Sample Works TX", archived: { at: OLD, by: "founder@example.test", reason: "phone-note", via: "cleanup", before: { ended_links: [] } } })
+  const plan = classifyCleanup(view(people, [note], [link("1", "in-text", "note", { active: false })]), { ...NONE, currentNames: ["SampleWorks, LLC"] }, NOW)
+  assert.deepEqual(decisionOf(plan, "in-text")?.ties, ["customer"])
+  for (const id of ["other-text", "no-text"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
 })
 
 test("2. two-way mail: both ways, inside 12 months, never a broadcast", () => {

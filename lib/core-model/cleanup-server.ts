@@ -14,6 +14,8 @@
 //   - Each record moved writes `moves/<kind>_<id>`: what it ended and the notes it wrote.
 //   - Undo restores, 200 a click, every record still marked with this run's id (restoreFromLookup), so a record someone
 //     already restored by hand is left as it is. Notes written by the move stay, as history.
+//   - An add run (kind `add`: people brought in or back) is stored, leased and stopped the same way, by the helpers
+//     exported here; what it does is in ./cleanup-add-server.ts. A plan replaces only an older plan of its own kind.
 
 import { getDb } from "@/lib/firebase-admin"
 import { getLeads } from "@/lib/firestore-leads"
@@ -26,14 +28,16 @@ import { invalidatePeople } from "@/lib/firestore-people"
 import { CRM_COLLECTIONS } from "@/types/crm-types"
 import type { Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
 import { classifyCleanup, countsLine, type CleanupCounts, type CleanupSources } from "./cleanup"
+import type { AddCounts } from "./cleanup-add"
 import { firestoreCoreStore } from "./firestore-store"
 import { domainFromEmail, isOwnDomain } from "./identity"
 import { safeDocId } from "./firestore-util"
 import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 import { moveToLookup, restoreFromLookup, type LookupKind } from "./lookup-move"
 import { oldOrganizationIds, saveOldOrganization, saveOldPerson } from "./old-records"
-import { getCoreView, getLookupView, rebuildVisibleCoreView, type BuiltCoreView, type Viewer } from "./read"
+import { getCoreView, invalidateCoreView, type BuiltCoreView, type Viewer } from "./read"
 import { CoreRuleError, DuplicateError } from "./service"
+import { filterViewFor, lookupViewFor } from "./view-filter"
 import { canSee, effectiveVisibility } from "./visibility"
 
 export const CLEANUP_BATCH = 200
@@ -61,22 +65,18 @@ export interface CleanupItem {
 export interface CleanupBatch {
   at: string
   by: string
-  action: "move" | "undo"
+  action: "move" | "add" | "undo"
   done: number
   skipped: number
   error?: string
 }
 
-export interface CleanupRun {
+interface RunState {
   id: string
-  kind: "move"
   status: CleanupRunStatus
   created_at: string
   created_by: string
-  counts: CleanupCounts
   line: string
-  /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
-  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number; customer_names?: number; reviewed_ids?: number }
   total: number
   chunks: number
   cursor: number
@@ -91,7 +91,40 @@ export interface CleanupRun {
   lease_until?: string
 }
 
-const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
+export interface CleanupRun extends RunState {
+  kind: "move"
+  counts: CleanupCounts
+  /** How many addresses and domains the inbox scan supplied (the lists themselves are not kept). */
+  inputs: { two_way_emails: number; two_way_domains: number; two_way_names?: number; customer_names?: number; reviewed_ids?: number }
+}
+
+/** An add run: `moved` counts the people added or restored, `restored` the people and companies Undo put in the Lookup. */
+export interface AddRun extends RunState {
+  kind: "add"
+  counts: AddCounts
+  inputs: { people: number; restore_ids: number }
+  /** Companies the run made or restored. */
+  companies?: number
+  /** Records Undo left where they are: edited, moved or in use since. */
+  undo_skipped?: number
+}
+
+export type AnyRun = CleanupRun | AddRun
+type RunOf<K extends AnyRun["kind"]> = Extract<AnyRun, { kind: K }>
+
+export const runs = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
+/** A run stored before add runs existed is a move. */
+const kindOf = (raw: { kind?: unknown } | undefined): AnyRun["kind"] => (raw?.kind === "add" ? "add" : "move")
+
+/** The whole view, the Lookup included, with nothing cached under it: this instance may hold lists from before a batch
+ *  another instance ran. */
+export async function freshCoreView(): Promise<BuiltCoreView> {
+  invalidatePeople()
+  invalidateOrganizations()
+  invalidateAffiliations()
+  invalidateCoreView()
+  return getCoreView()
+}
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
 /**
@@ -251,24 +284,34 @@ export async function planCleanup(input: {
   const now = input.now ?? new Date().toISOString()
   const sources = await gatherCleanupSources(input)
   // Built fresh, so a plan never classifies a view from before the last write.
-  const view = await rebuildVisibleCoreView(input.viewer)
-  const lookup = await getLookupView(input.viewer)
+  const whole = await freshCoreView()
+  const view = filterViewFor(whole, input.viewer)
+  const lookup = lookupViewFor(whole, input.viewer)
   const plan = classifyCleanup(view, sources, now)
   plan.counts.already_in_lookup = {
     people: lookup.people.filter((p) => !p.read_only).length,
     organizations: lookup.organizations.filter((o) => !o.read_only).length,
   }
   const items = itemsOf(plan, new Map(view.organizations.map((o) => [o.id, o.name])))
-  const ref = runs().doc()
-  const run: CleanupRun = {
-    id: ref.id,
+  return proposeRun<CleanupRun>(items, {
     kind: "move",
-    status: "proposed",
     created_at: now,
     created_by: input.actor,
     counts: plan.counts,
     line: countsLine(plan.counts),
     inputs: { two_way_emails: input.two_way_emails.length, two_way_domains: input.two_way_domains.length, two_way_names: input.two_way_names.length, customer_names: input.customer_names.length, reviewed_ids: input.reviewed_ids.length },
+  })
+}
+
+type NewRun<R extends AnyRun> = Pick<R, "kind" | "created_at" | "created_by" | "counts" | "line" | "inputs">
+
+/** Store a proposed run and its items, replacing an older plan of the same kind that nobody ran. */
+export async function proposeRun<R extends AnyRun>(items: unknown[], plan: NewRun<R>): Promise<R> {
+  const ref = runs().doc()
+  const run = {
+    ...plan,
+    id: ref.id,
+    status: "proposed",
     total: items.length,
     chunks: Math.ceil(items.length / CHUNK),
     cursor: 0,
@@ -276,43 +319,49 @@ export async function planCleanup(input: {
     skipped: 0,
     restored: 0,
     batches: [],
-  }
+  } as unknown as R
   // The items first, the run last: a run document only exists once all its items do.
   for (let c = 0; c < run.chunks; c++) {
     await ref.collection("items").doc(String(c).padStart(4, "0")).set({ items: items.slice(c * CHUNK, (c + 1) * CHUNK) })
   }
   const older = await runs().where("status", "==", "proposed").get()
   const batch = getDb().batch()
-  for (const d of older.docs) batch.update(d.ref, { status: "superseded" })
-  batch.set(ref, stripId(run))
+  for (const d of older.docs) if (kindOf(d.data()) === run.kind) batch.update(d.ref, { status: "superseded" })
+  const stored: Partial<AnyRun> = { ...run }
+  delete stored.id
+  batch.set(ref, stored)
   await batch.commit()
   return run
 }
 
-function stripId(run: CleanupRun): Omit<CleanupRun, "id"> {
-  const rest: Partial<CleanupRun> = { ...run }
-  delete rest.id
-  return rest as Omit<CleanupRun, "id">
+function readRun(id: string, raw: FirebaseFirestore.DocumentData | undefined): AnyRun | null {
+  return raw ? ({ ...raw, id, kind: kindOf(raw) } as AnyRun) : null
 }
 
-function readRun(id: string, raw: FirebaseFirestore.DocumentData | undefined): CleanupRun | null {
-  return raw ? ({ ...(raw as Omit<CleanupRun, "id">), id } as CleanupRun) : null
-}
-
-/** The latest runs, newest first, without their items. */
-export async function listCleanupRuns(limit = 10): Promise<CleanupRun[]> {
-  const snap = await runs().orderBy("created_at", "desc").limit(limit).get()
-  return snap.docs.map((d) => {
+/** The latest runs, newest first, without their items, and always the current one of each kind. */
+export async function listCleanupRuns(limit = 10): Promise<AnyRun[]> {
+  const snap = await runs().orderBy("created_at", "desc").limit(limit * 5).get()
+  const all = snap.docs.map((d) => {
     const run = readRun(d.id, d.data())!
     delete run.lease_until
     return run
   })
+  const current = (kind: AnyRun["kind"]) => all.find((r) => r.kind === kind && r.status !== "superseded")
+  // Several plans of one kind in a row must not push the other kind's run, and its Undo, off the screen.
+  const shown = new Set([...all.slice(0, limit), current("move"), current("add")])
+  return all.filter((r) => shown.has(r))
+}
+
+/** What kind of run this is, for the one Undo route. */
+export async function cleanupRunKind(runId: string): Promise<AnyRun["kind"]> {
+  return kindOf((await runs().doc(runId).get()).data())
 }
 
 /** What the CRM and the Lookup hold now, for the screen's recount: stored records, and those read from the old lists. */
 export async function recountCleanup(viewer: Viewer) {
-  const view = await rebuildVisibleCoreView(viewer)
-  const lookup = await getLookupView(viewer)
+  const whole = await freshCoreView()
+  const view = filterViewFor(whole, viewer)
+  const lookup = lookupViewFor(whole, viewer)
   return {
     crm_people: view.people.filter((p) => !p.read_only).length,
     crm_organizations: view.organizations.filter((o) => !o.read_only).length,
@@ -324,34 +373,75 @@ export async function recountCleanup(viewer: Viewer) {
 }
 
 /** Take the run's lease for one batch, or refuse: another batch is running, or the run is in the wrong state. */
-async function claim(runId: string, allowed: CleanupRunStatus[], next: CleanupRunStatus, now: string): Promise<CleanupRun> {
+export async function claim<K extends AnyRun["kind"]>(runId: string, kind: K, allowed: CleanupRunStatus[], next: CleanupRunStatus, now: string): Promise<RunOf<K>> {
   const ref = runs().doc(runId)
   return getDb().runTransaction(async (tx) => {
     const run = readRun(runId, (await tx.get(ref)).data())
     if (!run) throw new CoreRuleError("No such cleanup run.", 404, "not_found")
+    if (run.kind !== kind) throw new CoreRuleError(run.kind === "add" ? "This run adds people; it does not move them." : "This run moves records; it does not add people.", 409, "wrong_kind")
     if (!allowed.includes(run.status)) throw new CoreRuleError(`This run is ${run.status}.`, 409, "bad_state")
     if (run.lease_until && run.lease_until > now) throw new CoreRuleError("A batch of this run is still running.", 409, "busy")
     const lease_until = new Date(Date.parse(now) + LEASE_MS).toISOString()
-    const patch: Partial<CleanupRun> = { status: next, lease_until }
+    const patch: Partial<RunState> = { status: next, lease_until }
     if (next === "running" && !run.started_at) patch.started_at = now
     tx.update(ref, patch)
-    return { ...run, ...patch }
+    return { ...run, ...patch } as RunOf<K>
   })
 }
 
-async function readItems(runId: string, from: number, count: number): Promise<CleanupItem[]> {
-  const out: CleanupItem[] = []
+export async function readItems<T>(runId: string, from: number, count: number): Promise<T[]> {
+  const out: T[] = []
   const first = Math.floor(from / CHUNK)
   const last = Math.floor((from + count - 1) / CHUNK)
   for (let c = first; c <= last; c++) {
     const snap = await runs().doc(runId).collection("items").doc(String(c).padStart(4, "0")).get()
-    const items = ((snap.data()?.items as CleanupItem[] | undefined) ?? []).map((item, i) => ({ item, at: c * CHUNK + i }))
+    const items = ((snap.data()?.items as T[] | undefined) ?? []).map((item, i) => ({ item, at: c * CHUNK + i }))
     out.push(...items.filter((x) => x.at >= from && x.at < from + count).map((x) => x.item))
   }
   return out
 }
 
-type Outcome = "moved" | "skipped" | { error: string }
+export type Outcome = "moved" | "skipped" | { error: string }
+
+/**
+ * Do `one` for every item, a few at a time, and stop after the first group with a failure. That group is not counted and
+ * `processed` stays before it: a rerun goes through it again, counting what it did do and retrying the rest.
+ */
+export async function inGroups<T>(items: T[], one: (item: T) => Promise<Outcome>) {
+  const out = { done: 0, skipped: 0, processed: 0, error: undefined as string | undefined }
+  for (let i = 0; i < items.length; i += CONCURRENCY) {
+    const outcomes = await Promise.all(items.slice(i, i + CONCURRENCY).map(one))
+    const failed = outcomes.find((o): o is { error: string } => typeof o === "object")
+    if (failed) {
+      out.error = failed.error
+      break
+    }
+    out.done += outcomes.filter((o) => o === "moved").length
+    out.skipped += outcomes.filter((o) => o === "skipped").length
+    out.processed += outcomes.length
+  }
+  return out
+}
+
+/** Record a batch of a move or an add on its run and release the lease. */
+export async function finishBatch<R extends AnyRun>(run: R, action: "move" | "add", actor: string, batch: Awaited<ReturnType<typeof inGroups>>, more: Partial<R> = {}) {
+  const { done, skipped, processed, error } = batch
+  const cursor = run.cursor + processed
+  const finished = !error && cursor >= run.total
+  const at = new Date().toISOString()
+  const patch: Partial<RunState> = {
+    cursor,
+    moved: run.moved + done,
+    skipped: run.skipped + skipped,
+    batches: [...run.batches, { at, by: actor, action, done, skipped, ...(error ? { error } : {}) }],
+    status: error ? "stopped" : finished ? "done" : "running",
+    lease_until: "",
+    error: error ?? "",
+    ...(finished ? { finished_at: at } : {}),
+  }
+  await runs().doc(run.id).update({ ...patch, ...more })
+  return { run: { ...run, ...patch, ...more }, done, skipped, finished }
+}
 
 /** The view a batch reads old-list records from, and the stored copies that already replace one, by the old id. */
 interface OldRecords {
@@ -461,8 +551,8 @@ async function moveOne(run: CleanupRun, planned: CleanupItem, links: Map<string,
   }
 }
 
-export interface CleanupProgress {
-  run: CleanupRun
+export interface CleanupProgress<R extends AnyRun = CleanupRun> {
+  run: R
   done: number
   skipped: number
   finished: boolean
@@ -471,55 +561,18 @@ export interface CleanupProgress {
 /** Move the run's next batch. Resumes at the cursor; stops at the first failure and says so. */
 export async function moveCleanupBatch(runId: string, actor: string, viewer: Viewer, size = CLEANUP_BATCH): Promise<CleanupProgress> {
   const now = new Date().toISOString()
-  const run = await claim(runId, ["proposed", "running", "stopped"], "running", now)
-  invalidateAffiliations()
-  const links = new Map((await listAffiliations()).map((a) => [a.id, a]))
-  const items = await readItems(runId, run.cursor, Math.min(size, run.total - run.cursor))
+  const run = await claim(runId, "move", ["proposed", "running", "stopped"], "running", now)
+  const items = await readItems<CleanupItem>(runId, run.cursor, Math.min(size, run.total - run.cursor))
   // Read once a batch, fresh and whole, so a copy already in the Lookup is found.
-  invalidatePeople()
-  invalidateOrganizations()
-  await rebuildVisibleCoreView(viewer)
-  const old = oldRecordsOf(await getCoreView())
-  let done = 0
-  let skipped = 0
-  let processed = 0
-  let error: string | undefined
-  for (let i = 0; i < items.length && !error; i += CONCURRENCY) {
-    const group = items.slice(i, i + CONCURRENCY)
-    const outcomes = await Promise.all(group.map((item) => moveOne(run, item, links, old, actor, viewer, now)))
-    const failed = outcomes.find((o): o is { error: string } => typeof o === "object")
-    if (failed) {
-      // The cursor stays at this group and none of it is counted: a rerun counts the records it did move (their mark
-      // names this run) and retries the rest.
-      error = failed.error
-      break
-    }
-    done += outcomes.filter((o) => o === "moved").length
-    skipped += outcomes.filter((o) => o === "skipped").length
-    processed += group.length
-  }
-  const cursor = run.cursor + processed
-  const finished = !error && cursor >= run.total
-  const at = new Date().toISOString()
-  const batchRecord: CleanupBatch = { at, by: actor, action: "move", done, skipped, ...(error ? { error } : {}) }
-  const patch: Partial<CleanupRun> = {
-    cursor,
-    moved: run.moved + done,
-    skipped: run.skipped + skipped,
-    batches: [...run.batches, batchRecord],
-    status: error ? "stopped" : finished ? "done" : "running",
-    lease_until: "",
-    ...(error ? { error } : { error: "" }),
-    ...(finished ? { finished_at: at } : {}),
-  }
-  await runs().doc(runId).update(patch)
-  return { run: { ...run, ...patch }, done, skipped, finished }
+  const old = oldRecordsOf(await freshCoreView())
+  const links = new Map((await listAffiliations()).map((a) => [a.id, a]))
+  return finishBatch(run, "move", actor, await inGroups(items, (item) => moveOne(run, item, links, old, actor, viewer, now)))
 }
 
 /** Undo the run's next batch: restore records still marked with this run's id. */
 export async function undoCleanupBatch(runId: string, actor: string, viewer: Viewer, size = CLEANUP_BATCH): Promise<CleanupProgress> {
   const now = new Date().toISOString()
-  const run = await claim(runId, ["running", "stopped", "done", "undoing"], "undoing", now)
+  const run = await claim(runId, "move", ["running", "stopped", "done", "undoing"], "undoing", now)
   const marked: { kind: LookupKind; id: string }[] = []
   for (const [kind, collection] of [
     ["person", CRM_COLLECTIONS.PEOPLE],

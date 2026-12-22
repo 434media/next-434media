@@ -641,7 +641,8 @@ export const CRM_COLLECTIONS = {
   /**
    * The Cleanup screen's runs (TSK-117; lib/core-model/cleanup-server.ts): one document per plan, with its counts and
    * batches, the records to move in an `items` subcollection, and a `moves` subcollection naming each record a run moved
-   * and the values the move changed. Founder only; holds no contact fields beyond ids and a phone note's text.
+   * and the values the move changed. Founder only. A move holds no contact fields beyond ids and a phone note's text; an
+   * add run's items hold the name, address and sources of each new person, which nothing else has until they are added.
    */
   CLEANUP_RUNS: "crm_cleanup_runs",
   /**

@@ -5,8 +5,8 @@ import type { CompanyLookupMark, CoreRole, LegacyRef, LookupMark, Organization }
 import { CORE_ROLES } from "../types/core-model"
 import { normalizeVisibility } from "./core-model/visibility"
 import { normalizeDomain, organizationNameKey } from "./core-model/identity"
-import { normalizeArchivedMark } from "./core-model/lookup-mark"
-import { DuplicateError, lookupMarkRefusal, type NewOrganization } from "./core-model/service"
+import { normalizeArchivedMark, normalizeRestoredBy } from "./core-model/lookup-mark"
+import { DuplicateError, lookupMarkRefusal, restoredByPatch, type LookupMarkOptions, type NewOrganization } from "./core-model/service"
 import { asStringArray, domainClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
 
 // Organizations (the core model). One per website domain, claimed in `crm_org_domains` in the same transaction
@@ -50,6 +50,7 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Organizatio
     merged_into: str(raw.merged_into),
     // The Lookup mark (TSK-117). An unreadable one reads as none: a half-written mark never hides a record.
     archived: normalizeArchivedMark(raw.archived),
+    restored_by_run: normalizeRestoredBy(raw.restored_by_run),
     created_at: toIsoString(raw.created_at),
     updated_at: toIsoString(raw.updated_at),
   }
@@ -128,14 +129,15 @@ export async function createOrganization(input: NewOrganization): Promise<Organi
  * Set or clear an Organization's Lookup mark (TSK-117), in one transaction on its own read (lookupMarkRefusal). Its
  * domain claim stays, so no second Organization can take the domain while it is in the Lookup.
  */
-export async function setOrganizationLookupMark(id: string, mark: LookupMark | null): Promise<void> {
+export async function setOrganizationLookupMark(id: string, mark: LookupMark | null, opts?: LookupMarkOptions): Promise<void> {
   const db = getDb()
   const ref = db.collection(COLLECTION).doc(id)
   const now = new Date().toISOString()
   await db.runTransaction(async (tx) => {
     const cur = await tx.get(ref)
-    lookupMarkRefusal(cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null, mark)
-    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, updated_at: now })
+    const current = cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null
+    lookupMarkRefusal(current, mark, opts)
+    tx.update(ref, { archived: mark ? stripUndefined({ ...mark }) : null, ...restoredByPatch(current, mark, opts, now), updated_at: now })
   })
   invalidateOrganizations()
 }

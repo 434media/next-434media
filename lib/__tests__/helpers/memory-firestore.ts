@@ -18,6 +18,13 @@ export class MemoryFirestore {
   private seq = 0
   private queue: Promise<unknown> = Promise.resolve()
 
+  /** A second database holding the same documents, for trying one step many times from the same start. */
+  copy(): MemoryFirestore {
+    const db = new MemoryFirestore()
+    db.docs = new Map(this.docs)
+    db.seq = this.seq
+    return db
+  }
   collection(path: string) {
     return new Query(this, path)
   }
@@ -139,7 +146,7 @@ class Query {
  * Put a MemoryFirestore behind lib/firebase-admin for everything loaded after this call: `getDb()` returns it, and each
  * named database is its own empty one. No test that calls this can reach a real database.
  */
-export function installMemoryFirestore(load: NodeJS.Require): { reset: () => MemoryFirestore } {
+export function installMemoryFirestore(load: NodeJS.Require): { reset: (from?: MemoryFirestore) => MemoryFirestore } {
   const box = { db: new MemoryFirestore(), named: new Map<string, MemoryFirestore>() }
   const id = load.resolve("../firebase-admin")
   const exports = {
@@ -156,8 +163,8 @@ export function installMemoryFirestore(load: NodeJS.Require): { reset: () => Mem
   const original = loader._load
   loader._load = (request, ...rest) => (request === "server-only" ? {} : original.call(loader, request, ...rest))
   return {
-    reset() {
-      box.db = new MemoryFirestore()
+    reset(from) {
+      box.db = from?.copy() ?? new MemoryFirestore()
       box.named.clear()
       return box.db
     },
