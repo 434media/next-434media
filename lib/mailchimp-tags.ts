@@ -25,6 +25,7 @@ export const BRANDS = [
   "sdoh",
   "salute",
   "ampd",
+  "milcity", // MilCityUSA, by the id its brand profile uses (founder, 2026-12-21, TSK-148)
 ] as const
 export type Brand = (typeof BRANDS)[number]
 

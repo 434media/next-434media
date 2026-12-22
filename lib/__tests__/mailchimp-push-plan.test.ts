@@ -15,6 +15,8 @@ import {
   isPermanentlyDeletedRefusal,
   isInvalidAddressRefusal,
   isComplianceStateRefusal,
+  isAlreadyInSegmentRefusal,
+  isNotSubscribedRefusal,
   COMPLIANCE_STATE_SUPPRESSION_REASON,
   errorEmail,
   staleSourceFix,
@@ -363,6 +365,25 @@ test("isInvalidAddressRefusal: an address Mailchimp cannot read is marked invali
   const r = await drainPending([m("bad@example.com")], push, { deadline: Number.POSITIVE_INFINITY })
   assert.deepEqual(r.removed, [{ email: "bad@example.com", reason: "invalid_address" }])
   assert.deepEqual(r.suppressed, [])
+})
+
+// ── TSK-148: two answers to a tag request that are not faults (texts from the production logs, 2026-12-19) ──
+
+const IN_SEGMENT = "Email addresses already exist in the static segment"
+const NOT_SUBSCRIBED = '{"title":"Invalid Resource","status":400,"errors":[{"field":"members_to_add","message":"None of the emails provided were subscribed to the list"}]}'
+
+test("isAlreadyInSegmentRefusal: the tag is already on; nothing else", () => {
+  assert.ok(isAlreadyInSegmentRefusal(IN_SEGMENT))
+  for (const other of [NOT_SUBSCRIBED, DELETED, INVALID, COMPLIANCE, "a@example.com is already a list member.", "", undefined]) {
+    assert.ok(!isAlreadyInSegmentRefusal(other), String(other))
+  }
+})
+
+test("isNotSubscribedRefusal: no address in the tag request is subscribed; nothing else", () => {
+  assert.ok(isNotSubscribedRefusal(NOT_SUBSCRIBED))
+  for (const other of [IN_SEGMENT, DELETED, INVALID, COMPLIANCE, "Your merge fields were invalid.", "", undefined]) {
+    assert.ok(!isNotSubscribedRefusal(other), String(other))
+  }
 })
 
 // ── Review 2026-12-09, M4: every single-member Mailchimp tag write passes through lib/mailchimp-tags.ts ──

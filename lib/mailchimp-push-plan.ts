@@ -149,6 +149,23 @@ export function isComplianceStateRefusal(message: string | undefined): boolean {
 }
 
 /**
+ * Mailchimp's answer when an address already carries the tag a request adds ("Email addresses already exist in the static
+ * segment"): the tag is on, so it counts as applied (TSK-148; 643 were counted as errors in the 2026-12-15 full pass).
+ */
+export function isAlreadyInSegmentRefusal(message: string | undefined): boolean {
+  return !!message && /already exist in the static segment/i.test(message)
+}
+
+/**
+ * Mailchimp's 400 to a tag request when no address in it is subscribed, most often a sign-up not confirmed yet ("None of
+ * the emails provided were subscribed to the list"). Nothing to retry within the hour: the daily full pass tries again
+ * (TSK-148). `body` is the reply's text.
+ */
+export function isNotSubscribedRefusal(body: string | undefined): boolean {
+  return !!body && /none of the emails provided were subscribed to the list/i.test(body)
+}
+
+/**
  * The `email_suppression` reason recorded for a compliance-state refusal (lib/firestore-suppression.ts). Suppression,
  * not a Mailchimp-removed mark: the person opted out or the address bounced, so no surface emails it, and no consent
  * record clears it.

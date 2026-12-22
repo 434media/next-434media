@@ -19,6 +19,7 @@ import type {
   MailchimpTagsResponse,
 } from "../types/mailchimp-analytics"
 import { getDefaultAudienceId } from "./mailchimp-config"
+import { isAlreadyInSegmentRefusal, isNotSubscribedRefusal } from "./mailchimp-push-plan"
 
 // Define a type for the static configuration of Mailchimp properties
 interface MailchimpPropertyConfig {
@@ -137,8 +138,15 @@ export async function getAvailableMailchimpProperties(): Promise<MailchimpProper
   return properties
 }
 
-// Make authenticated request to Mailchimp API
-async function makeMailchimpRequest<T>(endpoint: string, options?: { method?: string; body?: object }): Promise<T> {
+/** What makeMailchimpRequest throws when Mailchimp refuses. `body` is set only when the caller's `expected` said yes. */
+type MailchimpRequestError = Error & { status: number; body?: string }
+
+// Make authenticated request to Mailchimp API. `expected` names a refusal the caller handles as a normal answer: it is
+// logged as info, not as an error, and still thrown, with its body, for the caller to catch.
+async function makeMailchimpRequest<T>(
+  endpoint: string,
+  options?: { method?: string; body?: object; expected?: (status: number, body: string) => boolean },
+): Promise<T> {
   const client = getMailchimpClient()
   const url = `${client.baseUrl}${endpoint}`
   const method = options?.method || "GET"
@@ -156,19 +164,23 @@ async function makeMailchimpRequest<T>(endpoint: string, options?: { method?: st
 
   if (!response.ok) {
     const errorText = await response.text()
+    const expected = options?.expected?.(response.status, errorText) ?? false
     // 404 on /lists/{id} is the expected outcome when an env-configured
     // audience has been deleted from Mailchimp. Demote to debug so stale
     // env vars don't spam the error log; the caller can still detect
     // the 404 via the attached `status` property on the thrown error.
     if (response.status === 404) {
       console.debug(`[Mailchimp] ${endpoint} returned 404 (audience may have been deleted)`)
+    } else if (expected) {
+      console.info(`[Mailchimp] ${endpoint} answered ${response.status}, an answer its caller handles`)
     } else {
       console.error(`[Mailchimp] API Error: ${response.status} - ${errorText}`)
     }
     const err = new Error(
       `Mailchimp API Error: ${response.status} - ${response.statusText}`,
-    ) as Error & { status: number }
+    ) as MailchimpRequestError
     err.status = response.status
+    if (expected) err.body = errorText
     throw err
   }
 
@@ -881,6 +893,11 @@ export interface MailchimpPushResult {
   newMembers: number
   /** Members already in the audience whose tags were applied (their status and merge fields are left as they are). */
   updatedMembers: number
+  /**
+   * Members already in the audience that Mailchimp would not tag because they are not subscribed, most often a sign-up not
+   * confirmed yet. Not an error: the daily full pass tries them again (TSK-148).
+   */
+  notSubscribed: number
   /** Per-email errors returned by Mailchimp's batch endpoint. */
   errors: Array<{ email: string; code: string; message: string; field?: string; fieldMessage?: string }>
 }
@@ -893,6 +910,11 @@ const PUSH_CHUNK_SIZE = 500 // Mailchimp's per-request cap on batch operations
  */
 export function isAlreadyMemberRefusal(e: { error?: string; error_code?: string }): boolean {
   return e.error_code === "ERROR_CONTACT_EXISTS" || /already a list member/i.test(e.error ?? "")
+}
+
+/** Mailchimp's 400 to a tag request when no address in it is subscribed (TSK-148). Any other status or text is an error. */
+function isNotSubscribedAnswer(status: number | undefined, body: string | undefined): boolean {
+  return status === 400 && isNotSubscribedRefusal(body)
 }
 
 /** Tag name → its static segment id, per audience, for this server instance. */
@@ -932,6 +954,9 @@ async function tagSegmentId(audienceId: string, name: string): Promise<number> {
  * Errors are returned per-email rather than thrown, so the caller can surface partial-success cases. A failed request
  * records "request_failed" for each email it carried, which the hourly push retries.
  *
+ * Two answers to a tag request are not errors (TSK-148). An address that already carries the tag counts as updated. When no
+ * address in the request is subscribed, they are counted in `notSubscribed` and wait for the daily full pass.
+ *
  * Status for a new member:
  * - "pending": Mailchimp sends its double opt-in confirmation email; the default for a sign-up (SP-7).
  * - "subscribed": consent given here (an event registrant's explicit opt-in).
@@ -947,6 +972,7 @@ export async function pushMembersToMailchimp(
     attempted: members.length,
     newMembers: 0,
     updatedMembers: 0,
+    notSubscribed: 0,
     errors: [],
   }
 
@@ -1007,20 +1033,27 @@ export async function pushMembersToMailchimp(
     // Existing members: tags only, through each tag's static segment. Their status is never sent.
     if (existing.length) {
       const failed = new Map<string, { code: string; message: string }>()
+      const waiting = new Set<string>()
       for (const tag of cleanTags) {
         try {
           const segmentId = await tagSegmentId(audienceId, tag)
           const data = await makeMailchimpRequest<{ errors?: Array<{ email_addresses?: string[]; error?: string }> }>(
             `/lists/${audienceId}/segments/${segmentId}`,
-            { method: "POST", body: { members_to_add: existing } },
+            { method: "POST", body: { members_to_add: existing }, expected: isNotSubscribedAnswer },
           )
           for (const e of data.errors ?? []) {
+            if (isAlreadyInSegmentRefusal(e.error)) continue // the tag is already on
             for (const email of e.email_addresses ?? []) {
               const k = email.trim().toLowerCase()
               if (!failed.has(k)) failed.set(k, { code: "tag_not_applied", message: e.error || "Tag not applied" })
             }
           }
         } catch (err) {
+          const { status: answered, body: answer } = err as Partial<MailchimpRequestError>
+          if (isNotSubscribedAnswer(answered, answer)) {
+            for (const email of existing) waiting.add(email)
+            continue
+          }
           const message = err instanceof Error ? err.message : String(err)
           for (const email of existing) failed.set(email, { code: "request_failed", message })
         }
@@ -1028,6 +1061,7 @@ export async function pushMembersToMailchimp(
       for (const email of existing) {
         const f = failed.get(email)
         if (f) result.errors.push({ email, code: f.code, message: f.message })
+        else if (waiting.has(email)) result.notSubscribed++
         else result.updatedMembers++
       }
     }
