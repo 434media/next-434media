@@ -166,14 +166,14 @@ test("1c. someone at a current client, open lead or recent customer stays", () =
     person("in-note", []),
     person("ended", []),
     person("elsewhere", ["x@other.test"]),
-    person("free-mail", ["someone@gmail.com"]),
+    person("free-mail", ["x@gmail.com"]),
   ]
   const orgs = [org("note", { name: "Pim's boss, Sample Works TX" }), org("past", { name: "Sample Works" }), org("other", { name: "Unrelated" })]
   const links = [link("1", "in-note", "note"), link("2", "ended", "past", { active: false }), link("3", "elsewhere", "other")]
   const plan = classifyCleanup(view(people, orgs, links), {
     ...NONE,
     currentNames: ["SampleWorks, LLC", "Co", ""],
-    currentDomains: ["billing@client.test", "https://www.customer.test/about", "owner@gmail.com"],
+    currentDomains: ["billing@client.test", "https://www.customer.test/about", "x@gmail.com"],
   }, NOW)
   for (const id of ["on-domain", "on-site", "in-note"]) assert.deepEqual(decisionOf(plan, id)?.ties, ["customer"], id)
   for (const id of ["ended", "elsewhere", "free-mail"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
