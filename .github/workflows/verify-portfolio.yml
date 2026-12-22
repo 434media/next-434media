@@ -188,6 +188,10 @@ jobs:
       # The Cleanup's batches on an in-memory Firestore: a move or an undo stopped at any write, then run again, ends the
       # same: every record moved once, no second copy, the old rows never written, and someone's edit since left alone.
       - run: tsx --test lib/__tests__/core-model-cleanup-batch.test.ts
+      # The Cleanup's add runs (TSK-117): who is new, restored, already there or left out; someone a person removed or
+      # marked never comes back; an add or an undo stopped at any write ends the same, with no second person, company, link
+      # or note; Undo leaves what was edited or used since; and only the founder can plan, add or undo.
+      - run: tsx --test lib/__tests__/core-model-cleanup-add.test.ts
       # The company lookup (V1 item 4): a business arrival's company is looked up once by its email domain, never for a
       # personal contact, the Google Contacts import, free-mail or 434's own domains; capped daily and per run, every
       # credit logged; it writes only the Organization and the grade is rescored on the real company. 434's own company

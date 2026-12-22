@@ -6,7 +6,7 @@
 // Pure, with no Firestore: the stores normalize the stored field through normalizeArchivedMark, and every reader asks
 // isInLookup.
 
-import type { AffiliationRole, LookupEndedLink, LookupMark, LookupReason, LookupVia } from "@/types/core-model"
+import type { AffiliationRole, LookupEndedLink, LookupMark, LookupReason, LookupRestoredBy, LookupVia } from "@/types/core-model"
 import { AFFILIATION_ROLES, LOOKUP_REASONS, LOOKUP_VIAS } from "@/types/core-model"
 
 /** True while a record is in the Lookup. A missing or unreadable mark is not a mark: the record stays in the CRM. */
@@ -58,6 +58,21 @@ export function normalizeArchivedMark(raw: unknown): LookupMark | undefined {
     ...(str(r.assistant) ? { assistant: str(r.assistant) } : {}),
     before: { ended_links: ended, ...(str(before.note_activity_id) ? { note_activity_id: str(before.note_activity_id) } : {}) },
   }
+}
+
+/** The stored `restored_by_run` field, or undefined. Without a readable mark it is no stamp: there is nothing to put back. */
+export function normalizeRestoredBy(raw: unknown): LookupRestoredBy | undefined {
+  if (!raw || typeof raw !== "object") return undefined
+  const r = raw as Record<string, unknown>
+  const run_id = str(r.run_id)
+  const at = iso(r.at)
+  const mark = normalizeArchivedMark(r.mark)
+  return run_id && at && mark ? { run_id, at, mark } : undefined
+}
+
+/** A mark a person chose (removed the record, or marked it Move): no plan brings that record back, only a person does. */
+export function isPersonsChoice(mark: Pick<LookupMark, "reason">): boolean {
+  return mark.reason === "removed" || mark.reason === "marked"
 }
 
 /**

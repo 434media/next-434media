@@ -11,7 +11,7 @@ import type { LeadSource } from "@/types/crm-types"
 import type { Activity, LookupMark, Person } from "@/types/core-model"
 import { invalidateCoreView } from "./read"
 import { splitName } from "./identity"
-import type { CoreStore, LeadPath } from "./service"
+import type { CoreStore, LeadPath, LookupMarkOptions } from "./service"
 
 function writes<T extends (...args: never[]) => Promise<unknown>>(fn: T): T {
   return (async (...args: Parameters<T>) => {
@@ -38,13 +38,14 @@ export const firestoreCoreStore: CoreStore = {
   createAffiliation: writes(affs.createAffiliation),
   updateAffiliation: writes(affs.updateAffiliation),
   createActivity: writes(acts.createActivity),
+  createActivityOnce: writes(acts.createActivityWithId),
   getTriage: acts.getTriage,
   recordTriage: writes(acts.recordTriage),
   removeTriage: writes(removeTriage),
   recordMerge: writes(acts.recordMerge),
   mergePeopleAtomically: writes(people.mergePeopleAtomically),
-  setLookupMark: writes((kind: "person" | "organization", id: string, mark: LookupMark | null) =>
-    kind === "person" ? people.setPersonLookupMark(id, mark) : orgs.setOrganizationLookupMark(id, mark),
+  setLookupMark: writes((kind: "person" | "organization", id: string, mark: LookupMark | null, opts?: LookupMarkOptions) =>
+    kind === "person" ? people.setPersonLookupMark(id, mark, opts) : orgs.setOrganizationLookupMark(id, mark, opts),
   ),
 }
 

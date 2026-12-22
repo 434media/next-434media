@@ -38,6 +38,7 @@ import type {
   LifecycleStage,
   MergeRecord,
   LookupMark,
+  LookupRestoredBy,
   Organization,
   Person,
   Relationship,
@@ -57,9 +58,10 @@ import { effectiveVisibility } from "./visibility"
 import { companyFromContact, type CompanyChoice, type SuppliedCard } from "./company-rule"
 import { isInLookup } from "./lookup-mark"
 
-// `archived` (the Lookup mark) is written only by CoreStore.setLookupMark, never by a create or an update.
-export type NewPerson = Omit<Person, "id" | "created_at" | "updated_at" | "read_only" | "archived">
-export type NewOrganization = Omit<Organization, "id" | "created_at" | "updated_at" | "read_only" | "archived">
+// `archived` (the Lookup mark) and `restored_by_run` are written only by CoreStore.setLookupMark, never by a create or an
+// update.
+export type NewPerson = Omit<Person, "id" | "created_at" | "updated_at" | "read_only" | "restored_by_run" | "archived">
+export type NewOrganization = Omit<Organization, "id" | "created_at" | "updated_at" | "read_only" | "restored_by_run" | "archived">
 export type NewAffiliation = Omit<Affiliation, "id" | "created_at" | "updated_at" | "read_only">
 
 export interface CoreStore {
@@ -83,6 +85,8 @@ export interface CoreStore {
   updateAffiliation(id: string, patch: Partial<Pick<Affiliation, "role" | "title" | "active">>): Promise<void>
   /** Write-once. There is no update or delete. */
   createActivity(input: ActivityInput): Promise<Activity>
+  /** Write-once under a chosen id: false, writing nothing, when that id is already recorded. */
+  createActivityOnce(id: string, input: ActivityInput): Promise<boolean>
   getTriage(activityId: string): Promise<TriageRecord | null>
   recordTriage(record: TriageRecord): Promise<void>
   /** Undo only (undoTriage): the activity goes back to the inbox. */
@@ -97,21 +101,34 @@ export interface CoreStore {
   /**
    * The only writer of the Lookup mark (TSK-117). One transaction, on its own read: a mark is set only on a record that
    * has none, and cleared only from one that has one; a missing or merged record is refused. Refusals are
-   * CoreRuleError: 404 `not_found`, 409 `merged`, `already_in_lookup` or `not_in_lookup`.
+   * CoreRuleError: 404 `not_found`, 409 `merged`, `already_in_lookup`, `not_in_lookup` or `changed`.
    */
-  setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null): Promise<void>
+  setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null, opts?: LookupMarkOptions): Promise<void>
+}
+
+export interface LookupMarkOptions {
+  /** Clearing only: the add run bringing the record back. The mark it clears is kept on the record (`restored_by_run`). */
+  restoredByRun?: string
+  /** Refuse (`changed`) unless the record's `updated_at` is still this: nobody has edited it since. */
+  unchangedSince?: string
 }
 
 /**
  * The check setLookupMark makes on its transaction's read (shared by the Firestore and in-memory stores). Throws
  * CoreRuleError to refuse.
  */
-export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: string } | null, mark: LookupMark | null): void {
+export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: string; updated_at?: string } | null, mark: LookupMark | null, opts: LookupMarkOptions = {}): void {
   if (!current) throw new CoreRuleError("Not found", 404, "not_found")
   if (current.merged_into) throw new CoreRuleError("That record was merged into another; move the one it was merged into.", 409, "merged")
   const marked = isInLookup(current)
   if (mark && marked) throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
   if (!mark && !marked) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
+  if (opts.unchangedSince && current.updated_at !== opts.unchangedSince) throw new CoreRuleError("That record was changed since.", 409, "changed")
+}
+
+/** The stamp a clearing write leaves for an add run (shared by the two stores); empty for every other write. */
+export function restoredByPatch(current: { archived?: LookupMark } | null, mark: LookupMark | null, opts: LookupMarkOptions | undefined, at: string): { restored_by_run?: LookupRestoredBy } {
+  return !mark && opts?.restoredByRun && current?.archived ? { restored_by_run: { run_id: opts.restoredByRun, at, mark: current.archived } } : {}
 }
 
 /** What a merge writes, decided by planPersonMerge on the transaction's own reads. */
@@ -172,6 +189,8 @@ export interface PersonArrival {
   address_book?: AddressBook
   /** The Google link, written with a new Person in the same write (the sync's import). */
   google?: GoogleLink
+  /** The Cleanup add run making them (TSK-117), written with a new Person in the same write. */
+  saved_by_run?: string
   /**
    * The phone sync only: an address-book contact may match a Person in the Lookup by email, to keep its link (the mark
    * stays). Everything else that matches one is refused (`in_lookup`) until someone restores them.
@@ -249,6 +268,7 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
     google: input.google,
     added_by: input.actor,
     legacy_refs: [],
+    saved_by_run: input.saved_by_run,
   })
   return { person, created: true }
 }
@@ -272,6 +292,8 @@ export async function ensureOrganization(
     visibility?: Visibility
     /** Address-book companies carry a name and often no domain: match or create by name. */
     byName?: boolean
+    /** The Cleanup add run making it (TSK-117), written with a new Organization in the same write. */
+    saved_by_run?: string
   },
   cohorts: CohortLike[],
 ): Promise<Organization | null> {
@@ -300,6 +322,7 @@ export async function ensureOrganization(
       roles: rolesForDomain(domain, input.roles ?? []),
       visibility,
       legacy_refs: [],
+      saved_by_run: input.saved_by_run,
       ...(isOwnDomain(domain) ? {} : scoreOrganization(base, cohorts, at)),
     })
   } catch (err) {
@@ -312,10 +335,19 @@ export async function ensureOrganization(
   }
 }
 
-export async function ensureAffiliation(store: CoreStore, personId: string, organizationId: string, role: AffiliationRole, title?: string) {
+export async function ensureAffiliation(store: CoreStore, personId: string, organizationId: string, role: AffiliationRole, title?: string, savedByRun?: string) {
   const existing = await store.findAffiliation(personId, organizationId, role)
   if (existing) return existing
-  return store.createAffiliation({ person_id: personId, organization_id: organizationId, role, title, active: true })
+  return store.createAffiliation({ person_id: personId, organization_id: organizationId, role, title, active: true, ...(savedByRun ? { saved_by_run: savedByRun } : {}) })
+}
+
+/**
+ * Record an Activity that is history, not an arrival, exactly once however often it is tried (a Cleanup batch that stopped
+ * and runs again). The triage record goes first, so the Activity is never in the inbox, not even for a moment.
+ */
+export async function recordOnce(store: CoreStore, id: string, input: ActivityInput, by: string): Promise<void> {
+  if (!(await store.getTriage(id))) await store.recordTriage({ id, decision: "save", by, at: input.occurred_at, person_id: input.person_id })
+  await store.createActivityOnce(id, input)
 }
 
 // ── Arrivals and activities ──────────────────────────────────────────────────────────────────────────────────

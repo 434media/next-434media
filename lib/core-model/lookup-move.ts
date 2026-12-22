@@ -11,11 +11,15 @@
 //     reopens exactly those.
 //   - Every move and restore writes a `record_edit` Activity (who, when, why, the run), triaged at once so it never
 //     reaches the inbox.
+//   - An add run (./cleanup-add-server.ts) can stop at any write and be run again, so its restore (`forAddRun`) and its
+//     undo (returnToLookup) finish what they started: what they did is on the record itself, written with the mark, and
+//     their history entry has an id of its own, so it is written once.
 
 import type { Affiliation, LookupEndedLink, LookupMark, LookupReason, LookupVia, Organization, Person } from "@/types/core-model"
 import { LOOKUP_REASONS, LOOKUP_VIAS } from "@/types/core-model"
+import type { ActivityInput } from "./activity"
 import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
-import { CoreRuleError, type CoreStore } from "./service"
+import { CoreRuleError, recordOnce, type CoreStore } from "./service"
 import { canSee, effectiveVisibility, type VisibilityViewer } from "./visibility"
 
 export type LookupKind = "person" | "organization"
@@ -46,6 +50,11 @@ export interface LookupRestoreInput {
   viewer: VisibilityViewer
   via: LookupVia
   run_id?: string
+  /**
+   * `run_id` is an add run bringing the record back: the mark it clears is kept on the record for its Undo, and calling
+   * this again after a stop finishes the restore rather than refusing it.
+   */
+  forAddRun?: true
   assistant?: string
   now?: () => string
 }
@@ -76,8 +85,10 @@ async function logEdit(
   actor: string,
   summary: string,
   change: { field: string; before: unknown; after: unknown }[],
-): Promise<string> {
-  const activity = await store.createActivity({
+  /** An id of its own: written once, however often a stopped run is run again. */
+  onceId?: string,
+): Promise<void> {
+  const entry: ActivityInput = {
     type: "record_edit",
     source: "manual",
     occurred_at: at,
@@ -89,9 +100,10 @@ async function logEdit(
     change: change.map((c) => ({ field: c.field, before: c.before ?? null, after: c.after ?? null, winner: "crm" as const })),
     visibility: effectiveVisibility(record),
     created_by: actor,
-  })
+  }
+  if (onceId) return recordOnce(store, onceId, entry, actor)
+  const activity = await store.createActivity(entry)
   await store.recordTriage({ id: activity.id, decision: "save", by: actor, at, person_id: kind === "person" ? record.id : undefined })
-  return activity.id
 }
 
 const REASON_WORDS: Record<LookupReason, string> = {
@@ -173,19 +185,74 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
 export async function restoreFromLookup(store: CoreStore, input: LookupRestoreInput): Promise<LookupRecord> {
   if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way out of the Lookup.", 400, "bad_via")
   if (!input.actor) throw new CoreRuleError("A restore needs who made it.", 400)
+  const addRun = input.forAddRun ? input.run_id : undefined
   const record = await visibleRecord(store, input.kind, input.id, input.viewer)
-  const mark = normalizeArchivedMark(record.archived)
+  const inLookup = normalizeArchivedMark(record.archived)
+  // This add run already brought it back, in a batch that stopped before the history entry: only that is left.
+  const mark = inLookup ?? (addRun && record.restored_by_run?.run_id === addRun ? record.restored_by_run.mark : undefined)
   if (!mark) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
   const at = (input.now ?? (() => new Date().toISOString()))()
-  await store.setLookupMark(input.kind, record.id, null)
-  for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })
-  await logEdit(store, input.kind, record, at, input.actor, "Restored from the Lookup", [
-    {
-      field: "archived",
-      before: { reason: mark.reason, via: mark.via, run_id: mark.run_id ?? null, at: mark.at, by: mark.by },
-      after: { via: input.via, run_id: input.run_id ?? null, assistant: input.assistant ?? null, reopened_links: mark.before.ended_links.length },
-    },
-  ])
+  if (inLookup) {
+    // Links first, then the mark. A stop in between leaves the mark, and the list of its links, for the next try; an open
+    // link to a Lookup record shows nowhere. The other way round, a stop left a link ended with nothing to say so.
+    for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })
+    await store.setLookupMark(input.kind, record.id, null, addRun ? { restoredByRun: addRun } : undefined)
+  }
+  await logEdit(
+    store,
+    input.kind,
+    record,
+    at,
+    input.actor,
+    "Restored from the Lookup",
+    [
+      {
+        field: "archived",
+        before: { reason: mark.reason, via: mark.via, run_id: mark.run_id ?? null, at: mark.at, by: mark.by },
+        after: { via: input.via, run_id: input.run_id ?? null, assistant: input.assistant ?? null, reopened_links: mark.before.ended_links.length },
+      },
+    ],
+    addRun ? `cleanup-back_${addRun}_${input.kind}_${record.id}` : undefined,
+  )
   const after = await readRecord(store, input.kind, record.id)
   return after ?? record
+}
+
+export interface LookupReturnInput {
+  kind: LookupKind
+  id: string
+  /** The add run being undone. */
+  run_id: string
+  /** The mark to set: the one the run cleared, or a new one naming the run for a record the run made. */
+  mark: LookupMark
+  /** The record's `updated_at` as the run left it. Refused (`changed`) if it has moved on. */
+  unchangedSince: string
+  actor: string
+  viewer: VisibilityViewer
+}
+
+/**
+ * Undo an add (TSK-117): the record goes to the Lookup under `mark`, and the links that mark lists end again. Calling it
+ * again after a stop finishes it. Refused (`already_in_lookup`) when the record is there under another mark: someone moved
+ * it.
+ */
+export async function returnToLookup(store: CoreStore, input: LookupReturnInput): Promise<void> {
+  const { kind, mark } = input
+  const record = await visibleRecord(store, kind, input.id, input.viewer)
+  const current = normalizeArchivedMark(record.archived)
+  if (!current) await store.setLookupMark(kind, record.id, mark, { unchangedSince: input.unchangedSince })
+  else if (current.at !== mark.at || current.by !== mark.by || current.run_id !== mark.run_id) {
+    throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
+  }
+  for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: false })
+  await logEdit(
+    store,
+    kind,
+    record,
+    new Date().toISOString(),
+    input.actor,
+    "Moved to the Lookup: the add was undone",
+    [{ field: "archived", before: null, after: { reason: mark.reason, via: "cleanup", run_id: input.run_id, ended_links: mark.before.ended_links.length } }],
+    `cleanup-undo_${input.run_id}_${kind}_${record.id}`,
+  )
 }

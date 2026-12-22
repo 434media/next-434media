@@ -200,6 +200,17 @@ export interface LookupMark {
   }
 }
 
+/**
+ * Left on a record an add run brought back from the Lookup (TSK-117), written in the same write that cleared its mark.
+ * `mark` is the mark as it was, so undoing the run puts the record back in the Lookup exactly as it had been. `at` equals
+ * the record's `updated_at` until something else changes it, which is how Undo tells a record someone has edited since.
+ */
+export interface LookupRestoredBy {
+  run_id: string
+  at: string
+  mark: LookupMark
+}
+
 /** A pointer to the old record a core record was read from. */
 export interface LegacyRef {
   /** e.g. "leads", "crm_clients", "contact_forms", "aimsatx/contact_submissions" */
@@ -240,12 +251,17 @@ export interface Person {
    * The old collection is never written.
    */
   supersedes?: string[]
-  /** The Cleanup run that saved this copy of a record read from an old list (TSK-117), so a run that stopped can finish it. */
+  /**
+   * The Cleanup run that saved this record (TSK-117): a move's copy of one read from an old list, or a person an add run
+   * made. A run that stopped finds what it saved by it, and Undo knows an add by it.
+   */
   saved_by_run?: string
   /** Set when an explicit merge absorbed this Person into another. The record is kept, never deleted. */
   merged_into?: string
   /** Set while the Person is in the Lookup (TSK-117): out of the CRM, kept whole, restorable. Absent in the CRM. */
   archived?: LookupMark
+  /** The add run that last brought the Person back from the Lookup, and the mark it cleared. */
+  restored_by_run?: LookupRestoredBy
   /** True when this Person is read from an old collection and has no stored record yet. */
   read_only?: boolean
   created_at: string
@@ -282,11 +298,13 @@ export interface Organization {
   legacy_refs: LegacyRef[]
   /** The read-time ids this stored record replaces (as on Person). */
   supersedes?: string[]
-  /** The Cleanup run that saved this copy (as on Person). */
+  /** The Cleanup run that saved this record (as on Person). */
   saved_by_run?: string
   merged_into?: string
   /** Set while the Organization is in the Lookup (TSK-117). Its people are not moved with it. */
   archived?: LookupMark
+  /** The add run that last brought it back from the Lookup (as on Person). */
+  restored_by_run?: LookupRestoredBy
   read_only?: boolean
   created_at: string
   updated_at: string
@@ -324,6 +342,8 @@ export interface Affiliation {
   role: AffiliationRole
   title?: string
   active: boolean
+  /** The Cleanup add run that made this link (as on Person). */
+  saved_by_run?: string
   read_only?: boolean
   created_at: string
   updated_at: string

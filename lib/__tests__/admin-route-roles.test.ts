@@ -287,7 +287,8 @@ const FOUNDER_ONLY = [
   // The Scout drawer: his proposal, read and decided by him alone (V1 item 5, slice 2).
   "agent/scout/[id] GET", "agent/scout/[id] POST", "agent/skills/pin DELETE",
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
-  "core/cleanup GET", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST", "core/cleanup/plan POST",
+  "core/cleanup GET", "core/cleanup/[runId]/add POST", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST",
+  "core/cleanup/add-plan POST", "core/cleanup/plan POST",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST",

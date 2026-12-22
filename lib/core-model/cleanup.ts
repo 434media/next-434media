@@ -16,8 +16,9 @@
 //   match    the same full name or phone number as a lead, client or project contact, form sender, teammate or inbox
 //            correspondent (H). Many phone contacts hold no work email, so the ties above miss them. A shared name keeps
 //            a few people too many, which is the safe side;
-//   customer their email is on the domain of a current client, open lead or recent customer, or their company as the phone
-//            holds it names one (I). The phone's company field is used for notes, so the name may sit inside other words;
+//   customer their email is on the domain of a current client, open lead or recent customer, or their company names one:
+//            a company they are linked to, or the phone's own company text (I). That field is used for notes, so the name
+//            may sit inside other words. The text itself is read because a move ends the links to companies made from it;
 //   stage    a lead or a customer. A safety rule: an open lead or a client never moves. If it is the only tie, the
 //            counts say so (`stage_only`), because then a tie above is missing and the rule needs fixing first.
 // Otherwise it moves: reason `personal` for a personal contact, `not-tied` for the rest.
@@ -196,11 +197,10 @@ export function classifyCleanup(
   const currentNames = Array.from(lowerSet(sources.currentNames, companyNoteKey))
   const currentDomains = lowerSet(sources.currentDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
   const orgNames = new Map(view.organizations.map((o) => [o.id, companyNoteKey(o.name)]))
+  const namesCurrent = (company: string | undefined) => !!company && currentNames.some((n) => company.includes(n))
   const atCurrent = new Set<string>()
-  for (const a of view.affiliations) {
-    const at = a.active === false ? "" : orgNames.get(a.organization_id)
-    if (at && currentNames.some((n) => at.includes(n))) atCurrent.add(a.person_id)
-  }
+  for (const a of view.affiliations) if (a.active !== false && namesCurrent(orgNames.get(a.organization_id))) atCurrent.add(a.person_id)
+  for (const p of view.people) if (p.address_book?.organizations.some((o) => namesCurrent(companyNoteKey(o.name)))) atCurrent.add(p.id)
   const namedDomains = lowerSet(sources.namedDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
   const namedNames = lowerSet(sources.namedOrganizations, organizationNameKey)
   const mailDomains = lowerSet(sources.twoWayDomains, (d) => normalizeDomain(d) || domainFromEmail(d))
