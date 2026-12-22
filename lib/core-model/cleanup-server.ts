@@ -8,9 +8,9 @@
 //   - Move runs at most 200 records a click, each through moveToLookup (./lookup-move.ts): one transaction per record,
 //     refused if someone else moved it first. A lease on the run lets one batch run at a time. A failure stops the run
 //     where it is; Move again resumes there, and a record already moved by this run is counted, not moved twice.
-//   - A record read from an old list has no stored copy to mark, so its move saves one first (./old-records.ts), and notes
-//     the copy's id before marking it. A batch that stopped in between carries on from that note. A copy with no such note
-//     was saved by someone's edit since the plan, and is left alone.
+//   - A record read from an old list has no stored copy to mark, so its move saves one first (./old-records.ts), stamped
+//     with the run in the same write. A batch that stopped in between finishes that copy: its links, noted before it was
+//     saved, then its mark. A copy without the stamp, or changed since, is someone's edit, and is left alone.
 //   - Each record moved writes `moves/<kind>_<id>`: what it ended and the notes it wrote.
 //   - Undo restores, 200 a click, every record still marked with this run's id (restoreFromLookup), so a record someone
 //     already restored by hand is left as it is. Notes written by the move stay, as history.
@@ -28,7 +28,8 @@ import type { Affiliation, LookupReason, Organization, Person } from "@/types/co
 import { classifyCleanup, countsLine, type CleanupCounts, type CleanupSources } from "./cleanup"
 import { firestoreCoreStore } from "./firestore-store"
 import { domainFromEmail, isOwnDomain } from "./identity"
-import { normalizeArchivedMark } from "./lookup-mark"
+import { safeDocId } from "./firestore-util"
+import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 import { moveToLookup, restoreFromLookup, type LookupKind } from "./lookup-move"
 import { oldOrganizationIds, saveOldOrganization, saveOldPerson } from "./old-records"
 import { getCoreView, getLookupView, rebuildVisibleCoreView, type BuiltCoreView, type Viewer } from "./read"
@@ -364,28 +365,42 @@ function oldRecordsOf(view: BuiltCoreView): OldRecords {
   return { view, copies }
 }
 
+type OldLink = Pick<Affiliation, "organization_id" | "role"> & { title: string | null }
+
 /** The stored copy to mark for a record read from an old list, saved now if there is none. Null: leave it alone. */
 async function copyOfOldRecord(run: CleanupRun, item: CleanupItem, old: OldRecords, actor: string, viewer: Viewer, now: string): Promise<string | null> {
-  const moves = runs().doc(run.id).collection("moves")
+  const store = firestoreCoreStore
+  const note = runs().doc(run.id).collection("moves").doc(`old_${item.kind}_${safeDocId(item.id)}`)
   const copy = old.copies.get(item.id)
   if (copy) {
     // Saved by this run in a batch that stopped before the mark, or by someone's edit since the plan.
-    const note = await moves.doc(`${item.kind}_${copy.id}`).get()
-    return note.exists ? copy.id : null
+    if (copy.saved_by_run !== run.id) return null
+    if (isInLookup(copy)) return copy.id
+    // Changed since it was saved: someone edited it, or restored it by hand.
+    if (copy.updated_at !== copy.created_at) return null
+    // The batch may have stopped between the copy and its links; the copy hides the old row's own from the view.
+    const links = ((await note.get()).data()?.links as OldLink[] | undefined) ?? []
+    for (const l of links) {
+      if (await store.findAffiliation(copy.id, l.organization_id, l.role)) continue
+      await store.createAffiliation({ person_id: copy.id, organization_id: l.organization_id, role: l.role, title: l.title ?? undefined, active: true })
+    }
+    return copy.id
   }
-  const store = firestoreCoreStore
   const record = item.kind === "person" ? old.view.people.find((p) => p.id === item.id) : old.view.organizations.find((o) => o.id === item.id)
   if (!record?.read_only || !canSee(record, viewer)) return null
-  let saved: Person | Organization
+  const links: OldLink[] =
+    item.kind === "person"
+      ? old.view.affiliations.filter((a) => a.person_id === item.id).map((a) => ({ organization_id: a.organization_id, role: a.role, title: a.title ?? null }))
+      : []
+  await note.set({ kind: item.kind, old_id: item.id, links, at: now })
   try {
-    saved = item.kind === "person" ? await saveOldPerson(store, old.view, record as Person, actor) : await saveOldOrganization(store, record as Organization)
+    const saved = item.kind === "person" ? await saveOldPerson(store, old.view, record as Person, actor, run.id) : await saveOldOrganization(store, record as Organization, run.id)
+    return saved.id
   } catch (e) {
     // Another record holds the address or domain (an old claim the view does not show): a person sorts that out.
     if (e instanceof DuplicateError) return null
     throw e
   }
-  await moves.doc(`${item.kind}_${saved.id}`).set({ kind: item.kind, id: saved.id, old_id: item.id, saved_at: now })
-  return saved.id
 }
 
 async function moveOne(run: CleanupRun, planned: CleanupItem, links: Map<string, Affiliation>, old: OldRecords, actor: string, viewer: Viewer, now: string): Promise<Outcome> {

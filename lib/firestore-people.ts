@@ -49,6 +49,7 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Person {
     added_by: typeof raw.added_by === "string" && raw.added_by ? raw.added_by : undefined,
     legacy_refs: Array.isArray(raw.legacy_refs) ? (raw.legacy_refs as LegacyRef[]) : [],
     supersedes: Array.isArray(raw.supersedes) ? asStringArray(raw.supersedes) : undefined,
+    saved_by_run: typeof raw.saved_by_run === "string" && raw.saved_by_run ? raw.saved_by_run : undefined,
     merged_into: typeof raw.merged_into === "string" && raw.merged_into ? raw.merged_into : undefined,
     // The Lookup mark (TSK-117). An unreadable one reads as none: a half-written mark never hides a record.
     archived: normalizeArchivedMark(raw.archived),

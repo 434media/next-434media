@@ -35,12 +35,12 @@ export function oldOrganizationIds(o: Pick<Organization, "id" | "name" | "domain
 }
 
 /** Save a stored copy of a Person read from an old list, with their links. The emails are claimed (409 if held). */
-export async function saveOldPerson(store: CoreStore, view: CoreView, person: Person, actor: string): Promise<Person> {
-  return savePerson(store, view, { ...person, added_by: person.added_by ?? OLD_LIST_ADDED_BY }, { actor })
+export async function saveOldPerson(store: CoreStore, view: CoreView, person: Person, actor: string, runId?: string): Promise<Person> {
+  return savePerson(store, view, { ...person, added_by: person.added_by ?? OLD_LIST_ADDED_BY, saved_by_run: runId }, { actor })
 }
 
 /** Save a stored copy of an Organization read from an old list. Its domain is claimed (409 if held). */
-export async function saveOldOrganization(store: CoreStore, o: Organization): Promise<Organization> {
+export async function saveOldOrganization(store: CoreStore, o: Organization, runId?: string): Promise<Organization> {
   return store.createOrganization({
     name: o.name,
     domain: o.domain,
@@ -52,6 +52,7 @@ export async function saveOldOrganization(store: CoreStore, o: Organization): Pr
     visibility: o.visibility,
     legacy_refs: o.legacy_refs,
     supersedes: oldOrganizationIds(o),
+    saved_by_run: runId,
   })
 }
 

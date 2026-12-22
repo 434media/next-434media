@@ -787,7 +787,7 @@ test("old lists: every old row behind a company goes with it, and a later lead o
   await moveOldOrganization(store, adapted, shown.id)
   assert.equal(crmView(store, STAFF, adapted).organizations.length, 0, "no other row brings it back")
 
-  const later = adaptLead(leadRow("l2", { company: "Placeholder Works", email: "new@gmail.com" }))
+  const later = adaptLead(leadRow("l2", { company: "Placeholder Works" }))
   const crm = crmView(store, STAFF, [...adapted, later])
   assert.deepEqual(crm.organizations.map((o) => o.legacy_refs), [[{ collection: "leads", id: "l2" }]])
 })
