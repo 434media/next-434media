@@ -35,6 +35,7 @@ export const firestoreCoreStore: CoreStore = {
   createOrganization: writes(orgs.createOrganization),
   updateOrganization: writes(orgs.updateOrganization),
   findAffiliation: affs.findAffiliation,
+  activeAffiliationsOf: affs.activeAffiliationsOf,
   createAffiliation: writes(affs.createAffiliation),
   updateAffiliation: writes(affs.updateAffiliation),
   createActivity: writes(acts.createActivity),

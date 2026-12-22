@@ -175,11 +175,12 @@ jobs:
       # A detail read rebuilds the cached core view once when the id is missing (People drawer "Not found" after a replace).
       - run: tsx --test lib/__tests__/core-model-detail-lookup.test.ts
       # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
-      # wins, never delete, write-back off by default (and, on, only the 434 group, with the etag, logged), OAuth scope.
+      # wins, read only (two GETs, no call that could change a contact), the read-only OAuth scope alone.
       - run: tsx --test lib/__tests__/google-contacts.test.ts
       # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
       # reaches a Lookup person (suppression untouched), the sync never re-imports or unmarks one, and the company rule:
-      # a business email domain, then a card the person supplied, never a free provider or the phone's notes.
+      # a business email domain, then a card the person supplied, never a free provider or the phone's notes. A phone contact
+      # marked Personal goes to the Lookup, and an undo then a new decision makes no copy.
       - run: tsx --test lib/__tests__/core-model-lookup.test.ts
       # The Cleanup classifier (TSK-117): each tie keeps a person, a person tied to nothing moves (personal or not tied),
       # two-way mail only both ways in 12 months and never a broadcast, a lead or client never moves, and a phone-note

@@ -13,6 +13,9 @@
  *   6. the sync's index includes marked records, so the phone never re-imports one, and the sync never clears a mark;
  *   7. the company rule: a business email domain, then a card the person supplied, else the founder is asked; never a
  *      free mail provider, never the phone's company or notes field;
+ *   7b. a phone contact decided in the inbox: Personal goes to the Lookup, someone the CRM already had stays, Business
+ *      promotes a held personal, and an undo then a new decision is about the same person, with no copy and no open link
+ *      left on someone in the Lookup;
  *   8. move and restore: one mark, refused twice, links ended and reopened, every step logged;
  *   9. a record from an old list: its move saves a stored copy and marks it, the old row never written; the copy leaves the
  *      CRM, shows in the Lookup, walls outreach and restores with its company; the Clients tab's rows follow.
@@ -30,6 +33,7 @@ import { adaptClient, adaptContactForm, adaptLead, type CoreBundle } from "../co
 import { clientRowsInLookup, OLD_LIST_ADDED_BY, oldOrganizationIds, saveOldOrganization, saveOldPerson } from "../core-model/old-records"
 import { assembleCoreView, type CoreView } from "../core-model/assemble"
 import { companyFromContact, companyNeeded } from "../core-model/company-rule"
+import { consentFromSource } from "../core-model/consent"
 import { candidatesFromInbox, lookupCompany, lookupGate, type CompanyLookupStore } from "../core-model/company-lookup"
 import { editPersonRecord } from "../core-model/edit"
 import { decisionSubjects, isInLookup, normalizeArchivedMark } from "../core-model/lookup-mark"
@@ -42,6 +46,7 @@ import {
   mergePeople,
   recordArrival,
   triageActivity,
+  undoTriage,
 } from "../core-model/service"
 import { filterViewFor, lookupViewFor, type Viewer } from "../core-model/view-filter"
 import { inboxItems } from "../core-model/waiting"
@@ -459,27 +464,15 @@ class Api implements PeopleApi {
   async list(opts: { pageToken?: string; syncToken?: string }) {
     return opts.syncToken ? (this.syncPages.shift() ?? { connections: [], nextSyncToken: opts.syncToken }) : (this.pages.shift() ?? { connections: [], nextSyncToken: "sync-1" })
   }
-  async get(): Promise<GooglePerson> {
-    throw new Error("no reads expected")
-  }
-  async update(): Promise<GooglePerson> {
-    throw new Error("write-back is off")
-  }
   async listGroups() {
     return [{ resourceName: BUSINESS_GROUP, name: "Business", groupType: "USER_CONTACT_GROUP" }]
-  }
-  async createGroup(): Promise<never> {
-    throw new Error("write-back is off")
-  }
-  async addToGroup(): Promise<void> {
-    throw new Error("write-back is off")
   }
 }
 
 function syncHarness(store = new MemoryStore()) {
   const api = new Api()
   const pending = new Map<string, PendingArrival>()
-  let state: SyncState = { phase: "import", write_back: false }
+  let state: SyncState = { phase: "import" }
   let clock = Date.parse("2026-12-15T12:00:00Z")
   const deps = {
     api,
@@ -665,6 +658,148 @@ test("company rule: arrivals that do not come from the phone keep today's rules"
   )
   assert.equal(r.organization?.domain, "third-example.test", "a form's website still names its company")
   assert.equal(r.company, undefined)
+})
+
+// ── 7b. A contact from the phone, decided in the inbox (TSK-117 PR C) ───────────────────────────────────────────
+
+const OWNER = "owner@example.com"
+
+/** A contact waiting in the inbox, as lib/google-contacts/server.ts shows it: nothing about it is stored yet. */
+function waitingContact(contact: Activity["contact"], relationship: "personal" | "business" = "personal"): Activity {
+  return {
+    id: `gc:${contact.name}`,
+    type: "google_contact",
+    source: "google_contacts",
+    occurred_at: AT,
+    contact,
+    summary: "Added on the phone",
+    relationship,
+    visibility: relationship === "personal" ? "private" : "business",
+    read_only: true,
+    triaged: false,
+    created_at: AT,
+  }
+}
+
+function intake(store = new MemoryStore()) {
+  const leads = new FakeLeadPath()
+  const discarded: string[] = []
+  const pending = { async discard(id: string) { discarded.push(id) }, async link(p: Person) { return p } }
+  const decide = (activity: Activity, decision: "save" | "promote" | "dismiss", relationship?: "personal" | "business") =>
+    triageActivity(store, leads, { activity, decision, actor: OWNER, founder: true, relationship }, [], pending)
+  /** Undo, then the arrival as the inbox shows it next: stored, and waiting for a decision again. */
+  const undo = async (activityId: string) => {
+    await undoTriage(store, leads, { activityId, actor: OWNER, founder: true })
+    return store.activities.get(activityId) as Activity
+  }
+  const activeLinks = (id: string) => [...store.affs.values()].filter((a) => a.person_id === id && a.active !== false)
+  return { store, leads, discarded, decide, undo, activeLinks }
+}
+
+test("phone intake: Personal keeps a new contact in the Lookup, private, with no company; out of the inbox and the CRM", async () => {
+  const h = intake()
+  const r = await h.decide(waitingContact({ name: "Kai Friend", email: "kai@made-up-co.test", company: "Made Up Co" }), "save", "personal")
+  assert.equal(r.inLookup, true)
+  const kai = h.store.people.get(r.person!.id)!
+  assert.equal(kai.archived?.reason, "personal")
+  assert.equal(kai.archived?.by, OWNER)
+  assert.deepEqual([kai.relationship, kai.visibility], ["personal", "private"])
+  assert.equal(h.store.orgs.size, 0, "a personal contact makes no company")
+  assert.deepEqual(h.discarded, ["gc:Kai Friend"])
+  assert.equal(h.store.triage.has(r.activityId!), true)
+})
+
+test("phone intake: Personal on someone the CRM already has leaves them where they are, unchanged", async () => {
+  const h = intake()
+  const known = await h.store.createPerson({ name: "Ada Sample", emails: ["ada@made-up-co.test"], phones: [], lifecycle_stage: "customer", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const r = await h.decide(waitingContact({ name: "Ada", email: "ada@made-up-co.test" }), "save", "personal")
+  assert.equal(r.person!.id, known.id)
+  assert.equal(r.inLookup, false)
+  const after = h.store.people.get(known.id)!
+  assert.equal(after.archived, undefined)
+  assert.deepEqual([after.relationship, after.visibility, after.lifecycle_stage], ["business", "business", "customer"])
+})
+
+test("phone intake: Business takes the company from the work email; with none, he is asked, and his phone note makes nothing", async () => {
+  const h = intake()
+  const work = await h.decide(waitingContact({ name: "Robin Sample", email: "robin@made-up-co.test", company: "Treasurer, school board" }), "save", "business")
+  assert.deepEqual(work.company, { from: "email_domain", domain: "made-up-co.test" })
+  assert.equal(h.activeLinks(work.person!.id).length, 1)
+  assert.equal(work.inLookup, false)
+
+  const ask = await h.decide(waitingContact({ name: "Sam Sample", phone: "210-555-0100", company: "Made Up Co Co Founder" }), "save", "business")
+  assert.deepEqual(ask.company, { from: "ask_founder" })
+  assert.equal(companyNeeded(ask.person!, h.activeLinks(ask.person!.id).length), true)
+  assert.equal(h.store.orgs.size, 1, "only the company from the work email")
+  const route = read("app/api/admin/core/inbox/[activityId]/triage/route.ts")
+  assert.match(route, /result\.company\?\.from === "ask_founder" && companyNeeded\(saved, links\)/)
+})
+
+test("phone intake: Business on someone held as personal makes them business and applies the company rule", async () => {
+  const h = intake()
+  const held = await h.store.createPerson({ name: "Lee Sample", emails: ["lee@made-up-co.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "google_contacts", consent: consentFromSource("google_contacts", AT), relationship: "personal", visibility: "private", legacy_refs: [] })
+  const r = await h.decide(waitingContact({ name: "Lee", email: "lee@made-up-co.test" }), "save", "business")
+  assert.equal(r.person!.id, held.id)
+  const after = h.store.people.get(held.id)!
+  assert.deepEqual([after.relationship, after.visibility], ["business", "business"])
+  assert.deepEqual(r.company, { from: "email_domain", domain: "made-up-co.test" })
+  assert.equal(h.activeLinks(held.id).length, 1)
+})
+
+test("phone intake: undo and decide again is about the same person, with no copy, even with no email", async () => {
+  const h = intake()
+  const first = await h.decide(waitingContact({ name: "Noor Sample", phone: "210-555-0101" }), "save", "personal")
+  const again = await h.undo(first.activityId!)
+  assert.equal(h.store.people.get(first.person!.id)!.archived, undefined, "the undo takes them out of the Lookup")
+  const second = await h.decide(again, "save", "business")
+  assert.equal(second.person!.id, first.person!.id)
+  assert.equal(h.store.people.size, 1)
+  assert.deepEqual([second.person!.relationship, second.person!.visibility], ["business", "business"])
+  assert.deepEqual(second.company, { from: "ask_founder" })
+  // Dismissed instead: they are kept, out of the CRM.
+  const third = await h.decide(await h.undo(second.activityId!), "dismiss")
+  assert.equal(third.inLookup, true)
+  assert.equal(h.store.people.get(first.person!.id)!.archived?.reason, "marked")
+  assert.equal(h.store.people.size, 1)
+})
+
+test("phone intake: Business, Undo, Personal ends the company link; the next undo reopens it, and no second link is made", async () => {
+  const h = intake()
+  const business = await h.decide(waitingContact({ name: "Robin Sample", email: "robin@made-up-co.test", title: "Producer" }), "save", "business")
+  const id = business.person!.id
+  const [link] = h.activeLinks(id)
+  const personal = await h.decide(await h.undo(business.activityId!), "save", "personal")
+  assert.equal(personal.inLookup, true)
+  assert.deepEqual(h.activeLinks(id), [], "nobody in the Lookup keeps an open company link")
+  assert.deepEqual(h.store.people.get(id)!.archived?.before.ended_links, [
+    { id: link.id, person_id: id, organization_id: link.organization_id, role: "works_at", title: "Producer" },
+  ])
+  const back = await h.undo(personal.activityId!)
+  assert.deepEqual(h.activeLinks(id).map((a) => a.id), [link.id])
+  await h.decide(back, "save", "business")
+  assert.equal(h.store.affs.size, 1)
+  assert.equal(h.activeLinks(id).length, 1)
+  assert.equal(h.store.people.size, 1)
+})
+
+test("phone intake: a restore from the Lookup reopens the company link Personal ended", async () => {
+  const h = intake()
+  const business = await h.decide(waitingContact({ name: "Robin Sample", email: "robin@made-up-co.test" }), "save", "business")
+  const id = business.person!.id
+  await h.decide(await h.undo(business.activityId!), "save", "personal")
+  await restoreFromLookup(h.store, { kind: "person", id, actor: OWNER, viewer: FOUNDER, via: "admin" })
+  assert.equal(h.activeLinks(id).length, 1)
+})
+
+test("phone intake: someone the arrival did not make is never put in the Lookup by a later decision", async () => {
+  const h = intake()
+  const known = await h.store.createPerson({ name: "Ada Sample", emails: ["ada@made-up-co.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const saved = await h.decide(waitingContact({ name: "Ada", email: "ada@made-up-co.test" }), "save", "business")
+  const personal = await h.decide(await h.undo(saved.activityId!), "save", "personal")
+  assert.equal(personal.inLookup, false)
+  const dismissed = await h.decide(await h.undo(personal.activityId!), "dismiss")
+  assert.equal(dismissed.inLookup, undefined)
+  assert.equal(h.store.people.get(known.id)!.archived, undefined)
 })
 
 // ── 8. Move and restore ─────────────────────────────────────────────────────────────────────────────────────────

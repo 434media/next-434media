@@ -1,11 +1,11 @@
-// Google People API person ⟷ the Person's address book (lib/core-model/address-book.ts). Pure.
+// Google People API person → the Person's address book (lib/core-model/address-book.ts). Pure.
 //
 // Field names follow https://developers.google.com/people/api/rest/v1/people (read 2026-11-13). Everything Google
 // holds comes over under its own meaning: names, nicknames, emails and phones as lists, addresses, birthday, events,
 // websites, relations, custom fields (userDefined), notes (biographies), labels (contact group memberships), the photo
 // and the organizations (company and title, which also become an Affiliation).
 
-import type { ActivityContact, AddressBook, AddressBookField, Relationship } from "@/types/core-model"
+import type { ActivityContact, AddressBook, Relationship } from "@/types/core-model"
 import { emptyAddressBook, normalizeAddressBook } from "@/lib/core-model/address-book"
 import { normalizeEmail } from "@/lib/core-model/identity"
 
@@ -28,26 +28,8 @@ export const PERSON_FIELDS = [
   "metadata",
 ].join(",")
 
-/** Our field → the People API's `updatePersonFields` name. Labels and the photo are never written. */
-export const UPDATE_FIELD: Record<AddressBookField, string> = {
-  name: "names",
-  nicknames: "nicknames",
-  emails: "emailAddresses",
-  phones: "phoneNumbers",
-  addresses: "addresses",
-  birthday: "birthdays",
-  events: "events",
-  urls: "urls",
-  relations: "relations",
-  custom_fields: "userDefined",
-  notes: "biographies",
-  organizations: "organizations",
-}
-
 /** The label that makes an arrival `business` (spec, "How a person gets in"). Matched without case. */
 export const BUSINESS_LABEL = "Business"
-/** The contact group holding the contacts the CRM owns, and the only place it writes. */
-export const CRM_GROUP_NAME = "434"
 
 // The People API's person, only as far as this module reads it.
 type Obj = Record<string, unknown>
@@ -70,7 +52,7 @@ export interface MappedContact {
   contact_source?: { id: string; etag: string }
   deleted: boolean
   book: AddressBook
-  /** Contact group resource names, for the "434" group check. */
+  /** Contact group resource names, as Google lists them on the contact. */
   groups: string[]
 }
 
@@ -147,84 +129,4 @@ export function contactFromBook(book: AddressBook, displayName: string): Activit
     company: org?.name,
     title: org?.title,
   }
-}
-
-const date = (d: { year?: number; month?: number; day?: number }) =>
-  Object.fromEntries(Object.entries({ year: d.year, month: d.month, day: d.day }).filter(([, v]) => typeof v === "number"))
-
-/**
- * The People API body for an update of these fields, with the etag Google checks. Each named field is sent whole,
- * because the People API replaces a field's list on update.
- */
-export function toGoogleUpdate(
-  book: AddressBook,
-  fields: AddressBookField[],
-  link: { resource_name: string; etag: string; contact_source?: { id: string; etag: string } },
-): { body: Obj; updatePersonFields: string } {
-  const body: Obj = {
-    resourceName: link.resource_name,
-    etag: link.etag,
-    metadata: { sources: link.contact_source ? [{ type: "CONTACT", id: link.contact_source.id, etag: link.contact_source.etag }] : [] },
-  }
-  for (const f of fields) {
-    switch (f) {
-      case "name":
-        body.names = [
-          {
-            givenName: book.name.given,
-            familyName: book.name.family,
-            middleName: book.name.middle,
-            honorificPrefix: book.name.prefix,
-            honorificSuffix: book.name.suffix,
-          },
-        ]
-        break
-      case "nicknames":
-        body.nicknames = book.nicknames.map((value) => ({ value }))
-        break
-      case "emails":
-        body.emailAddresses = book.emails.map((e) => ({ value: e.value, type: e.type }))
-        break
-      case "phones":
-        body.phoneNumbers = book.phones.map((p) => ({ value: p.value, type: p.type }))
-        break
-      case "addresses":
-        body.addresses = book.addresses.map((a) => ({
-          streetAddress: a.street,
-          extendedAddress: a.extended,
-          poBox: a.po_box,
-          city: a.city,
-          region: a.region,
-          postalCode: a.postal_code,
-          country: a.country,
-          countryCode: a.country_code,
-          type: a.type,
-        }))
-        break
-      case "birthday":
-        body.birthdays = book.birthday
-          ? [book.birthday.month || book.birthday.day ? { date: date(book.birthday) } : { text: book.birthday.text }]
-          : []
-        break
-      case "events":
-        body.events = book.events.map((e) => ({ date: date(e.date), type: e.type }))
-        break
-      case "urls":
-        body.urls = book.urls.map((u) => ({ value: u.value, type: u.type }))
-        break
-      case "relations":
-        body.relations = book.relations.map((r) => ({ person: r.person, type: r.type }))
-        break
-      case "custom_fields":
-        body.userDefined = book.custom_fields.map((c) => ({ key: c.key, value: c.value }))
-        break
-      case "notes":
-        body.biographies = book.notes ? [{ value: book.notes, contentType: "TEXT_PLAIN" }] : []
-        break
-      case "organizations":
-        body.organizations = book.organizations.map((o) => ({ name: o.name, title: o.title, department: o.department }))
-        break
-    }
-  }
-  return { body, updatePersonFields: fields.map((f) => UPDATE_FIELD[f]).join(",") }
 }

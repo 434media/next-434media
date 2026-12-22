@@ -6,7 +6,7 @@ import { gcSetup, saveConnectState } from "@/lib/google-contacts/server"
 export const runtime = "nodejs"
 
 // GET /api/admin/core/google-contacts/connect — the founder (a super admin, signed in as himself) is sent to Google's
-// consent screen for the contacts scope only. He signs in there with his personal Gmail.
+// consent screen for the read-only contacts scope alone. He signs in there with his personal Gmail.
 export async function GET(req: NextRequest) {
   const gate = await requireContactsOwner("GET /api/admin/core/google-contacts/connect")
   if ("response" in gate) return gate.response

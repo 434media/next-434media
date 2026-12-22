@@ -90,8 +90,8 @@ export interface AddressBook {
   organizations: Array<{ name?: string; title?: string; department?: string }>
 }
 
-/** The address-book fields the CRM may write back to Google. Labels and the photo are read only. */
-export const ADDRESS_BOOK_WRITABLE = [
+/** The address-book fields a person may edit in the CRM, merged with the phone's by latest edit wins. Labels and the photo are Google's alone. */
+export const ADDRESS_BOOK_FIELDS = [
   "name",
   "nicknames",
   "emails",
@@ -105,22 +105,20 @@ export const ADDRESS_BOOK_WRITABLE = [
   "notes",
   "organizations",
 ] as const
-export type AddressBookField = (typeof ADDRESS_BOOK_WRITABLE)[number]
+export type AddressBookField = (typeof ADDRESS_BOOK_FIELDS)[number]
 
 /** The link to the founder's Google contact. */
 export interface GoogleLink {
   /** People API `resourceName`, e.g. "people/c123". */
   resource_name: string
-  /** The etag of the copy last read or written. Every write sends it; Google refuses a stale one. */
+  /** The etag of the copy last read: the same etag means nothing changed on the phone. */
   etag: string
-  /** The contact's CONTACT source (id and etag), which an update must name. */
+  /** The contact's CONTACT source (id and etag), as Google gave it. */
   contact_source?: { id: string; etag: string }
   /** Google's own update time for the contact, from the last read. */
   update_time?: string
   /** The address book as Google last held it: the base for telling who changed what (latest edit wins). */
   snapshot: AddressBook
-  /** In the "434" contact group, which marks the contacts the CRM owns and is the only place it writes. */
-  in_434_group: boolean
   synced_at: string
   /** Set when the contact was deleted in Google. The Person is never deleted for it. */
   deleted_at?: string
@@ -527,6 +525,8 @@ export interface TriageUndo {
   person_before?: { lifecycle_stage: LifecycleStage; relationship: Relationship; visibility: Visibility }
   lead_created: boolean
   arrival_relationship: Relationship
+  /** The decision put the Person in the Lookup (a phone contact marked Personal): the undo brings them back. */
+  moved_to_lookup?: boolean
 }
 
 export interface MergeRecord {

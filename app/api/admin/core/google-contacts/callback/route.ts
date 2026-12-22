@@ -6,7 +6,7 @@ import { gcDeps, gcSetup, takeConnectState } from "@/lib/google-contacts/server"
 export const runtime = "nodejs"
 
 // Google's redirect after consent: the state is consumed once, must be unexpired and started by the same founder,
-// then the code is exchanged, the grant is checked to be the contacts scope alone, and the sealed token is stored.
+// then the code is exchanged, the grant is checked to be the read-only contacts scope alone, and the sealed token is stored.
 // Every outcome lands on the People page with a short code.
 export async function GET(req: NextRequest) {
   const gate = await requireContactsOwner("GET /api/admin/core/google-contacts/callback")

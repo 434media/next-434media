@@ -8,6 +8,7 @@ import { DraftDrawer, dismissOutcome, type DraftItem } from "@/components/admin/
 import { InboxReplyModal } from "@/components/admin/people/InboxReplyModal"
 import { WaitingOnYou, type HeldArrival, type PoliRow } from "@/components/admin/people/WaitingOnYou"
 import { TodayCard } from "@/components/admin/people/TodayCard"
+import { CompanyAsk, type CompanyQuestion } from "@/components/admin/people/CompanyAsk"
 import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
@@ -30,19 +31,19 @@ interface SyncStatus {
   missing: string[]
   connected: boolean
   connected_at?: string
+  /** False while Google's grant is the broader one from before TSK-117: he reconnects once. */
+  read_only: boolean
   phase: "import" | "sync" | "resync"
-  write_back: boolean
   last_run_at?: string
-  last_result?: { imported: number; linked: number; updated: number; arrivals: number; written: number; errors: string[] }
+  last_result?: { imported: number; linked: number; updated: number; arrivals: number; errors: string[] }
   linked: number
-  waiting_for_write_back: number
 }
 
 const GOOGLE_RETURN: Record<string, Toast> = {
-  connected: { type: "success", message: "Google Contacts connected. The import starts on the next sync." },
+  connected: { type: "success", message: "Google Contacts connected. It can read your contacts, never change them." },
   declined: { type: "error", message: "Google Contacts was not connected: consent was declined." },
   expired: { type: "error", message: "That connect link expired. Connect again." },
-  scope: { type: "error", message: "Google granted more than the contacts scope, so the connection was refused. Connect again." },
+  scope: { type: "error", message: "Google granted more than read-only access, so the connection was refused. Connect again." },
   failed: { type: "error", message: "Google Contacts could not be connected. Try again." },
   not_configured: { type: "error", message: "Google Contacts is not configured on this deployment yet." },
 }
@@ -65,7 +66,11 @@ const STAGE_LABEL: Record<string, string> = { contact: "Contact", lead: "Lead", 
 
 /** A website inquiry's Activity id is its contact-form id under this prefix (lib/agent/review.ts, arrivalActivityId). */
 const CONTACT_FORM_PREFIX = "contact_forms:"
+/** A phone arrival still waiting: nothing about it is stored yet, so a dismissal keeps nothing. */
 const isPhoneArrival = (a: Activity) => a.source === "google_contacts" && Boolean(a.read_only)
+/** Any contact from the phone in the inbox, one put back by Undo included: the founder's four choices. */
+const isPhoneContact = (a: Activity) => a.source === "google_contacts" && a.type === "google_contact"
+interface TriageAnswer { activityId?: string; inLookup?: boolean; companyNeeded?: boolean; person?: Person }
 
 function when(iso: string): string {
   if (!iso) return ""
@@ -126,6 +131,11 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [query, setQuery] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
   const [openPerson, setOpenPerson] = useState<string | null>(null)
+  /**
+   * The phone contact just kept as business whose company nothing could tell: he is asked once. `saved` is the triage
+   * toast with its Undo, shown when he closes the question, because the drawer would cover it.
+   */
+  const [companyFor, setCompanyFor] = useState<{ question: CompanyQuestion; saved: Toast } | null>(null)
   const [openOrg, setOpenOrg] = useState<string | null>(null)
   const [openActivity, setOpenActivity] = useState<InboxItem | null>(null)
   const [adding, setAdding] = useState(false)
@@ -295,13 +305,17 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   }, [tab, inbox, people, orgs, loadInbox, loadPeople, loadOrgs])
 
   const whoOf = (item: InboxItem) => item.person?.name || item.activity.contact.name || item.activity.contact.email || "Item"
-  const doneMessage = (item: InboxItem, decision: Decision, relationship?: Relationship) =>
+  const doneMessage = (item: InboxItem, decision: Decision, relationship?: Relationship, answer?: TriageAnswer) =>
     decision === "promote"
       ? `${whoOf(item)} is now a lead.`
       : decision === "restore"
         ? `${whoOf(item)} is back in the CRM. Decide the arrival now.`
       : decision === "save"
-        ? `${whoOf(item)} saved as ${relationship === "personal" ? "a personal contact" : "a contact"}.`
+        ? relationship !== "personal"
+          ? `${whoOf(item)} saved as a contact.`
+          : answer?.inLookup
+            ? `${whoOf(item)} is in the Lookup, private to you.`
+            : `${whoOf(item)} was already in the CRM, so they stay there.`
         : isPhoneArrival(item.activity)
           ? "Dismissed. Nothing was kept; the contact stays on the phone."
           : "Dismissed."
@@ -314,6 +328,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       putBack(item)
       setInbox(null)
       setPeople(null)
+      setLookupCount(undefined)
       setToast({ type: "success", message: `Undone. ${whoOf(item)} is back in the inbox.` })
     } catch (e) {
       setToast({ type: "error", message: (e as Error).message })
@@ -394,7 +409,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       return
     }
     try {
-      const r = await api<{ data?: { activityId?: string } }>(`/api/admin/core/inbox/${encodeURIComponent(item.activity.id)}/triage`, {
+      const r = await api<{ data?: TriageAnswer }>(`/api/admin/core/inbox/${encodeURIComponent(item.activity.id)}/triage`, {
         method: "POST",
         body: JSON.stringify({ decision, relationship }),
       })
@@ -402,11 +417,16 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       setPeople(null)
       setOpenActivity(null)
       const decidedOn = r.data?.activityId
-      setToast({
+      if (r.data?.inLookup) setLookupCount(undefined)
+      const saved: Toast = {
         type: "success",
-        message: doneMessage(item, decision, relationship),
+        message: doneMessage(item, decision, relationship, r.data),
         ...(decidedOn ? { undo: () => void undoTriage(decidedOn, item) } : {}),
-      })
+      }
+      // A phone contact kept as business with no work email: ask him which company, once, now (the company rule).
+      if (r.data?.companyNeeded && r.data.person) {
+        setCompanyFor({ question: { person: r.data.person, phoneNote: item.activity.contact.company }, saved })
+      } else setToast(saved)
     } catch (e) {
       setToast({ type: "error", message: (e as Error).message })
     } finally {
@@ -630,6 +650,19 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
           }
         }}
       />
+      <CompanyAsk
+        question={companyFor?.question ?? null}
+        onClose={() => {
+          if (companyFor) setToast(companyFor.saved)
+          setCompanyFor(null)
+        }}
+        onSaved={(message) => {
+          setCompanyFor(null)
+          setPeople(null)
+          setOrgs(null)
+          setToast({ type: "success", message })
+        }}
+      />
       <PersonDrawer
         id={openPerson}
         founder={founder}
@@ -775,9 +808,9 @@ function TriageButtons({
       </div>
     )
   }
-  // A phone arrival: one tap decides personal, business or lead (spec, "How a person gets in"). Personal is the
-  // founder's alone.
-  if (isPhoneArrival(item.activity) && founder) {
+  // A contact from the phone: one tap decides personal, business or lead (spec, "How a person gets in"). Personal keeps
+  // them in the Lookup, out of the CRM, and is the founder's alone.
+  if (isPhoneContact(item.activity) && founder) {
     const btn = "inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
     return (
       <div className="flex flex-wrap gap-1.5">
@@ -789,10 +822,10 @@ function TriageButtons({
         >
           <Flag className="w-3.5 h-3.5" /> Lead
         </button>
-        <button disabled={busy} onClick={() => onTriage(item, "save", "personal")} className={btn}>
+        <button disabled={busy} title="Keep them in the Lookup, private to you" onClick={() => onTriage(item, "save", "personal")} className={btn}>
           <Lock className="w-3.5 h-3.5" /> Personal
         </button>
-        <button disabled={busy} onClick={() => onTriage(item, "save", "business")} className={btn}>
+        <button disabled={busy} title="Add them to the CRM" onClick={() => onTriage(item, "save", "business")} className={btn}>
           <Briefcase className="w-3.5 h-3.5" /> Business
         </button>
         <button
@@ -1166,7 +1199,7 @@ function PersonDrawer({
             <Field label="Originally from">{p.legacy_refs.map((r) => RECORD_SOURCE_LABEL[r.collection] ?? r.collection).filter((c, i, all) => all.indexOf(c) === i).join(", ") || "Saved here"}</Field>
             {p.google && (
               <Field label="Google Contacts">
-                {p.google.deleted_at ? "Deleted in Google; kept here" : p.google.in_434_group ? "Synced, in the 434 group" : "Synced"}
+                {p.google.deleted_at ? "Deleted in Google; kept here" : "Synced"}
               </Field>
             )}
           </dl>
@@ -1458,7 +1491,7 @@ function PersonEditForm({
       )}
       {p.google && (
         <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
-          Synced with Google Contacts. Changes to the name, emails, phones and title go to the phone when write-back is on; until then they wait here.
+          Synced from your phone. What you change here stays in the CRM; nothing is written to the phone.
         </p>
       )}
       <FormRow label="Name"><input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} /></FormRow>
@@ -1705,6 +1738,8 @@ function AddPersonDrawer({
 
 // ── Google Contacts (the founder only) ──────────────────────────────────────────────────────────────────────────
 
+const CONNECT_PATH = "/api/admin/core/google-contacts/connect"
+
 function GoogleContactsBar({ status, onChange, onToast }: { status: SyncStatus; onChange: () => void; onToast: (t: Toast) => void }) {
   const [busy, setBusy] = useState(false)
   const call = async (url: string, init: RequestInit, done: string) => {
@@ -1718,6 +1753,25 @@ function GoogleContactsBar({ status, onChange, onToast }: { status: SyncStatus; 
     } finally {
       setBusy(false)
     }
+  }
+  /**
+   * Replace the broader grant with the read-only one: the old token is revoked with Google and dropped first, because a
+   * revoke removes everything the account granted the project, then he consents again.
+   */
+  const reconnect = async () => {
+    setBusy(true)
+    try {
+      const r = await api<{ data?: { revoked?: boolean } }>("/api/admin/core/google-contacts/disconnect", { method: "POST" })
+      if (r.data?.revoked) {
+        window.location.href = CONNECT_PATH
+        return
+      }
+      onToast({ type: "error", message: "Disconnected here, but Google did not confirm it removed the old access. Remove it at myaccount.google.com/connections, then Connect." })
+      onChange()
+    } catch (e) {
+      onToast({ type: "error", message: (e as Error).message })
+    }
+    setBusy(false)
   }
   const last = status.last_result
   const line = !status.configured
@@ -1735,50 +1789,41 @@ function GoogleContactsBar({ status, onChange, onToast }: { status: SyncStatus; 
           <p className="text-sm font-medium text-neutral-900">Google Contacts</p>
           <p className="text-xs text-neutral-500">
             {line}
-            {status.connected && (
-              <>
-                {" "}Write-back is {status.write_back ? "on" : "off"}
-                {status.waiting_for_write_back > 0 ? `; ${status.waiting_for_write_back} edit${status.waiting_for_write_back === 1 ? "" : "s"} waiting` : ""}.
-              </>
-            )}
+            {status.connected && status.read_only && " It can read your contacts, never change them."}
           </p>
+          {status.connected && !status.read_only && (
+            <p className="mt-0.5 text-xs text-amber-800">
+              Google still allows more than reading. Reconnect once, with your personal Gmail, to make it read only.
+            </p>
+          )}
         </div>
       </div>
       {status.configured && (
         <div className="flex flex-wrap gap-1.5">
           {!status.connected ? (
             <a
-              href="/api/admin/core/google-contacts/connect"
+              href={CONNECT_PATH}
               className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800"
             >
               Connect
             </a>
           ) : (
             <>
+              {!status.read_only && (
+                <button
+                  disabled={busy}
+                  onClick={() => void reconnect()}
+                  className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
+                >
+                  Reconnect read only
+                </button>
+              )}
               <button
                 disabled={busy}
                 onClick={() => call("/api/admin/core/google-contacts/sync", { method: "POST" }, "Sync finished.")}
                 className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
               >
                 <RefreshCw className="h-3.5 w-3.5" /> Sync now
-              </button>
-              <button
-                disabled={busy}
-                role="switch"
-                aria-checked={status.write_back}
-                title="Write your CRM edits back to Google (and your phone). Writes only to contacts in the 434 group; never deletes."
-                onClick={() =>
-                  call(
-                    "/api/admin/core/google-contacts",
-                    { method: "PATCH", body: JSON.stringify({ write_back: !status.write_back }) },
-                    status.write_back ? "Write-back is off." : "Write-back is on.",
-                  )
-                }
-                className={`rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 ${
-                  status.write_back ? "bg-neutral-900 text-white hover:bg-neutral-800" : "border border-neutral-200 text-neutral-700 hover:bg-neutral-50"
-                }`}
-              >
-                Write-back {status.write_back ? "on" : "off"}
               </button>
               <button
                 disabled={busy}

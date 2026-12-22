@@ -1,6 +1,6 @@
 // The Google Contacts sync: the CRM is the system of record, and the sync reads the founder's phone (spec, "The Google
-// Contacts sync: one way, from the phone"). Write-back, step 3 below, is retired and switched off (founder, 2026-12-15);
-// its code goes with TSK-117's third pull request.
+// Contacts sync: one way, from the phone"). It reads and never writes: write-back to the phone was retired by the founder
+// (2026-12-15, TSK-117), and the API it is given has no call that could change a contact.
 //
 //   1. Import, once: every current contact is saved as a Person, `personal` unless it carries the "Business" label
 //      (or its email already belongs to a business record here, which an import must never hide). Saved directly:
@@ -10,10 +10,6 @@
 //      contact waits in the inbox (`personal`, or `business` when labeled), and only a person's decision stores it.
 //      An expired token means a full listing; only contacts changed since the last sync arrive from it, so a
 //      dismissed contact comes back only if it was edited on the phone.
-//   3. Write-back, only when the founder has switched it on (off by default): the CRM's edits are written to Google
-//      with the etag; a stale etag is refused by Google, the contact is re-read, latest edit wins, and the write is
-//      tried once more. Writes go only to contacts in the "434" group, which the CRM puts its saved contacts into.
-//      Nothing is ever deleted in Google, and every write is logged.
 //
 // The Lookup and the company rule (TSK-117):
 //   - a Person in the Lookup (lib/core-model/lookup-mark.ts) stays in every index a run builds (`all()` includes them),
@@ -27,9 +23,8 @@
 // tested offline in lib/__tests__/google-contacts.test.ts and lib/__tests__/core-model-lookup.test.ts.
 
 import type { CohortLike } from "@/lib/prospecting/cohort-match"
-import type { AddressBookField, GoogleLink, Person, Relationship } from "@/types/core-model"
+import type { GoogleLink, Person, Relationship } from "@/types/core-model"
 import {
-  changedFields,
   emptyAddressBook,
   mergeLatestEditWins,
   personFieldsFromBook,
@@ -41,10 +36,8 @@ import { DuplicateError, recordArrival, type CoreStore, type NewPerson } from "@
 import { GcError } from "./client"
 import {
   contactFromBook,
-  CRM_GROUP_NAME,
   fromGooglePerson,
   relationshipFromLabels,
-  toGoogleUpdate,
   type GooglePerson,
   type MappedContact,
 } from "./mapping"
@@ -57,14 +50,11 @@ export interface ContactGroup {
   groupType?: string
 }
 
-/** The People API calls the sync makes (lib/google-contacts/client.ts, allow-listed; nothing deletes). */
+/** The People API calls the sync makes: two reads (lib/google-contacts/client.ts, allow-listed). */
 export interface PeopleApi {
   list(opts: { pageToken?: string; syncToken?: string }): Promise<{ connections: GooglePerson[]; nextPageToken?: string; nextSyncToken?: string }>
-  get(resourceName: string): Promise<GooglePerson>
-  update(resourceName: string, body: Record<string, unknown>, updatePersonFields: string): Promise<GooglePerson>
+  /** The contact groups, for the names of the labels a contact carries. */
   listGroups(): Promise<ContactGroup[]>
-  createGroup(name: string): Promise<ContactGroup>
-  addToGroup(groupResourceName: string, resourceNames: string[]): Promise<void>
 }
 
 /** A phone arrival waiting for a decision. Kept only until someone decides; a dismissal removes it. */
@@ -93,10 +83,6 @@ export interface SyncState {
   sync_token?: string
   /** When the last complete pass finished. A full resync takes as arrivals only contacts changed after it. */
   last_synced_at?: string
-  /** The "434" contact group, once found or created. */
-  group_resource_name?: string
-  /** The switch. Off by default; only the founder turns it on. */
-  write_back: boolean
   last_run_at?: string
   last_result?: SyncResult
 }
@@ -104,21 +90,6 @@ export interface SyncState {
 export interface SyncStateStore {
   read(): Promise<SyncState>
   write(state: SyncState): Promise<void>
-}
-
-export interface WriteLogEntry {
-  at: string
-  op: "update_contact" | "create_group" | "add_to_group"
-  person_id?: string
-  /** For a group add, how many contacts; values are never logged. */
-  count?: number
-  fields?: string[]
-  outcome: "ok" | "stale_etag" | "skipped" | "error"
-  code?: string
-}
-
-export interface WriteLog {
-  record(entry: WriteLogEntry): Promise<void>
 }
 
 export interface PeopleIndex {
@@ -129,8 +100,6 @@ export interface PeopleIndex {
    * phone never re-imports someone who was moved there.
    */
   all(): Promise<Person[]>
-  /** Every stored Person linked to a Google contact. */
-  linked(): Promise<Person[]>
   /** Emails that already belong to a business record (stored or read from an old collection). */
   knownBusinessEmails(): Promise<Set<string>>
 }
@@ -141,7 +110,6 @@ export interface SyncDeps {
   people: PeopleIndex
   pending: PendingStore
   state: SyncStateStore
-  log: WriteLog
   cohorts: CohortLike[]
   now(): string
   /**
@@ -160,9 +128,6 @@ export interface SyncResult {
   arrivals: number
   deleted_in_google: number
   skipped: number
-  written: number
-  stale_retries: number
-  waiting_for_write_back: number
   /** People a cut-off run had created without their Google link, linked now instead of copied. */
   relinked: number
   errors: string[]
@@ -179,23 +144,19 @@ const emptyResult = (phase: SyncPhase): SyncResult => ({
   arrivals: 0,
   deleted_in_google: 0,
   skipped: 0,
-  written: 0,
-  stale_retries: 0,
-  waiting_for_write_back: 0,
   relinked: 0,
   errors: [],
   done: false,
   stopped_on_budget: false,
 })
 
-function linkOf(m: MappedContact, groupRn: string | undefined, now: string, prior?: GoogleLink): GoogleLink {
+function linkOf(m: MappedContact, now: string): GoogleLink {
   return {
     resource_name: m.resource_name,
     etag: m.etag,
     contact_source: m.contact_source,
     update_time: m.update_time,
     snapshot: m.book,
-    in_434_group: Boolean(prior?.in_434_group) || Boolean(groupRn && m.groups.includes(groupRn)),
     synced_at: now,
   }
 }
@@ -262,12 +223,12 @@ async function importOne(deps: SyncDeps, m: MappedContact, ctx: RunCtx): Promise
         // A Person in the Lookup claimed this address after the run read its index: link to them, keep the mark.
         allowLookup: true,
         address_book: m.book,
-        google: linkOf(m, ctx.groupRn, now),
+        google: linkOf(m, now),
       },
       deps.cohorts,
     )
     // A Person matched by email at the store (claimed after this run read its index) has no link yet: link it.
-    indexPerson(ctx, person.google ? person : await deps.store.updatePerson(person.id, { address_book: person.address_book ?? m.book, google: linkOf(m, ctx.groupRn, now) }))
+    indexPerson(ctx, person.google ? person : await deps.store.updatePerson(person.id, { address_book: person.address_book ?? m.book, google: linkOf(m, now) }))
     // Saved directly: the import never fills the inbox.
     await deps.store.recordTriage({ id: activity.id, decision: "save", by: SYNC_ACTOR, at: now, person_id: person.id })
     ctx.result.imported++
@@ -281,7 +242,7 @@ async function importOne(deps: SyncDeps, m: MappedContact, ctx: RunCtx): Promise
 }
 
 async function linkExisting(deps: SyncDeps, ctx: RunCtx, person: Person, m: MappedContact, now: string) {
-  const updated = await deps.store.updatePerson(person.id, { address_book: person.address_book ?? m.book, google: linkOf(m, ctx.groupRn, now) })
+  const updated = await deps.store.updatePerson(person.id, { address_book: person.address_book ?? m.book, google: linkOf(m, now) })
   indexPerson(ctx, updated)
 }
 
@@ -361,9 +322,8 @@ async function mergeIntoPerson(deps: SyncDeps, person: Person, m: MappedContact,
   })
   // Unchanged since the last read (same etag, nothing to merge): no write. A page read again after a cut-off run
   // costs a lookup per contact, not a write.
-  const groupNow = Boolean(g.in_434_group) || Boolean(ctx.groupRn && m.groups.includes(ctx.groupRn))
-  if (g.etag === m.etag && !r.changes.length && groupNow === Boolean(g.in_434_group) && !g.deleted_at) return person
-  const patch: Partial<NewPerson> = { address_book: r.book, google: linkOf(m, ctx.groupRn, deps.now(), g) }
+  if (g.etag === m.etag && !r.changes.length && !g.deleted_at) return person
+  const patch: Partial<NewPerson> = { address_book: r.book, google: linkOf(m, deps.now()) }
   const googleWon = r.changes.filter((c) => c.winner === "google").map((c) => c.field)
   if (googleWon.length) {
     const f = personFieldsFromBook(r.book)
@@ -422,81 +382,6 @@ async function incoming(deps: SyncDeps, m: MappedContact, mode: "sync" | "resync
   await putArrival(deps, m, ctx)
 }
 
-// ── Write-back ──────────────────────────────────────────────────────────────────────────────────────────────────
-
-/** The fields this Person holds differently from Google's last copy: what write-back would send. */
-export function pendingFields(person: Person): AddressBookField[] {
-  if (!person.google || !person.address_book || person.google.deleted_at) return []
-  return changedFields(person.address_book, person.google.snapshot)
-}
-
-/** Why a write to this Person's Google contact may not happen now, or null. */
-export function writeRefusal(person: Person, state: Pick<SyncState, "write_back">): string | null {
-  if (!state.write_back) return "write_back_off"
-  if (!person.google || person.google.deleted_at) return "not_linked"
-  if (!person.google.in_434_group) return "not_in_434_group"
-  return null
-}
-
-async function pushOne(deps: SyncDeps, person: Person, ctx: RunCtx): Promise<void> {
-  let current = person
-  for (let attempt = 0; attempt < 2; attempt++) {
-    const fields = pendingFields(current)
-    if (!fields.length) return
-    const refusal = writeRefusal(current, ctx.state)
-    if (refusal) {
-      if (refusal === "write_back_off") ctx.result.waiting_for_write_back++
-      return
-    }
-    const g = current.google as GoogleLink
-    const { body, updatePersonFields } = toGoogleUpdate(current.address_book!, fields, g)
-    try {
-      const resp = await deps.api.update(g.resource_name, body, updatePersonFields)
-      await deps.log.record({ at: deps.now(), op: "update_contact", person_id: current.id, fields, outcome: "ok" })
-      const m = fromGooglePerson(resp, ctx.groupNames)
-      // Take Google's form of what was written (it may reformat a phone), so the copies agree and nothing loops.
-      const book = { ...current.address_book!, labels: m.book.labels, photo_url: m.book.photo_url }
-      for (const f of fields) (book as unknown as Record<string, unknown>)[f] = m.book[f]
-      await deps.store.updatePerson(current.id, { address_book: book, google: { ...linkOf(m, ctx.groupRn, deps.now(), g), in_434_group: true } })
-      ctx.result.written++
-      return
-    } catch (err) {
-      const code = err instanceof GcError ? err.code : "error"
-      await deps.log.record({ at: deps.now(), op: "update_contact", person_id: current.id, fields, outcome: code === "stale_etag" ? "stale_etag" : "error", code })
-      if (code !== "stale_etag" || attempt > 0) {
-        ctx.result.errors.push(`write ${code}`)
-        return
-      }
-      // Stale copy: re-read, apply latest edit wins (keeping what is overwritten), then try once more.
-      ctx.result.stale_retries++
-      const fresh = fromGooglePerson(await deps.api.get(g.resource_name), ctx.groupNames)
-      current = await mergeIntoPerson(deps, current, fresh, ctx)
-    }
-  }
-}
-
-/** Find or create the "434" group, then add every linked Person not yet in it. Add only; never remove. */
-async function claimGroup(deps: SyncDeps, ctx: RunCtx): Promise<void> {
-  if (!ctx.groupRn) {
-    const created = await deps.api.createGroup(CRM_GROUP_NAME)
-    await deps.log.record({ at: deps.now(), op: "create_group", outcome: "ok" })
-    ctx.groupRn = created.resourceName
-    ctx.state.group_resource_name = created.resourceName
-  }
-  const toAdd = (await deps.people.linked()).filter((p) => p.google && !p.google.in_434_group && !p.google.deleted_at)
-  for (let i = 0; i < toAdd.length; i += 500) {
-    const batch = toAdd.slice(i, i + 500)
-    try {
-      await deps.api.addToGroup(ctx.groupRn, batch.map((p) => p.google!.resource_name))
-      await deps.log.record({ at: deps.now(), op: "add_to_group", count: batch.length, outcome: "ok" })
-    } catch (err) {
-      await deps.log.record({ at: deps.now(), op: "add_to_group", count: batch.length, outcome: "error", code: err instanceof GcError ? err.code : "error" })
-      throw err
-    }
-    for (const p of batch) await deps.store.updatePerson(p.id, { google: { ...p.google!, in_434_group: true } })
-  }
-}
-
 // ── One run ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
 interface RunCtx {
@@ -505,16 +390,12 @@ interface RunCtx {
   byRn: Map<string, string>
   byEmail: Map<string, string>
   orphans: Map<string, Person[]>
-  groupRn?: string
   groupNames: Map<string, string>
   knownBusiness: Set<string>
   lastSyncedAt?: string
 }
 
-/**
- * One run of the sync, within the time budget: continue the import or the incremental sync from where the last run
- * stopped, then (only with write-back on) claim the "434" group and write the CRM's edits back.
- */
+/** One run of the sync, within the time budget: continue the import or the incremental sync from where the last run stopped. */
 export async function runSync(deps: SyncDeps): Promise<SyncResult> {
   const nowMs = deps.nowMs ?? (() => Date.now())
   const started = nowMs()
@@ -524,11 +405,9 @@ export async function runSync(deps: SyncDeps): Promise<SyncResult> {
   const result = emptyResult(state.phase)
   const groups = await deps.api.listGroups()
   const userGroups = groups.filter((g) => !g.groupType || g.groupType === "USER_CONTACT_GROUP")
-  const crmGroup = userGroups.find((g) => g.name === CRM_GROUP_NAME)
   const ctx: RunCtx = {
     state,
     result,
-    groupRn: crmGroup?.resourceName ?? state.group_resource_name,
     groupNames: new Map(userGroups.map((g) => [g.resourceName, g.name])),
     knownBusiness: state.phase === "import" ? await deps.people.knownBusinessEmails() : new Set(),
     lastSyncedAt: state.last_synced_at,
@@ -538,7 +417,6 @@ export async function runSync(deps: SyncDeps): Promise<SyncResult> {
   }
   // One read of the stored people per run, instead of a query per contact.
   for (const p of await deps.people.all()) indexPerson(ctx, p)
-  if (ctx.groupRn) state.group_resource_name = ctx.groupRn
   const save = async () => {
     state.last_run_at = deps.now()
     state.last_result = { ...result, phase: state.phase }
@@ -589,16 +467,6 @@ export async function runSync(deps: SyncDeps): Promise<SyncResult> {
         result.done = true
       }
       await save()
-    }
-
-    if (state.write_back && result.done) {
-      await claimGroup(deps, ctx)
-      for (const p of await deps.people.linked()) {
-        if (outOfTime()) break
-        await pushOne(deps, p, ctx)
-      }
-    } else if (!state.write_back) {
-      result.waiting_for_write_back = (await deps.people.linked()).filter((p) => pendingFields(p).length > 0).length
     }
   } catch (err) {
     result.errors.push(err instanceof GcError ? err.code : err instanceof Error ? err.name : "error")

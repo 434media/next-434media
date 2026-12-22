@@ -8,7 +8,7 @@
 //     only the founder changes personal/business; a private (personal) record is the founder's alone; only full
 //     admins restrict. Emails are claimed one Person per address.
 //   - A Google-linked Person's address-book fields (name, emails, phones, notes, title) are applied to its address
-//     book and stamped, so the sync writes them back when write-back is on; until then they wait as a pending change.
+//     book and stamped, so a later change on the phone is merged by latest edit wins. Nothing is written to the phone.
 //   - Every edit is written as a `record_edit` Activity with each field before and after, triaged at once so it never
 //     reaches the inbox, and carrying the record's visibility.
 
@@ -29,6 +29,7 @@ import type { CoreView } from "./assemble"
 import { personColdEditRefusal } from "./cold-gate"
 import { domainFromEmail, isOwnDomain, normalizeDomain, normalizeEmail } from "./identity"
 import { stageMoveRefusal } from "./lifecycle"
+import { isInLookup } from "./lookup-mark"
 import { rolesForDomain } from "./own-company"
 import { scoreOrganization } from "./score"
 import { CoreRuleError, DuplicateError, editPerson, type CoreStore, type NewOrganization, type NewPerson } from "./service"
@@ -265,8 +266,8 @@ export async function editPersonRecord(store: CoreStore, view: CoreView, id: str
   const founder = canHandlePersonal(ctx.viewer)
 
   if (Object.keys(patch).length) {
-    // A Google-linked Person's address book follows, so the sync can write it back (a pending change while
-    // write-back is off). Latest edit wins against Google, by the stamp editPerson sets.
+    // A Google-linked Person's address book follows, so the next change on the phone is merged against this edit: latest
+    // edit wins, by the stamp editPerson sets.
     const stored = await store.getPerson(person.id)
     if (stored?.address_book && ADDRESS_BOOK_EDITABLE.some((k) => k in patch)) {
       patch.address_book = applyPersonEditToBook(stored.address_book, patch)
@@ -350,9 +351,13 @@ async function applyLinks(
         orgId = created.id
         orgChanges.push({ field: "organization_created", before: null, after: `${name}${domain ? ` (${domain})` : ""}`, winner: "crm" })
       } catch (err) {
-        // The domain already belongs to an Organization: link to that one.
-        if (err instanceof DuplicateError) orgId = err.existingId
-        else throw err
+        // The domain already belongs to an Organization: link to that one. One in the Lookup (TSK-117) is refused: the
+        // link would point at a company no CRM view shows, while the save said it worked.
+        if (!(err instanceof DuplicateError)) throw err
+        if (isInLookup(await store.getOrganization(err.existingId))) {
+          throw new CoreRuleError("That website belongs to a company in the Lookup. Restore it in the Lookup tab first.", 409, "in_lookup")
+        }
+        orgId = err.existingId
       }
     }
     if (!orgId) throw new CoreRuleError("Each link needs an organization.")

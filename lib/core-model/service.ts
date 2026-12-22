@@ -16,7 +16,7 @@
 //     private Person by email is refused for anyone but the founder, without saying whose the address is.
 //   - clients never revert: no write moves a stage back from `customer` (lib/core-model/lifecycle.ts).
 //   - automation never edits address-book fields (name, emails, phones, title, notes, the Google record): enrichment
-//     writes to the Organization only, so only people make the edits that sync to the phone.
+//     writes to the Organization only, so only people edit a person's own details.
 //   - the Lookup (TSK-117; lib/core-model/lookup-mark.ts): a record carrying the `archived` mark is out of the CRM.
 //     Only setLookupMark writes the mark (NewPerson and NewOrganization leave it out, so no ordinary update, sync
 //     merge or edit can set or clear it), and nothing here brings a marked Person back: an arrival that matches one by
@@ -37,6 +37,7 @@ import type {
   CoreSource,
   LifecycleStage,
   MergeRecord,
+  LookupEndedLink,
   LookupMark,
   LookupRestoredBy,
   Organization,
@@ -56,7 +57,7 @@ import { scoreOrganization } from "./score"
 import { affiliationRoleForDomain, rolesForDomain } from "./own-company"
 import { effectiveVisibility } from "./visibility"
 import { companyFromContact, type CompanyChoice, type SuppliedCard } from "./company-rule"
-import { isInLookup } from "./lookup-mark"
+import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 
 // `archived` (the Lookup mark) and `restored_by_run` are written only by CoreStore.setLookupMark, never by a create or an
 // update.
@@ -80,6 +81,8 @@ export interface CoreStore {
   createOrganization(input: NewOrganization): Promise<Organization>
   updateOrganization(id: string, patch: Partial<NewOrganization>): Promise<Organization>
   findAffiliation(personId: string, organizationId: string, role: AffiliationRole): Promise<Affiliation | null>
+  /** The Person's current links, read fresh (no cache): what a move to the Lookup ends. */
+  activeAffiliationsOf(personId: string): Promise<Affiliation[]>
   createAffiliation(input: NewAffiliation): Promise<Affiliation>
   /** Role, title or `active`. Links are never deleted; a move marks the old one inactive. */
   updateAffiliation(id: string, patch: Partial<Pick<Affiliation, "role" | "title" | "active">>): Promise<void>
@@ -448,6 +451,15 @@ export interface TriageResult {
   leadId?: string
   /** The activity the decision was recorded on (a phone arrival gets a new one when saved): what an undo names. */
   activityId?: string
+  /** True when the decision put the Person in the Lookup (Personal on a phone arrival). */
+  inLookup?: boolean
+  /** Which company a phone contact kept as business got, by the company rule; `ask_founder` when nothing qualified. */
+  company?: CompanyChoice
+}
+
+/** True for a contact from the founder's phone, still waiting or already stored (after an undo). */
+export function isPhoneContact(activity: Pick<Activity, "source" | "type">): boolean {
+  return activity.source === "google_contacts" && activity.type === "google_contact"
 }
 
 /** True for an address-book entry that is waiting in the inbox and has never been written to the store. */
@@ -479,6 +491,10 @@ export const NO_PENDING_ARRIVALS: PendingArrivals = {
  * Personal contacts: `founder` must be true to save one as personal, to act on anything linked to a private Person,
  * or to promote one. Promotion makes the Person `business` at that moment, before the lead path is reached, so a
  * personal Person never becomes a lead.
+ *
+ * A contact from the phone (TSK-117): **Personal** keeps the new Person in the Lookup, out of the CRM and private to the
+ * founder; someone the CRM already had stays where they are. **Business** (or a lead) makes the Person business, and
+ * `company` says whether the company rule found a company or the founder is to be asked.
  */
 export async function triageActivity(
   store: CoreStore,
@@ -495,23 +511,30 @@ export async function triageActivity(
     throw new CoreRuleError("A lead needs an email address; save this person as a contact instead.")
   }
   if (effectiveVisibility(activity) === "private" && !founder) throw new CoreRuleError("Not found", 404)
+  // A phone contact back in the inbox after an undo: the Person that arrival made is already stored, so this decision is
+  // about that Person. Without it, one with no email would be copied, and a dismissed one would stay in the CRM.
+  const phone = isPhoneContact(activity)
+  const made = phone && !isPendingGoogleContact(activity) ? await personMadeByArrival(store, activity) : null
+  if (made && !founder && effectiveVisibility(made) === "private") throw new CoreRuleError("Not found", 404)
   // A lead is always business. Otherwise the decision's relationship, or the one the arrival came with.
   const relationship: Relationship =
-    decision === "promote" ? "business" : (input.relationship ?? activity.relationship ?? "business")
+    decision === "promote" ? "business" : (input.relationship ?? activity.relationship ?? made?.relationship ?? "business")
   if (relationship === "personal" && !founder) throw new CoreRuleError("Only the founder can save a personal contact.", 400)
   const arrivalRelationship: Relationship = activity.relationship ?? "business"
   // The Person as it was before this decision, so an undo can put it back (undoTriage).
   const email = normalizeEmail(activity.contact.email)
-  const prior = email ? await store.findPersonByEmail(email) : null
+  const prior = made ?? (email ? await store.findPersonByEmail(email) : null)
   const before: TriageUndo["person_before"] = prior
     ? { lifecycle_stage: prior.lifecycle_stage, relationship: prior.relationship, visibility: prior.visibility }
     : undefined
-  const undoOf = (person: Person | undefined, leadCreated: boolean): TriageUndo => ({
+  const undoOf = (person: Person | undefined, leadCreated: boolean, movedToLookup = false): TriageUndo => ({
     person_created: Boolean(person && !prior),
     ...(before ? { person_before: before } : {}),
     lead_created: leadCreated,
     arrival_relationship: arrivalRelationship,
+    ...(movedToLookup ? { moved_to_lookup: true } : {}),
   })
+  let company: CompanyChoice | undefined
 
   if (isPendingGoogleContact(activity)) {
     if (decision === "dismiss") {
@@ -536,16 +559,30 @@ export async function triageActivity(
       },
       cohorts,
     )
-    const linked = await pending.link(arrival.person, activity)
+    let linked = await pending.link(arrival.person, activity)
+    company = arrival.company
+    if (relationship === "business" && linked.relationship === "personal") {
+      // The address matched someone he held as personal: his Business (or Lead) is the promotion, company and all.
+      linked = await promoteToBusiness(store, linked, founder)
+      company = await companyForPhoneContact(store, linked, activity.contact, cohorts)
+    }
+    const toLookup = relationship === "personal" && arrival.created
+    if (toLookup) linked = await keepInLookup(store, linked, actor, "personal")
     await pending.discard(pendingId)
     activity = { ...arrival.activity }
     if (decision === "save") {
-      await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: linked.id, undo: undoOf(linked, false) })
-      return { decision, stored: true, person: linked, activityId: activity.id }
+      await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: linked.id, undo: undoOf(linked, false, toLookup) })
+      return { decision, stored: true, person: linked, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
     }
   } else {
     const existing = await store.getTriage(activity.id)
     if (existing) throw new CoreRuleError("This item has already been triaged.", 409)
+  }
+
+  if (made && (decision === "dismiss" || (decision === "save" && relationship === "personal"))) {
+    const person = await keepInLookup(store, made, actor, decision === "dismiss" ? "marked" : "personal")
+    await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: person.id, undo: undoOf(person, false, true) })
+    return { decision, stored: true, person, activityId: activity.id, inLookup: true }
   }
 
   if (decision === "dismiss") {
@@ -553,15 +590,30 @@ export async function triageActivity(
     return { decision, stored: true, activityId: activity.id }
   }
 
-  let { person } = await ensurePerson(store, {
-    contact: activity.contact,
-    source: activity.source,
-    at: activity.occurred_at || now(),
-    actor,
-    stage: decision === "promote" ? "lead" : "contact",
-    relationship,
-    allowPrivate: founder,
-  })
+  let person: Person
+  let toLookup = false
+  if (made) {
+    person = await promoteToBusiness(store, made, founder)
+    if (decision === "promote" && person.lifecycle_stage === "contact") person = await store.updatePerson(person.id, { lifecycle_stage: "lead" })
+    company = await companyForPhoneContact(store, person, activity.contact, cohorts)
+  } else {
+    const ensured = await ensurePerson(store, {
+      contact: activity.contact,
+      source: activity.source,
+      at: activity.occurred_at || now(),
+      actor,
+      stage: decision === "promote" ? "lead" : "contact",
+      relationship,
+      allowPrivate: founder,
+    })
+    person = ensured.person
+    toLookup = phone && relationship === "personal" && ensured.created
+    if (toLookup) person = await keepInLookup(store, person, actor, "personal")
+    if (phone && relationship === "business" && person.relationship === "personal") {
+      person = await promoteToBusiness(store, person, founder)
+      company = await companyForPhoneContact(store, person, activity.contact, cohorts)
+    }
+  }
   // A stored activity already links its Organization; one read from an old collection gets it matched or
   // created now, so the saved Person has its company.
   if (activity.read_only) {
@@ -589,9 +641,55 @@ export async function triageActivity(
     at: now(),
     person_id: person.id,
     ...(leadId ? { lead_id: leadId } : {}),
-    undo: undoOf(person, leadCreated),
+    undo: undoOf(person, leadCreated, toLookup),
   })
-  return { decision, stored: true, person, leadId, activityId: activity.id }
+  return { decision, stored: true, person, leadId, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
+}
+
+/**
+ * Put a phone contact he just decided on in the Lookup: `personal` for Personal, `marked` for a dismissal after an undo.
+ * The decision is already recorded on the arrival's own Activity, so no second history entry is written. Their current
+ * links end with it, listed in the mark as moveToLookup does (./lookup-move.ts), so an undo or a restore reopens exactly
+ * those: Business, then Undo, then Personal must not leave a company linked to someone in the Lookup.
+ */
+async function keepInLookup(store: CoreStore, person: Person, actor: string, reason: "personal" | "marked"): Promise<Person> {
+  if (reason === "personal" && person.relationship !== "personal") {
+    await store.updatePerson(person.id, relationshipAndVisibility({ relationship: "personal" }))
+  }
+  const ended: LookupEndedLink[] = (await store.activeAffiliationsOf(person.id)).map((link) => ({
+    id: link.id,
+    person_id: link.person_id,
+    organization_id: link.organization_id,
+    role: link.role,
+    ...(link.title ? { title: link.title } : {}),
+  }))
+  // The mark first, then the links, as moveToLookup: a stop in between leaves the mark naming a link that is still open.
+  await store.setLookupMark("person", person.id, { at: now(), by: actor, reason, via: "admin", before: { ended_links: ended } })
+  for (const link of ended) await store.updateAffiliation(link.id, { active: false })
+  return (await store.getPerson(person.id)) ?? person
+}
+
+/** How close together recordArrival writes a new Person and its Activity. */
+const MADE_TOGETHER_MS = 60_000
+
+/**
+ * The Person a stored phone arrival made, or null when it matched someone the CRM already had (their record is older
+ * than the arrival's Activity), or when someone has done something with them since: merged, moved, or made a lead.
+ */
+async function personMadeByArrival(store: CoreStore, activity: Activity): Promise<Person | null> {
+  const person = activity.person_id ? await store.getPerson(activity.person_id) : null
+  if (!person || person.merged_into || isInLookup(person) || person.source !== "google_contacts" || person.lifecycle_stage !== "contact") return null
+  const apart = Date.parse(activity.created_at) - Date.parse(person.created_at)
+  return Math.abs(apart) <= MADE_TOGETHER_MS ? person : null
+}
+
+/** The company rule for a phone contact made business after it was stored: its work email's company, linked; else ask. */
+async function companyForPhoneContact(store: CoreStore, person: Person, contact: ActivityContact, cohorts: CohortLike[]): Promise<CompanyChoice> {
+  const company = companyFromContact({ emails: [...person.emails, contact.email] })
+  if (company.from !== "email_domain") return company
+  const organization = await ensureOrganization(store, { website: company.domain, location: contact.location }, cohorts)
+  if (organization) await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, "works_at"), contact.title)
+  return company
 }
 
 /** How long a triage decision can be undone. The toast offers Undo for a few seconds; the server allows a little more. */
@@ -622,6 +720,13 @@ export async function undoTriage(
     leadRemoved = true
   }
   if (rec.person_id) {
+    // The Lookup first: the arrival goes back to the inbox to be decided again, so its Person comes back with it.
+    // The links it ended reopen before the mark clears, as restoreFromLookup.
+    const mark = rec.undo.moved_to_lookup ? normalizeArchivedMark((await store.getPerson(rec.person_id))?.archived) : undefined
+    if (mark) {
+      for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })
+      await store.setLookupMark("person", rec.person_id, null)
+    }
     const person = await store.getPerson(rec.person_id)
     const back = rec.undo.person_before ?? (rec.undo.person_created
       ? { lifecycle_stage: "contact" as LifecycleStage, ...relationshipAndVisibility({ relationship: rec.undo.arrival_relationship }) }
@@ -651,7 +756,7 @@ export async function promoteToBusiness(store: CoreStore, person: Person, founde
 
 // ── Edits ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The Person fields that sync to the phone. Automation (enrichment, agents) never writes them. */
+/** The Person fields that come from the phone's address book. Automation (enrichment, agents) never writes them. */
 export const ADDRESS_BOOK_PERSON_FIELDS = ["name", "emails", "phones", "title", "notes", "address_book"] as const
 
 /** Null when an automated patch may be written; otherwise the fields it may not touch. */
