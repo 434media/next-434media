@@ -568,6 +568,8 @@ export const CRM_COLLECTIONS = {
   CLOSED_LOST_LEADS: "crm_closed_lost_leads",
   CLOSED_WON_LEADS: "crm_closed_won_leads",
   ARCHIVED_LEADS: "crm_archived_leads",
+  // The live admin roster, managed in Settings, Team members.
+  TEAM_MEMBERS: "crm_team_members",
   PLATFORMS: "crm_platforms",
   SALES_REPS: "crm_sales_reps",
   BARB_PIE_CHART: "crm_barb_pie_chart",

@@ -255,6 +255,9 @@ jobs:
       - run: tsx --test lib/__tests__/contact-form-dedupe.test.ts
       # The end-of-day content exceptions report: which posts, grouped by owner (2026-11-17).
       - run: tsx --test lib/__tests__/content-exceptions.test.ts
+      # TSK-135: who gets an email about a post or a task comes from the live roster, active people only; a shared first
+      # name or an unreadable roster gives no address; no list of staff names and addresses is left in the code.
+      - run: tsx --test lib/__tests__/roster-email.test.ts
       # Facebook Page videos verify once processed, and a completed post keeps its publish time (2026-11-17).
       - run: tsx --test lib/__tests__/owned-meta-page-video.test.ts
       # A post marked late keeps the day it went out (2026-11-17).
