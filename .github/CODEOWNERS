@@ -305,6 +305,7 @@
 /app/api/thefeed-newsletter/                 @434media/founder
 /app/api/txmx-newsletter/                    @434media/founder
 /app/api/unsubscribe/                        @434media/founder
+/lib/__tests__/unsubscribe-*.test.ts         @434media/founder
 /app/api/public/welcome/                     @434media/founder
 /app/api/lead-with-ops/                      @434media/founder
 /app/api/admin/mailchimp/                    @434media/founder

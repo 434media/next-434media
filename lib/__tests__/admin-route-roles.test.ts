@@ -480,7 +480,7 @@ const OUTSIDE: Record<string, Outside> = {
   "public/contact-form OPTIONS": { guard: null, why: "CORS preflight for the public form" },
   "public/email-signup OPTIONS": { guard: null, why: "CORS preflight for the public form" },
   "public/painpoint-intake OPTIONS": { guard: null, why: "CORS preflight for the public form" },
-  "unsubscribe GET": { guard: /\bunsubscribe\(email, token\)/, why: "a signed unsubscribe token (lib/unsubscribe-token.ts)" },
+  "unsubscribe GET": { guard: /\bverifyUnsubscribe\(email, token\)/, why: "a signed unsubscribe token; it only shows the confirm page (TSK-83 L1)" },
   "unsubscribe POST": { guard: /\bunsubscribe\(email, token\)/, why: "a signed unsubscribe token (lib/unsubscribe-token.ts)" },
   "webhooks/mailchimp GET": { guard: /\bauthorize\(req\)/, why: "the webhook secret, compared in constant time" },
   "webhooks/mailchimp POST": { guard: /\bauthorize\(req\)/, why: "the webhook secret, compared in constant time" },
