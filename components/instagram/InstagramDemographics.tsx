@@ -118,6 +118,11 @@ export function InstagramDemographics({ demographics, isLoading }: InstagramDemo
 
       {/* Content */}
       <div className="p-4">
+        {currentData.length === 0 && (
+          <p className="py-6 text-center text-xs text-neutral-500">
+            No data. Instagram shows this only after 100 engagements in the last 30 days.
+          </p>
+        )}
         <div className="space-y-1.5">
           {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
           {displayData.map((item: any, index: number) => {
@@ -185,7 +190,7 @@ export function InstagramDemographics({ demographics, isLoading }: InstagramDemo
         {/* Summary */}
         <div className="mt-4 pt-4 border-t border-neutral-100 text-center">
           <p className="text-neutral-500 text-xs tabular-nums">
-            Engaged audience · last 90 days · Total: {totalValue.toLocaleString()}
+            Engaged audience · last 30 days · Total: {totalValue.toLocaleString()}
           </p>
         </div>
       </div>
