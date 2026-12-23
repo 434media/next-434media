@@ -51,8 +51,9 @@ export const metadata: Metadata = {
   },
 }
 
-const PAPER = "#f5efe3"
-const INK = "#1b1712"
+// The bands' own colours, from the palette on the page root (hkgk.module.css).
+const PAPER = "var(--hkgk-paper)"
+const INK = "var(--hkgk-ink)"
 
 function BandHeader({ icon, name }: { icon: ReactNode; name: string }) {
   return (
@@ -86,7 +87,7 @@ export default function FiveThingsPage() {
           {
             id: "water",
             className: `${styles.band} ${styles.water}`,
-            header: <BandHeader icon={<WaterIcon fg={PAPER} bg="#1e6baa" />} name="Water" />,
+            header: <BandHeader icon={<WaterIcon fg={PAPER} bg="var(--hkgk-water)" />} name="Water" />,
             body: (
               <ul className={styles.bandBody}>
                 <li>Drink water throughout the day.</li>
@@ -100,7 +101,7 @@ export default function FiveThingsPage() {
           {
             id: "rest",
             className: `${styles.band} ${styles.rest}`,
-            header: <BandHeader icon={<RestIcon fg={PAPER} bg="#2e2a5e" />} name="Rest" />,
+            header: <BandHeader icon={<RestIcon fg={PAPER} bg="var(--hkgk-rest)" />} name="Rest" />,
             body: (
               <ul className={styles.bandBody}>
                 <li>Rest is part of the work.</li>
@@ -117,7 +118,7 @@ export default function FiveThingsPage() {
           {
             id: "diet",
             className: `${styles.band} ${styles.diet}`,
-            header: <BandHeader icon={<DietIcon fg={PAPER} bg="#357020" />} name="Balanced Diet" />,
+            header: <BandHeader icon={<DietIcon fg={PAPER} bg="var(--hkgk-diet)" />} name="Balanced Diet" />,
             body: (
               <ul className={styles.bandBody}>
                 <li>Eat a variety of foods: protein foods, vegetables, fruits, grains and dairy or suitable alternatives.</li>
@@ -131,7 +132,7 @@ export default function FiveThingsPage() {
           {
             id: "words",
             className: `${styles.band} ${styles.bandDark} ${styles.words}`,
-            header: <BandHeader icon={<WordsIcon fg={INK} bg="#e8590c" />} name="Words & Manners" />,
+            header: <BandHeader icon={<WordsIcon fg={INK} bg="var(--hkgk-words)" />} name="Words & Manners" />,
             body: (
               <ul className={styles.bandBody}>
                 <li>
@@ -168,7 +169,7 @@ export default function FiveThingsPage() {
                   </p>
                 </div>
                 <div className={styles.kind}>
-                  <FinancialIcon fg={INK} bg="#f2b705" />
+                  <FinancialIcon fg={INK} bg="var(--hkgk-fitness)" />
                   <p>
                     <strong>Financial:</strong> All things money, honey! Learn. Earn. Return.
                   </p>
