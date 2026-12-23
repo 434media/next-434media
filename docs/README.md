@@ -9,7 +9,10 @@ so check here before treating anything in this folder as work still to do.
 |---|---|
 | [admin-feature-map.md](admin-feature-map.md) | Every admin area: its pages and API routes, who opens it, the actions narrower than opening it, and its walkthrough journey. Generated from `lib/admin-feature-map.ts` by `tsx scripts/admin-feature-map.ts --write`; never edited by hand. |
 | [content-studio-models.md](content-studio-models.md) | Curated image/video model roster for the Studio picker. Source of truth is `lib/ai-gateway-models.ts`; this is a snapshot. |
-| [standards/](standards/) | Governing documents mirrored from the 434 context store. Byte-identical copies, never edited here. Currently the Display and Design Standard, which governs the Work page and any surface rendering portfolio records. |
+| [crm-draft-regression-tests.md](crm-draft-regression-tests.md) | How to run the checks that keep a new CRM draft visible: offline, and against the Firestore emulator. |
+| [owned-meta-publisher.md](owned-meta-publisher.md) | Design notes for the publisher that posts to 434's own Meta accounts. Its status line dates from October 2026; the code is what runs today. |
+| [travel-itinerary.md](travel-itinerary.md) | The `/travel/` pages: how a route is built, and which clock each time follows. |
+| [standards/](standards/) | Where to find the governing documents, which live in the 434 context store. Pointers only: nothing governing is copied here. |
 
 ## Moved out (TSK-130)
 
