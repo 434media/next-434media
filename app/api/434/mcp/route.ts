@@ -38,7 +38,7 @@ import { authorizeAdminSignIn } from "@/lib/auth"
 import { loadConnectorConfig, remoteJwks, verifyConnectorToken } from "@/lib/owned-meta-oauth"
 import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
-import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
+import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_HANDLER_OPTIONS, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { catalogCommit, logCall, personOf, readCatalog, type Person } from "@/lib/connector-434/dispatch"
 import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, taskToolsOffered } from "@/lib/connector-434/work"
 import { ASSISTANT_IDS } from "@/lib/next-owner"
@@ -460,7 +460,7 @@ async function serverFor(p: Person) {
         server.registerTool(tool.name, meta, async () => ownerRead(tool.name, p, async (data) => data.finance!()))
       }
     }
-  })
+  }, CONNECTOR_434_HANDLER_OPTIONS)
 }
 
 let jwks: { url: string; get: ReturnType<typeof remoteJwks> } | null = null

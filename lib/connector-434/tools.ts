@@ -34,6 +34,12 @@ import { BRAND_PROFILE_SKILL, BRAND_PROFILE_TOOL } from "./brand-profile"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
+ * The MCP server says its tool list never changes while a connection is open (each request builds its own list). Left at
+ * the library's default, a client may ask to be told of a change, and that request is held open until the route's
+ * 30-second limit cuts it off.
+ */
+export const CONNECTOR_434_HANDLER_OPTIONS = { capabilities: { tools: { listChanged: false } } }
+/**
  * What the protected-resource metadata advertises (scopes_supported). `offline_access` asks Auth0 for a refresh token
  * (rotating, seven-day limit; founder, 2026-11-30, "approve refresh"), so an assistant renews the one-hour access token
  * without a new sign-in. It grants nothing here: every call still needs `434:connect`, and the 401 challenge names no
