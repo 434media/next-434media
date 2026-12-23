@@ -149,6 +149,7 @@
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder
 /lib/__tests__/parse-event-gated.test.ts     @434media/founder
+/lib/__tests__/instagram-session-first.test.ts @434media/founder
 # The core data model: who may see a record, and the routes that apply it (V1 item 4)
 /lib/core-model/visibility.ts                @434media/founder
 /lib/core-model/view-filter.ts               @434media/founder
