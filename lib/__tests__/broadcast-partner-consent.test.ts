@@ -1,7 +1,7 @@
 /**
- * Offline. To do TSK-77: the Alamo Angels consent backfill (lib/broadcast-partner-consent.ts,
- * scripts/backfill-alamo-angels-consent.ts), run through the same recipient decision a real broadcast makes
- * (lib/broadcast-recipients-plan.ts selectBroadcastRecipients).
+ * Offline. To do TSK-77: the Alamo Angels consent backfill's rules (lib/broadcast-partner-consent.ts), run through the
+ * same recipient decision a real broadcast makes (lib/broadcast-recipients-plan.ts selectBroadcastRecipients). The
+ * backfill is done and its script is gone (TSK-97); the members it recorded are still judged by these.
  *
  * - A member gets the reason, and with it becomes a recipient of the Alamo Angels broadcast.
  * - An unsubscribed, cleaned or suppressed member gets no reason, and is still excluded from the broadcast even if it
@@ -52,7 +52,7 @@ const mcMap = (statuses: Record<string, string> = {}): SubscriberMapForOptOuts =
 const optOuts = (statuses: Record<string, string>) =>
   new Set(Object.entries(statuses).filter(([, s]) => s === "unsubscribed" || s === "cleaned").map(([e]) => e))
 
-/** The backfill as the script runs it: plan, then the patch on each "record" row. */
+/** The backfill: plan, then the patch on each "record" row. */
 function backfill(members: PartnerListMember[], statuses: Record<string, string>, suppressed: Set<string>) {
   const rows = planConsentBackfill(members, {
     partnerSlug: ALAMO_ANGELS_CONSENT.partnerSlug,
@@ -167,23 +167,4 @@ test("the backfill writes exactly the fields the deployed reader reads", () => {
   assert.match(reader, /consentAt: data\.consentAt \? toISOString\(data\.consentAt\) : undefined/)
   const plan = src("lib/broadcast-recipients-plan.ts")
   assert.match(plan, /if \(!m\.consentSource \|\| !m\.consentSource\.trim\(\)\)/)
-})
-
-test("the script: production only on --production, dry run unless --apply, a full-admin actor, a transactional re-check", () => {
-  const s = src("scripts/backfill-alamo-angels-consent.ts")
-  assert.match(s, /if \(process\.env\.FIRESTORE_EMULATOR_HOST\)/)
-  assert.match(s, /if \(!PRODUCTION\) throw new Error/)
-  assert.match(s, /if \(APPLY && !actor\) throw new Error/)
-  assert.match(s, /if \(APPLY\) await assertFullAdmin\(actor, db\)/)
-  assert.match(s, /SEND_CAPABLE_ROLES\.includes\(decision\.role\)/)
-  // The only write is the transactional update, after the dry-run return.
-  const dryReturn = s.indexOf("if (!APPLY) {")
-  const write = s.indexOf("tx.update(ref, patch)")
-  assert.ok(dryReturn > 0 && write > dryReturn, "nothing is written before the dry run returns")
-  assert.equal(s.match(/\.update\(|\.set\(|\.add\(|\.delete\(/g)?.length, 1, "one write in the script")
-  assert.match(s, /if \(hasConsentSource\(d\.consentSource\)\) return "already has a consent source"/)
-  // Members come only from the alamo-angels roster; opt-outs fail closed.
-  assert.match(s, /listPartnerListMembers\(\{ partnerSlug, limit: READ_LIMIT \}\)/)
-  assert.match(s, /mailchimpOptOuts\(mcMap\)/)
-  assert.doesNotMatch(s, /\.catch\(\(\) =>/)
 })

@@ -1,7 +1,7 @@
 /**
- * Recording one consent source on a partner's whole member roster in a single reviewed run (To do TSK-77): the pure
- * half of scripts/backfill-alamo-angels-consent.ts, so the tests run it directly
- * (lib/__tests__/broadcast-partner-consent.test.ts).
+ * Recording one consent source on a partner's whole member roster in a single reviewed run (To do TSK-77): the rules
+ * of the Alamo Angels backfill, done once on 2026-12-10. Its script here was never the one that ran, and is gone
+ * (TSK-97); lib/__tests__/broadcast-partner-consent.test.ts runs these rules through the live broadcast decision.
  *
  * Since review 2026-12-09 (M3) a partner-list member reaches a broadcast only with a recorded `consentSource`
  * (lib/broadcast-recipients-plan.ts partnerMemberIntents). Alamo Angels members are paying members under a membership
@@ -88,7 +88,7 @@ export function countActions(rows: ConsentBackfillRow[]): Record<ConsentBackfill
 
 /**
  * The fields written on a member that takes the backfill: who (the full admin running the reviewed change) and when,
- * in the shape the full-admin POST writes. `actor` must be an address; the script checks it is a full admin first.
+ * in the shape the full-admin POST writes. `actor` must be an address; the caller checks it is a full admin first.
  */
 export function consentBackfillPatch(consentSource: string, actor: string, at: string): Pick<PartnerListMember, "consentSource" | "consentBy" | "consentAt" | "updatedAt"> {
   const by = actor.trim().toLowerCase()
