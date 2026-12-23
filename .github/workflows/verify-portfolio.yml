@@ -330,6 +330,8 @@ jobs:
       - run: tsx --test lib/__tests__/row-approval.test.ts
       # The canon check's rules, and that it can still read every owner.
       - run: tsx --test lib/__tests__/canon-check.test.ts
+      # The lanes check's own test: which lane a changed file takes, read from this repository's CODEOWNERS (TSK-45).
+      - run: python3 -I .github/scripts/test_lanes.py
       # Every test file in the repository is on a run line here, or left out with a reason (TSK-45).
       - run: tsx --test lib/__tests__/ci-runs-every-test.test.ts
       # The pre-push exposure check's own part (TSK-130): where it finds the check, which commits it hands over, and that
