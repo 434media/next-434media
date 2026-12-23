@@ -268,7 +268,7 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
     const counter = await tx.getDoc(REF_COUNTER_COLLECTION, refCounterDocId("TSK"))
-    const n = nextNumberFrom(counter)
+    const n = nextNumberFrom("TSK", counter)
     const ref = formatRef("TSK", n)
     const { task, entries } = ledgerTask(`connector-${id}`, CREATE_OBJECTIVE, "create-task", record, caller, now, { kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: "task-created" })
     tx.createDoc(CRM_TASKS, id, connectorTaskRecord(c, caller, ref, now, nextOwner))

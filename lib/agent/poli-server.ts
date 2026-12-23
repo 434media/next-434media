@@ -21,7 +21,7 @@ import { POLI_ACTOR, POLI_OBJECTIVE, POLI_SKILL, planPass, poliTaskRecord, route
 import { checkAuthProject, deployEnv } from "../preview-auth"
 
 export const CRM_TASKS = "crm_tasks"
-/** The most open tasks one pass reads; more is reported, never silently cut. */
+/** The most open tasks one pass reads; more is reported, never silently cut, and then nothing is raised (planOpen). */
 export const POLI_READ_LIMIT = 2000
 
 /**
@@ -142,6 +142,16 @@ export interface PoliPassResult {
   plan?: PoliPlan
 }
 
+/**
+ * The plan over the open tasks as read. The caps (one open Polí task per record, MAX_OPEN_POLI open) can only be counted
+ * on the whole list, so a list cut at POLI_READ_LIMIT raises nothing: every finding is held until a pass reads it all
+ * (TSK-83 L4). A record an assistant already raised counts against no cap and keeps its ledger entry.
+ */
+function planOpen(tasks: PoliTaskView[], truncated: boolean, now: string, maxOpen?: number): PoliPlan {
+  const plan = planPass(tasks, now, maxOpen)
+  return truncated ? { ...plan, raise: [], held: [...plan.raise, ...plan.held] } : plan
+}
+
 type Outcome = "written" | "exists" | "moved"
 
 /** One finding: ledger task, three entries, and the founder-owned task when it raises one, committed together. */
@@ -177,7 +187,7 @@ export async function runPoliPass(deps: PoliPassDeps): Promise<PoliPassResult> {
   const now = deps.now()
   const { tasks, truncated, notUnified } = await deps.listOpen()
   if (notUnified) return { mode, raised: [], handled: [], held: 0, skipped: 0, truncated: false, note: "tasks-not-unified" }
-  const plan = planPass(tasks, now, deps.maxOpen)
+  const plan = planOpen(tasks, truncated, now, deps.maxOpen)
   const base = { mode, raised: [] as string[], handled: [] as string[], held: plan.held.length, skipped: 0, truncated, plan }
   if (mode === "proof") return { ...base, note: "proof" }
   const founder = await deps.founder()
@@ -221,8 +231,8 @@ export async function runPoliPassLive(): Promise<PoliPassResult> {
 /** Polí's Today line, read when To do opens (lib/agent/today.ts): the same plan, nothing written. */
 export async function readPoliToday(now: string): Promise<{ plan: PoliPlan; mode: PoliMode } | null> {
   try {
-    const [mode, { tasks }] = await Promise.all([readPoliMode(), readOpenTasks()])
-    return { plan: planPass(tasks, now), mode }
+    const [mode, { tasks, truncated }] = await Promise.all([readPoliMode(), readOpenTasks()])
+    return { plan: planOpen(tasks, truncated, now), mode }
   } catch (e) {
     console.error("[poli] Today's Polí line could not be read:", e instanceof Error ? e.message : e)
     return null
@@ -232,6 +242,6 @@ export async function readPoliToday(now: string): Promise<{ plan: PoliPlan; mode
 export function summarize(r: PoliPassResult): string {
   if (r.note === "off") return "Polí off"
   if (r.note === "tasks-not-unified") return `Polí ${r.mode}: tasks are not yet in the unified crm_tasks, nothing read`
-  const base = `Polí ${r.mode}: raised ${r.raised.length}, handled elsewhere ${r.handled.length}, held ${r.held}, skipped ${r.skipped}${r.truncated ? ", list cut at the read limit" : ""}`
+  const base = `Polí ${r.mode}: raised ${r.raised.length}, handled elsewhere ${r.handled.length}, held ${r.held}, skipped ${r.skipped}${r.truncated ? ", list cut at the read limit, nothing raised" : ""}`
   return r.note === "founder-unresolved" ? `${base}; the founder is not on the roster, nothing raised` : r.note === "proof" ? `${base} (proof: nothing written)` : base
 }

@@ -132,6 +132,7 @@ jobs:
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
       - run: tsx --test lib/__tests__/unsubscribe-token.test.ts
+      - run: tsx --test lib/__tests__/unsubscribe-confirm.test.ts # TSK-83 L1: a GET only asks; the page's button or a one-click POST unsubscribes.
       # The unsubscribe link's opt-out reaches Mailchimp, and the hourly push retries one that did not; no module hides
       # Node's `process` (the 2026-06-02 to 2026-12-15 gap).
       - run: tsx --test lib/__tests__/mailchimp-opt-out.test.ts
@@ -372,6 +373,8 @@ jobs:
       # Sign out everywhere (security log ADM-3): a roster cut-off, sessions_valid_after, refuses every cookie signed in
       # before it on the roster re-check, owners included; the person stays on the roster and can sign in again.
       - run: tsx --test lib/__tests__/session-revocation.test.ts
+      - run: tsx --test lib/__tests__/signout-post-only.test.ts # TSK-83 L2: a GET cannot sign anyone out, and every caller posts.
+      - run: tsx --test lib/__tests__/instagram-session-first.test.ts # TSK-83 L5: signed out, no Instagram route names a setting.
       # The admin role matrix (security log ADM-5, ADM-6): every API handler, in app/api/admin and elsewhere in app/api
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.

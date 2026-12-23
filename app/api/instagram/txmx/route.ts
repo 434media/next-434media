@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession } from "@/lib/auth"
+import { requireAdmin } from "@/lib/auth"
 import { getInstagramConfigurationStatus } from "@/lib/instagram-config"
 import { calculateEngagementRate, extractHashtags } from "@/lib/instagram-utils"
 
@@ -126,7 +126,14 @@ export async function GET(request: NextRequest) {
   console.log("[Instagram API] Method:", request.method)
 
   try {
-    // Check configuration first
+    // The session first: the configuration answer below names settings, so only a signed-in admin gets it (TSK-83 L5).
+    const auth = await requireAdmin()
+    if ("error" in auth) {
+      console.error("[Instagram API] No valid session")
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
+    }
+
+    // Then the configuration
     console.log("[Instagram API] Checking configuration...")
 
     const configStatus = getInstagramConfigurationStatus()
@@ -173,13 +180,6 @@ export async function GET(request: NextRequest) {
       startDateParam,
       endDateParam,
     })
-
-    // Check for valid session
-    const session = await getSession()
-    if (!session) {
-      console.error("[Instagram API] No valid session")
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    }
 
     // Convert relative dates to proper format
     const startDate = formatDateForInstagram(startDateParam)

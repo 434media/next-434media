@@ -70,7 +70,7 @@ const filtersSchema = z.object({
     .array(z.string())
     .optional()
     .describe(
-      "Geographic locations of the company HQ. Use 'Texas, US' style strings. Default to Texas / Mexico / US Hispanic markets unless the user specifies otherwise.",
+      "Geographic locations of the company HQ. Use 'Texas, US' style strings. Default to Texas / US Hispanic markets unless the user specifies otherwise.",
     ),
   person_titles: z
     .array(z.string())

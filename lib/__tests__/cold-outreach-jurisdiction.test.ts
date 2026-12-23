@@ -223,3 +223,12 @@ test("prospecting approval runs the strict gate before capture and stamps the co
   assert.ok(decision < src.indexOf("captureLeadFromProspecting({"))
   assert.match(src, /country: decision\.country/)
 })
+
+test("the translator's location field defaults to Texas and suggests no other country (TSK-83 L6)", () => {
+  // The field's description is part of what the model reads, beside the prompt's own rule that bars Mexico.
+  const src = readFileSync(join(__dirname, "../prospecting/translator.ts"), "utf8")
+  const described = /organization_locations: z[\s\S]*?\.describe\(\s*"([^"]+)"/.exec(src)?.[1] ?? ""
+  assert.match(described, /Default to Texas\b/)
+  assert.doesNotMatch(described, /Mexico|Latin America|Canada/)
+  for (const line of src.split("\n").filter((l) => /\bMexico\b/.test(l))) assert.match(line, /never put a location outside the US/)
+})

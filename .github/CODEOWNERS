@@ -54,6 +54,8 @@
 /lib/session-cookie.ts                       @434media/founder
 /lib/session-roster.ts                       @434media/founder
 /lib/__tests__/session-revocation.test.ts    @434media/founder
+/lib/__tests__/signout-post-only.test.ts     @434media/founder
+/lib/__tests__/instagram-session-first.test.ts @434media/founder
 /lib/firebase-signin.ts                      @434media/founder
 /lib/preview-auth.ts                         @434media/founder
 /lib/__tests__/preview-auth.test.ts          @434media/founder
@@ -307,6 +309,7 @@
 /app/api/thefeed-newsletter/                 @434media/founder
 /app/api/txmx-newsletter/                    @434media/founder
 /app/api/unsubscribe/                        @434media/founder
+/lib/__tests__/unsubscribe-*.test.ts         @434media/founder
 /app/api/public/welcome/                     @434media/founder
 /app/api/lead-with-ops/                      @434media/founder
 /app/api/admin/mailchimp/                    @434media/founder
