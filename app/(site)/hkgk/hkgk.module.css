@@ -3,8 +3,8 @@
  * A provisional look of the pages' own, in the way ¿Qué es SDOH? has its own,
  * from the V2 design review the founder approved on 2026-12-12. The 434 visual
  * system does not govern it: only the site chrome PublicShell adds around it is
- * 434's. The palette and type are recorded as Provisional in the Display and
- * Design Standard's section 3 (434-context).
+ * 434's. The palette and type are recorded in HKGK's own visual standard
+ * (434-context, HKGK_Visual_Standard.md).
  *
  * Phone first: the design was drawn at 390px, and most visitors arrive by a
  * code read from a keynote slide. Every band runs the full width of the screen;
@@ -15,7 +15,8 @@
  * so FIVE THINGS and its handprint keep their proportions on a 320px phone; on a
  * wide screen --u is a fixed size.
  *
- * Contrast: every text colour on its own background is at least 4.5:1.
+ * Contrast: every text colour on its own background is at least 4.5:1, except
+ * the one headline word in cream on the orange, 3.13:1, which is large type.
  */
 
 .page {
