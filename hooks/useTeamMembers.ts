@@ -10,9 +10,9 @@ import type { TeamMember } from "@/components/crm/types"
  *
  * The roster is managed entirely by super-admins in CRM Settings → Team members
  * (add / deactivate / delete); this hook does NOT mutate and no longer injects
- * any built-in seed names. The GET endpoint's super-admin backfill guarantees
- * Marcos and Jesse always exist, so the list is never empty even on a fresh
- * environment.
+ * any built-in seed names. The owners' records are kept by the same route after
+ * each roster change; on a fresh environment the list is empty until the first
+ * member is added there.
  *
  * Pass `enabled` to defer the fetch until a surface is shown (e.g. a drawer's
  * `open`); it refetches whenever `enabled` transitions to true.
