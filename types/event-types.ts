@@ -25,15 +25,18 @@ export interface CalendarDay {
   events: Event[]
 }
 
+// What lib/event-parser.ts returns. The names are the ones the form on app/admin/events/page.tsx reads.
 export interface ParsedEventData {
   title: string
   description: string
-  date: string
-  time: string
+  start_date: string // YYYY-MM-DD, as the event page wrote it
+  start_time: string // HH:MM, or "" for a date-only event
+  end_date: string
+  end_time: string
   location: string
   organizer: string
   attendees?: number
-  image: string
-  url: string
+  image_url: string
+  event_url: string
   source: "meetup" | "eventbrite" | "luma" | "manual"
 }

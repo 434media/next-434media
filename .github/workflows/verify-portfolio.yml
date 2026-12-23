@@ -391,6 +391,8 @@ jobs:
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts
       # /api/parse-event behind the admin gate (security log PSM-1): requireAdmin first, no wildcard CORS, one caller.
       - run: tsx --test lib/__tests__/parse-event-gated.test.ts
+      # The event link reader (TSK-158): event subtypes, local dates and times, the form's field names, guarded redirects.
+      - run: tsx --test lib/__tests__/event-parser.test.ts
       # Backlog close-out 2026-11-21: the admin session ignores cross-site and sibling-subdomain requests (ADM-14); the
       # shared SSRF range list, caption links held to the story's hosts (CP-6, CP-7); addressOf linear (alert 107).
       - run: tsx --test lib/__tests__/fetch-metadata.test.ts
