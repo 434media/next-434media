@@ -38,10 +38,11 @@
 /docs/standards/                             @434media/founder
 /.github/CODEOWNERS                          @434media/founder
 # Checks that judge a change (Contributor Standard §10, "Governing and access files, too"; CAP-82; TSK-130): the canon
-# check, whose business-content rule keeps 434's figures out of this public tree, the pre-push exposure check, and
-# the tests that hold them to it.
+# check, whose business-content rule keeps 434's figures out of this public tree, the pre-push exposure check, the
+# tests that hold them to it, and the test that keeps every test file in CI (TSK-45).
 /scripts/canon/                              @434media/founder
 /lib/__tests__/canon-check.test.ts           @434media/founder
+/lib/__tests__/ci-runs-every-test.test.ts    @434media/founder
 /.githooks/                                  @434media/founder
 /lib/__tests__/pre-push-hook.test.ts         @434media/founder
 

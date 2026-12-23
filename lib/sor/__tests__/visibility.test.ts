@@ -262,7 +262,8 @@ test("staleness does not depend on the time of day the question is asked", () =>
  * The rows are read from the private context repository at run time and never
  * copied here: this repository is public, and a pricing exception carries an
  * agreed price while a contractor row carries a person's contact details. So the
- * assertions are on counts and identity only, and no message prints a field.
+ * assertions are on counts and identity only, and no message prints a field. The
+ * number of rows is not fixed here: the seed grows with each deal and contractor.
  * Where the seed is not reachable (CI has no context checkout) the seed tests
  * skip and say so; the synthetic tests still run.
  *
@@ -272,8 +273,8 @@ test("staleness does not depend on the time of day the question is asked", () =>
 const SEED = resolve(process.env.SOR_SEED ?? "../434-context/05 System of Record/seed")
 
 const TABLES = [
-  { collection: "contractors", seed: "contractors.json", expected: 1 },
-  { collection: "pricing_exceptions", seed: "pricing_exceptions.json", expected: 2 },
+  { collection: "contractors", seed: "contractors.json" },
+  { collection: "pricing_exceptions", seed: "pricing_exceptions.json" },
 ] as const
 
 for (const t of TABLES) {
@@ -282,7 +283,7 @@ for (const t of TABLES) {
 
   test(`${t.collection}: a public-scope read of the seeded rows returns nothing`, { skip }, () => {
     const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>[]
-    assert.equal(rows.length, t.expected, `${t.collection}: expected ${t.expected} seeded rows`)
+    assert.ok(rows.length > 0, `${t.collection}: the seed is empty, so this would prove nothing`)
     assert.equal(projectAll(t.collection, rows, "public").length, 0, `${t.collection}: public read returned rows`)
     for (const row of rows) {
       assert.ok(project(t.collection, row, "public") === null, `${t.collection}: a row reached public scope`)
@@ -292,7 +293,8 @@ for (const t of TABLES) {
   test(`${t.collection}: an internal-scope read returns every seeded row unchanged`, { skip }, () => {
     const rows = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>[]
     const out = projectAll(t.collection, rows, "internal")
-    assert.equal(out.length, t.expected, `${t.collection}: internal read returned the wrong number of rows`)
+    assert.ok(rows.length > 0, `${t.collection}: the seed is empty, so this would prove nothing`)
+    assert.equal(out.length, rows.length, `${t.collection}: internal read returned the wrong number of rows`)
     // Identity, not deep equality: a failing deepEqual would print the row.
     out.forEach((r, i) => assert.ok(r === rows[i], `${t.collection}: internal read altered row ${i}`))
   })
