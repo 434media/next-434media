@@ -374,6 +374,7 @@ jobs:
       # before it on the roster re-check, owners included; the person stays on the roster and can sign in again.
       - run: tsx --test lib/__tests__/session-revocation.test.ts
       - run: tsx --test lib/__tests__/signout-post-only.test.ts # TSK-83 L2: a GET cannot sign anyone out, and every caller posts.
+      - run: tsx --test lib/__tests__/instagram-session-first.test.ts # TSK-83 L5: signed out, no Instagram route names a setting.
       # The admin role matrix (security log ADM-5, ADM-6): every API handler, in app/api/admin and elsewhere in app/api
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
@@ -393,7 +394,6 @@ jobs:
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts
       # /api/parse-event behind the admin gate (security log PSM-1): requireAdmin first, no wildcard CORS, one caller.
       - run: tsx --test lib/__tests__/parse-event-gated.test.ts
-      - run: tsx --test lib/__tests__/instagram-session-first.test.ts # TSK-83 L5: signed out, no Instagram route names a setting.
       # Backlog close-out 2026-11-21: the admin session ignores cross-site and sibling-subdomain requests (ADM-14); the
       # shared SSRF range list, caption links held to the story's hosts (CP-6, CP-7); addressOf linear (alert 107).
       - run: tsx --test lib/__tests__/fetch-metadata.test.ts
