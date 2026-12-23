@@ -1,4 +1,5 @@
 import { getDb, COLLECTIONS, admin } from "./firebase-admin"
+import { eventHasEnded } from "./event-form"
 import type { Event } from "../types/event-types"
 
 // ============================================
@@ -50,12 +51,18 @@ function mapFirestoreToEvent(doc: admin.firestore.DocumentSnapshot): Event {
     description: data.description || undefined,
     date: data.date || "",
     time: data.time || undefined,
+    end_date: data.end_date || undefined,
+    end_time: data.end_time || undefined,
     location: data.location || undefined,
+    venue_name: data.venue_name || undefined,
+    venue_address: data.venue_address || undefined,
     organizer: data.organizer || undefined,
     image: data.image || undefined,
     url: data.url || undefined,
     tags: data.tags || undefined,
     isPast: data.isPast || false,
+    cancelled: data.cancelled || undefined,
+    is_virtual: typeof data.is_virtual === "boolean" ? data.is_virtual : undefined,
     category: data.category || "other",
     source: data.source || "manual",
     attendees: data.attendees || undefined,
@@ -225,7 +232,6 @@ export async function markPastEventsInFirestore(): Promise<number> {
   try {
     const db = getDb()
     const FieldValue = admin.firestore.FieldValue
-    const today = new Date().toISOString().split("T")[0] // YYYY-MM-DD format
 
     // Get all events that are not marked as past yet
     // We query only by isPast to avoid needing a composite index
@@ -241,7 +247,7 @@ export async function markPastEventsInFirestore(): Promise<number> {
     // Filter in memory for events with dates in the past
     const pastEvents = snapshot.docs.filter((doc: admin.firestore.DocumentSnapshot) => {
       const data = doc.data()
-      return data?.date && data.date < today
+      return !!data && eventHasEnded(data)
     })
 
     if (pastEvents.length === 0) {

@@ -5,6 +5,7 @@ import {
   updateEventInFirestore, 
   deleteEventFromFirestore
 } from "@/lib/firestore-events"
+import { eventFormError, storedEventFields } from "@/lib/event-form"
 
 // Check if user is authenticated and has workspace email
 async function requireAdmin() {
@@ -72,12 +73,9 @@ export async function PATCH(
     const { id } = await params
     const body = await request.json()
     
-    // Validate required fields
-    if (body.title !== undefined && !body.title?.trim()) {
-      return NextResponse.json(
-        { error: "Title cannot be empty" },
-        { status: 400 }
-      )
+    const invalid = eventFormError(body, false)
+    if (invalid) {
+      return NextResponse.json({ error: invalid }, { status: 400 })
     }
 
     // Check if event exists
@@ -89,26 +87,7 @@ export async function PATCH(
       )
     }
 
-    // Map admin form fields to Firestore event structure
-    const updates: Record<string, unknown> = {}
-    
-    if (body.title !== undefined) updates.title = body.title.trim()
-    if (body.description !== undefined) updates.description = body.description.trim()
-    if (body.start_date !== undefined) updates.date = body.start_date
-    if (body.start_time !== undefined) updates.time = body.start_time
-    if (body.location !== undefined) updates.location = body.location.trim()
-    if (body.organizer !== undefined) updates.organizer = body.organizer.trim()
-    if (body.category !== undefined) updates.category = mapCategory(body.category)
-    if (body.image_url !== undefined) updates.image = body.image_url
-    if (body.event_url !== undefined) updates.url = body.event_url
-    if (body.status !== undefined) updates.isPast = body.status === "past"
-    if (body.is_free !== undefined) {
-      updates.price = body.is_free ? "Free" : (body.price || undefined)
-    } else if (body.price !== undefined) {
-      updates.price = body.price
-    }
-
-    const updatedEvent = await updateEventInFirestore(id, updates)
+    const updatedEvent = await updateEventInFirestore(id, storedEventFields(body))
     
     return NextResponse.json({ 
       success: true, 
@@ -162,21 +141,4 @@ export async function DELETE(
       { status: 500 }
     )
   }
-}
-
-// Helper to map admin categories to Firestore categories
-function mapCategory(category: string): "conference" | "workshop" | "meetup" | "networking" | "other" {
-  const categoryMap: Record<string, "conference" | "workshop" | "meetup" | "networking" | "other"> = {
-    "Conference": "conference",
-    "Workshop": "workshop",
-    "Meetup": "meetup",
-    "Networking": "networking",
-    "Webinar": "workshop",
-    "Hackathon": "workshop",
-    "Social": "networking",
-    "Panel": "conference",
-    "Launch Party": "networking",
-    "Other": "other"
-  }
-  return categoryMap[category] || "other"
 }

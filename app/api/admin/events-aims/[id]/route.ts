@@ -5,6 +5,7 @@ import {
   updateAimsEventInFirestore,
   deleteAimsEventFromFirestore
 } from "@/lib/firestore-aims-events"
+import { eventFormError, storedEventFields } from "@/lib/event-form"
 
 // Check if user is authenticated and has workspace email
 async function requireAdmin() {
@@ -72,22 +73,12 @@ export async function PUT(
     const { id } = await params
     const body = await request.json()
 
-    // Map admin form fields to Firestore event structure
-    const updates = {
-      title: body.title?.trim(),
-      description: body.description?.trim() || "",
-      date: body.start_date,
-      time: body.start_time || undefined,
-      location: body.location?.trim(),
-      organizer: body.organizer?.trim() || "AIMS ATX",
-      category: mapCategory(body.category),
-      price: body.is_free ? "Free" : (body.price || undefined),
-      url: body.event_url || undefined,
-      image: body.image_url || undefined,
-      isPast: body.status === "past" || false,
+    const invalid = eventFormError(body, false)
+    if (invalid) {
+      return NextResponse.json({ error: invalid }, { status: 400 })
     }
 
-    const updatedEvent = await updateAimsEventInFirestore(id, updates)
+    const updatedEvent = await updateAimsEventInFirestore(id, storedEventFields(body, "AIMS ATX"))
     
     return NextResponse.json({ 
       success: true, 
@@ -131,21 +122,4 @@ export async function DELETE(
       { status: 500 }
     )
   }
-}
-
-// Helper to map admin categories to Firestore categories
-function mapCategory(category: string): "conference" | "workshop" | "meetup" | "networking" | "other" {
-  const categoryMap: Record<string, "conference" | "workshop" | "meetup" | "networking" | "other"> = {
-    "Conference": "conference",
-    "Workshop": "workshop",
-    "Meetup": "meetup",
-    "Networking": "networking",
-    "Webinar": "workshop",
-    "Hackathon": "workshop",
-    "Social": "networking",
-    "Panel": "conference",
-    "Launch Party": "networking",
-    "Other": "other"
-  }
-  return categoryMap[category] || "other"
 }

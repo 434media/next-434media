@@ -4,7 +4,11 @@ export interface Event {
   description?: string
   date: string // YYYY-MM-DD format
   time?: string // HH:MM format
+  end_date?: string // YYYY-MM-DD, when the event runs past its first day
+  end_time?: string // HH:MM
   location?: string
+  venue_name?: string
+  venue_address?: string
   organizer?: string
   category?: "conference" | "workshop" | "meetup" | "networking" | "other"
   attendees?: number
@@ -14,6 +18,8 @@ export interface Event {
   image?: string
   tags?: string // Comma-separated tags from Airtable
   isPast?: boolean // Auto-managed by Airtable system
+  cancelled?: boolean
+  is_virtual?: boolean // unset on older events: the form then goes by the location
   created_at?: string
   updated_at?: string
 }
