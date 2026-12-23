@@ -5,6 +5,7 @@ import {
   createAimsEventInFirestore,
   markPastAimsEventsInFirestore,
 } from "@/lib/firestore-aims-events"
+import { eventFormError, eventForForm, storedEventFields } from "@/lib/event-form"
 
 async function requireAdmin() {
   const session = await getSession()
@@ -34,31 +35,7 @@ export async function GET() {
 
     const events = await getAimsEventsFromFirestore()
 
-    const transformedEvents = events.map(event => ({
-      id: event.id,
-      title: event.title,
-      description: event.description || "",
-      start_date: event.date,
-      end_date: event.date,
-      start_time: event.time || "",
-      end_time: "",
-      location: event.location || "",
-      venue_name: "",
-      venue_address: "",
-      image_url: event.image || "",
-      event_url: event.url || "",
-      source: event.source || "manual",
-      category: event.category || "other",
-      organizer: event.organizer || "AIMS ATX",
-      is_virtual: event.location?.toLowerCase().includes("online") || event.location?.toLowerCase().includes("virtual") || false,
-      is_free: !event.price || event.price === "Free",
-      price: event.price || "",
-      status: event.isPast ? "past" : "upcoming",
-      created_at: event.created_at || new Date().toISOString(),
-      updated_at: event.updated_at || new Date().toISOString()
-    }))
-
-    return NextResponse.json({ events: transformedEvents })
+    return NextResponse.json({ events: events.map((event) => eventForForm(event, "AIMS ATX")) })
   } catch (error) {
     console.error("Error fetching AIMS events:", error)
     return NextResponse.json(
@@ -80,42 +57,17 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json()
 
-    if (!body.title?.trim()) {
-      return NextResponse.json(
-        { error: "Title is required" },
-        { status: 400 }
-      )
-    }
-
-    if (!body.start_date) {
-      return NextResponse.json(
-        { error: "Start date is required" },
-        { status: 400 }
-      )
-    }
-
-    if (!body.location?.trim()) {
-      return NextResponse.json(
-        { error: "Location is required" },
-        { status: 400 }
-      )
+    const invalid = eventFormError(body, true)
+    if (invalid) {
+      return NextResponse.json({ error: invalid }, { status: 400 })
     }
 
     const eventData = {
-      title: body.title.trim(),
-      description: body.description?.trim() || "",
-      date: body.start_date,
-      time: body.start_time || undefined,
-      location: body.location.trim(),
-      organizer: body.organizer?.trim() || "AIMS ATX",
-      category: mapCategory(body.category),
-      price: body.is_free ? "Free" : (body.price || undefined),
-      url: body.event_url || undefined,
-      image: body.image_url || undefined,
+      ...storedEventFields(body, "AIMS ATX"),
+      title: String(body.title).trim(),
+      date: String(body.start_date).trim(),
       source: "manual" as const,
-      isPast: body.status === "past" || false,
-      tags: undefined,
-      attendees: undefined,
+      isPast: body.status === "past",
     }
 
     const newEvent = await createAimsEventInFirestore(eventData)
@@ -132,20 +84,4 @@ export async function POST(request: NextRequest) {
       { status: 500 }
     )
   }
-}
-
-function mapCategory(category: string): "conference" | "workshop" | "meetup" | "networking" | "other" {
-  const categoryMap: Record<string, "conference" | "workshop" | "meetup" | "networking" | "other"> = {
-    "Conference": "conference",
-    "Workshop": "workshop",
-    "Meetup": "meetup",
-    "Networking": "networking",
-    "Webinar": "workshop",
-    "Hackathon": "workshop",
-    "Social": "networking",
-    "Panel": "conference",
-    "Launch Party": "networking",
-    "Other": "other"
-  }
-  return categoryMap[category] || "other"
 }
