@@ -78,7 +78,7 @@ const confirmPage = (email: string) =>
   page(200, "Unsubscribe from 434 MEDIA emails?", `We will stop sending broadcasts to ${escapeHtml(email)}.`, CONFIRM_FORM)
 
 const unsubscribedPage = (email: string) =>
-  page(200, "You&rsquo;re unsubscribed", `${escapeHtml(email)} will no longer receive 434 Media broadcasts.`)
+  page(200, "You&rsquo;re unsubscribed", `${escapeHtml(email)} will no longer receive 434 MEDIA broadcasts.`)
 
 // The same for every link that does not verify: it never names the address, or
 // says whether one is on a list.
