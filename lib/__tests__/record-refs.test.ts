@@ -69,10 +69,32 @@ test("format and parse: people type references loosely; the canonical form is PR
   assert.deepEqual(refsInText("respond to tsk-142, then OPP-7 and TSK-142 again"), ["TSK-142", "OPP-7"])
 })
 
-test("a counter starts at 1 and reads a damaged counter as a fresh one", () => {
-  assert.equal(nextNumberFrom(null), 1)
-  assert.equal(nextNumberFrom({ next: 9 }), 9)
-  for (const bad of [{ next: 0 }, { next: -3 }, { next: "4" }, { next: 1.5 }, {}]) assert.equal(nextNumberFrom(bad), 1)
+test("a counter that has never existed starts at 1; a damaged one is refused, never read as a fresh one (TSK-83 L6)", () => {
+  assert.equal(nextNumberFrom("TSK", null), 1)
+  assert.equal(nextNumberFrom("TSK", undefined), 1)
+  assert.equal(nextNumberFrom("TSK", { next: 9 }), 9)
+  for (const bad of [{ next: 0 }, { next: -3 }, { next: "4" }, { next: 1.5 }, { next: NaN }, { next: null }, {}, { updated_at: "x" }]) {
+    assert.throws(() => nextNumberFrom("TSK", bad), /TSK counter \(crm_meta\/ref_counter_TSK\) has no usable next number/, JSON.stringify(bad))
+  }
+})
+
+test("a damaged counter writes nothing: no record, no reference, and the counter is left for someone to repair (TSK-83 L6)", async () => {
+  const s = new MemoryRefStore()
+  const key = `${REF_COUNTER_COLLECTION}/${refCounterDocId("TSK")}`
+  s.docs.set("crm_tasks/old", { title: "First", ref: "TSK-1" })
+  s.docs.set("crm_tasks/unnumbered", { title: "No reference yet" })
+  s.docs.set(key, { next: "152" })
+  const before = structuredClone([...s.docs])
+  await assert.rejects(createWithRef(s, "crm_tasks", "TSK", { title: "New" }), /has no usable next number/)
+  await assert.rejects(assignRefIfMissing(s, "crm_tasks", "unnumbered", "TSK"), /has no usable next number/)
+  assert.deepEqual([...s.docs], before)
+  // A record that already has its reference needs no number, so it still reads back.
+  assert.deepEqual(await assignRefIfMissing(s, "crm_tasks", "old", "TSK"), { ref: "TSK-1", assigned: false })
+  // Each type counts on its own: a damaged TSK counter does not stop an OPP.
+  assert.equal((await createWithRef(s, "crm_clients", "OPP", { title: "Riverwalk" })).ref, "OPP-1")
+  // Repaired, it goes on from where it was.
+  s.docs.set(key, { next: 152 })
+  assert.equal((await createWithRef(s, "crm_tasks", "TSK", { title: "New" })).ref, "TSK-152")
 })
 
 test("create: the record and its reference are written together, and each type counts on its own", async () => {

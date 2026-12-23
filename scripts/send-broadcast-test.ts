@@ -15,7 +15,8 @@ const REPLY_TO = "VIP@434media.com"
 const REGISTRATION_URL = "https://www.434media.com/workshops/lead-with-ops"
 const BASE = process.env.NEXT_PUBLIC_APP_URL || "https://www.434media.com"
 // Real signed unsubscribe URL (same as the live broadcast) so the test
-// validates the full click-through. NOTE: clicking it actually unsubscribes TO.
+// validates the full click-through. NOTE: the link asks first; the button on
+// that page, or the mail client's own Unsubscribe, actually unsubscribes TO.
 const UNSUBSCRIBE_URL = unsubscribeUrl(BASE, TO)
 
 async function main() {

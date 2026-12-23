@@ -25,6 +25,7 @@ import {
 } from "lucide-react"
 import { ImageUpload } from "@/components/ImageUpload"
 import { AdminRoleGuard } from "@/components/AdminRoleGuard"
+import { eventDay } from "@/lib/event-form"
 import DOMPurify from "isomorphic-dompurify"
 
 // Website options
@@ -240,7 +241,7 @@ export default function EventsAdminPage() {
     }
 
     // Validate URL format
-    const urlPattern = /^https?:\/\/(www\.)?(meetup\.com|eventbrite\.com|lu\.ma)/i
+    const urlPattern = /^https?:\/\/(www\.)?(meetup\.com|eventbrite\.com|lu\.ma|luma\.com)/i
     if (!urlPattern.test(parseUrl)) {
       setParseError("Only Meetup, Eventbrite, and Lu.ma URLs are supported")
       return
@@ -321,7 +322,7 @@ export default function EventsAdminPage() {
       let response: Response
       if (view === "edit" && selectedEvent) {
         response = await fetch(getApiEndpoint(selectedEvent.id), {
-          method: "PUT",
+          method: activeWebsite === "434media" ? "PATCH" : "PUT", // the method each site's edit route answers
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload)
         })
@@ -388,8 +389,8 @@ export default function EventsAdminPage() {
 
   // Sort events: upcoming events first (nearest dates first), then past events (most recent first)
   const sortedEvents = [...filteredEvents].sort((a, b) => {
-    const dateA = new Date(a.start_date).getTime()
-    const dateB = new Date(b.start_date).getTime()
+    const dateA = eventDay(a.start_date).getTime()
+    const dateB = eventDay(b.start_date).getTime()
     const today = new Date().setHours(0, 0, 0, 0)
     
     const aIsUpcoming = dateA >= today
@@ -406,22 +407,6 @@ export default function EventsAdminPage() {
     // Upcoming events come before past events
     return aIsUpcoming ? -1 : 1
   })
-
-  // Format date for display
-  const formatEventDate = (dateStr: string, timeStr?: string) => {
-    const date = new Date(dateStr)
-    const options: Intl.DateTimeFormatOptions = { 
-      weekday: 'short', 
-      month: 'short', 
-      day: 'numeric',
-      year: 'numeric'
-    }
-    let formatted = date.toLocaleDateString('en-US', options)
-    if (timeStr) {
-      formatted += ` at ${timeStr}`
-    }
-    return formatted
-  }
 
   // Render list view
   const renderListView = () => (
@@ -604,14 +589,14 @@ export default function EventsAdminPage() {
                       ? activeWebsite === "434media" ? "text-emerald-600" : "text-neutral-600"
                       : "text-neutral-500"
                   }`}>
-                    {new Date(event.start_date).toLocaleDateString('en-US', { month: 'short' })}
+                    {eventDay(event.start_date).toLocaleDateString('en-US', { month: 'short' })}
                   </span>
                   <span className={`text-xl sm:text-2xl font-bold ${
                     event.status === "upcoming" 
                       ? activeWebsite === "434media" ? "text-emerald-700" : "text-neutral-900"
                       : "text-neutral-900"
                   }`}>
-                    {new Date(event.start_date).getDate()}
+                    {eventDay(event.start_date).getDate()}
                   </span>
                 </div>
 

@@ -1,7 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession } from "@/lib/auth"
+import { requireAdmin } from "@/lib/auth"
 import { getInstagramConfigurationStatus } from "@/lib/instagram-config"
 import { calculateEngagementRate, extractHashtags } from "@/lib/instagram-utils"
+import { isFollowDimension } from "@/lib/instagram-follow-dimension"
 
 // Helper function to convert relative dates to YYYY-MM-DD format
 function formatDateForInstagram(dateString: string): string {
@@ -126,7 +127,14 @@ export async function GET(request: NextRequest) {
   console.log("[Instagram API] Method:", request.method)
 
   try {
-    // Check configuration first
+    // The session first: the configuration answer below names settings, so only a signed-in admin gets it (TSK-83 L5).
+    const auth = await requireAdmin()
+    if ("error" in auth) {
+      console.error("[Instagram API] No valid session")
+      return NextResponse.json({ error: auth.error }, { status: auth.status })
+    }
+
+    // Then the configuration
     console.log("[Instagram API] Checking configuration...")
 
     const configStatus = getInstagramConfigurationStatus()
@@ -173,13 +181,6 @@ export async function GET(request: NextRequest) {
       startDateParam,
       endDateParam,
     })
-
-    // Check for valid session
-    const session = await getSession()
-    if (!session) {
-      console.error("[Instagram API] No valid session")
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 })
-    }
 
     // Convert relative dates to proper format
     const startDate = formatDateForInstagram(startDateParam)
@@ -845,7 +846,7 @@ export async function GET(request: NextRequest) {
                       const dims = r.dimension_values || []
                       const val = typeof r.value === 'number' ? r.value : 0
                       for (const d of dims) {
-                        if (matchesDimension(d)) sum += val
+                        if (isFollowDimension(field, d)) sum += val
                       }
                     }
                   }

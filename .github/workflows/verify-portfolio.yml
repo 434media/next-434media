@@ -132,6 +132,7 @@ jobs:
       # Unsubscribe links signed before an UNSUBSCRIBE_SECRET rotation keep working while the old value is
       # UNSUBSCRIBE_SECRET_PREVIOUS (VC-1); new links use the new secret only.
       - run: tsx --test lib/__tests__/unsubscribe-token.test.ts
+      - run: tsx --test lib/__tests__/unsubscribe-confirm.test.ts # TSK-83 L1: a GET only asks; the page's button or a one-click POST unsubscribes.
       # The unsubscribe link's opt-out reaches Mailchimp, and the hourly push retries one that did not; no module hides
       # Node's `process` (the 2026-06-02 to 2026-12-15 gap).
       - run: tsx --test lib/__tests__/mailchimp-opt-out.test.ts
@@ -255,6 +256,10 @@ jobs:
       - run: tsx --test lib/__tests__/contact-form-dedupe.test.ts
       # The end-of-day content exceptions report: which posts, grouped by owner (2026-11-17).
       - run: tsx --test lib/__tests__/content-exceptions.test.ts
+      # TSK-135: who gets an email about a post or a task comes from the live roster, active people only; a shared first
+      # name or an unreadable roster gives no address; no list of staff names and addresses is left in the code.
+      # Reading the team list writes nothing; the owners' records are put back after a roster change instead.
+      - run: tsx --test lib/__tests__/roster-email.test.ts
       # Facebook Page videos verify once processed, and a completed post keeps its publish time (2026-11-17).
       - run: tsx --test lib/__tests__/owned-meta-page-video.test.ts
       # A post marked late keeps the day it went out (2026-11-17).
@@ -388,6 +393,9 @@ jobs:
       # Sign out everywhere (security log ADM-3): a roster cut-off, sessions_valid_after, refuses every cookie signed in
       # before it on the roster re-check, owners included; the person stays on the roster and can sign in again.
       - run: tsx --test lib/__tests__/session-revocation.test.ts
+      - run: tsx --test lib/__tests__/signout-post-only.test.ts # TSK-83 L2: no GET and no other site can sign anyone out.
+      - run: tsx --test lib/__tests__/instagram-session-first.test.ts # TSK-83 L5: signed out, no Instagram route names a setting.
+      - run: tsx --test lib/__tests__/instagram-follow-dimension.test.ts # The follow count's helper exists, in all four routes.
       # The admin role matrix (security log ADM-5, ADM-6): every API handler, in app/api/admin and elsewhere in app/api
       # (review 2026-12-09, H2), makes an explicit role choice (a plain requireAdmin needs a listed reason);
       # destructive, external and paid handlers need a full admin, own-record deletes check ownership, and every narrower page has a server gate from the same table as AdminRoleGuard.
@@ -410,6 +418,10 @@ jobs:
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts
       # /api/parse-event behind the admin gate (security log PSM-1): requireAdmin first, no wildcard CORS, one caller.
       - run: tsx --test lib/__tests__/parse-event-gated.test.ts
+      # The event link reader (TSK-158): event subtypes, local dates and times, the form's field names, guarded redirects.
+      - run: tsx --test lib/__tests__/event-parser.test.ts
+      # The events form (TSK-160): every field it shows survives a save and an edit, and a plain date stays that day.
+      - run: tsx --test lib/__tests__/event-form.test.ts
       # Backlog close-out 2026-11-21: the admin session ignores cross-site and sibling-subdomain requests (ADM-14); the
       # shared SSRF range list, caption links held to the story's hosts (CP-6, CP-7); addressOf linear (alert 107).
       - run: tsx --test lib/__tests__/fetch-metadata.test.ts

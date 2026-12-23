@@ -5,7 +5,8 @@
  *
  * - Each type has its own counter: one document per type, `crm_meta/ref_counter_<TYPE>`, holding `{ next }`.
  * - A reference is taken in the same transaction that writes the record, so a failed write takes no number, and a
- *   counter only ever goes up, so a number is never reused (deleting a record does not give its number back).
+ *   counter only ever goes up, so a number is never reused (deleting a record does not give its number back). A damaged
+ *   counter refuses rather than starting over (nextNumberFrom).
  * - Promotion keeps where a record came from: a projection promoted to an opportunity gets its own OPP number and
  *   carries `from_ref: "PRJ-x"`. Projections do not exist yet (finance Phase 2), so nothing takes a PRJ number today.
  *
@@ -60,10 +61,18 @@ export function refsInText(text: unknown): string[] {
   return [...out]
 }
 
-/** The number a counter document will hand out next. A missing or unreadable counter starts at FIRST_REF_NUMBER. */
-export function nextNumberFrom(counter: unknown): number {
-  const next = (counter as { next?: unknown } | null | undefined)?.next
-  return typeof next === "number" && Number.isSafeInteger(next) && next >= FIRST_REF_NUMBER ? next : FIRST_REF_NUMBER
+/**
+ * The number a type's counter document will hand out next. No document means the counter has never existed, so it starts
+ * at FIRST_REF_NUMBER. A document without a usable `next` is damaged: starting over would hand out numbers records
+ * already carry, so it throws, and the transaction it is in writes nothing (TSK-83 L6).
+ */
+export function nextNumberFrom(type: RefType, counter: unknown): number {
+  if (counter === null || counter === undefined) return FIRST_REF_NUMBER
+  const next = (counter as { next?: unknown }).next
+  if (typeof next === "number" && Number.isSafeInteger(next) && next >= FIRST_REF_NUMBER) return next
+  throw new Error(
+    `record-refs: the ${type} counter (${REF_COUNTER_COLLECTION}/${refCounterDocId(type)}) has no usable next number, so no reference was given. Set its "next" to one more than the highest ${type} number in use.`,
+  )
 }
 
 // ── Storage ──────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -102,7 +111,7 @@ export async function createWithRef(
   if (opts.fromRef !== undefined && !fromRef) throw new Error(`record-refs: from_ref "${opts.fromRef}" is not a reference`)
   const id = store.newId(collection)
   return store.transact(async (tx) => {
-    const n = nextNumberFrom(await tx.get(REF_COUNTER_COLLECTION, refCounterDocId(type)))
+    const n = nextNumberFrom(type, await tx.get(REF_COUNTER_COLLECTION, refCounterDocId(type)))
     const ref = formatRef(type, n)
     tx.set(collection, id, { ...data, ref, ...(fromRef ? { from_ref: fromRef } : {}) })
     tx.set(REF_COUNTER_COLLECTION, refCounterDocId(type), { next: n + 1, ...(opts.now !== undefined ? { updated_at: opts.now } : {}) }, { merge: true })
@@ -128,7 +137,7 @@ export async function assignRefIfMissing(
     if (!record) return null
     const existing = parseRef(record.ref)
     if (existing) return { ref: existing.ref, assigned: false }
-    const n = nextNumberFrom(counter)
+    const n = nextNumberFrom(type, counter)
     const ref = formatRef(type, n)
     tx.set(collection, id, { ref }, { merge: true })
     tx.set(REF_COUNTER_COLLECTION, refCounterDocId(type), { next: n + 1, ...(opts.now !== undefined ? { updated_at: opts.now } : {}) }, { merge: true })

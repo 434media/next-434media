@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { canRunContent, getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getContentPostById, updateContentPost, decideOwnedMeta, ownedMetaStore, ownedMetaRuntimeEnabled } from "@/lib/firestore-crm"
 import { sendCommentNotification } from "@/lib/notifications"
-import { TEAM_MEMBERS } from "@/components/crm/types"
+import { activeMemberEmail } from "@/lib/firestore-team-members"
 import type {
   ContentApproval,
   ContentPostStatus,
@@ -29,18 +29,6 @@ interface DecisionBody {
   note?: string
   expectedRevision?: number
   expectedManifestHash?: string
-}
-
-// Resolve a content post's assignee (a display name like "Jesse Hernandez") to
-// an email so we can notify them. Static TEAM_MEMBERS is the canonical name↔email
-// map and matches the names used elsewhere in the CRM.
-function resolveAssigneeEmail(userName: string | undefined): string | null {
-  if (!userName) return null
-  const trimmed = userName.trim().toLowerCase()
-  const match = TEAM_MEMBERS.find(
-    (m) => m.name.toLowerCase() === trimmed || m.name.split(" ")[0].toLowerCase() === trimmed,
-  )
-  return match?.email ?? null
 }
 
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
@@ -114,8 +102,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   // 2) Decision comment in the shared thread — surfaces the call in the
   //    conversation the assignee already reads. Mention the assignee so the
-  //    existing notification path lights them up.
-  const assigneeEmail = resolveAssigneeEmail(post.user)
+  //    existing notification path lights them up. The address comes from the
+  //    live roster; a failed read gives none and never fails the decision.
+  const assigneeEmail = await activeMemberEmail(post.user)
   const verb = decision === "approved" ? "approved" : "requested changes on"
   const comment: TaskComment = {
     id: crypto.randomUUID(),

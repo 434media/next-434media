@@ -50,7 +50,9 @@ async function requireSuperAdmin() {
 
 /**
  * Silent backfill: ensure the owners (ADMIN_OWNER_EMAILS) have
- * `role: "crm_super_admin"` in Firestore. Runs on every GET; idempotent.
+ * `role: "crm_super_admin"` in Firestore. Runs after every roster change (POST,
+ * PATCH, DELETE), never on a read; idempotent. It keeps the list right, not the
+ * access: an owner signs in as a super admin with no record at all (lib/auth.ts).
  * A missing record is created with the address's local part as its name,
  * to be corrected in settings; an existing name is left alone.
  */
@@ -91,18 +93,20 @@ async function ensureSuperAdminBackfill(): Promise<{ promoted: string[]; renamed
   return { promoted, renamed }
 }
 
-// GET — Fetch all team members. Open to any authenticated admin.
-// Triggers a silent backfill so the role list is always current.
+/** The backfill after a roster change. Best effort: the change already stands and never fails for it. */
+async function restoreOwners(): Promise<void> {
+  await ensureSuperAdminBackfill().catch((err) =>
+    console.error("[team-members] backfill failed (continuing):", err),
+  )
+}
+
+// GET — Fetch all team members. Open to any authenticated admin. Reads only.
 export async function GET() {
   try {
     const authResult = await requireAdmin()
     if ("error" in authResult) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status })
     }
-
-    await ensureSuperAdminBackfill().catch((err) =>
-      console.error("[team-members] backfill failed (continuing):", err),
-    )
 
     const db = getDb()
     const snapshot = await db.collection(TEAM_MEMBERS_COLLECTION).orderBy("name", "asc").get()
@@ -173,6 +177,7 @@ export async function POST(request: Request) {
     }
 
     const docRef = await db.collection(TEAM_MEMBERS_COLLECTION).add(newMember)
+    await restoreOwners()
 
     return NextResponse.json({
       success: true,
@@ -221,9 +226,10 @@ export async function DELETE(request: Request) {
     // by name string (not this doc id), so removing a member orphans no records;
     // historical "assigned to X" labels stay intact, the name just drops out of
     // future pickers. Deactivate (PATCH isActive:false) is the reversible path.
-    // The super-admin fallback (Marcos/Jesse) is re-created by the GET backfill,
-    // so they cannot be permanently removed by design.
+    // An owner (ADMIN_OWNER_EMAILS) is re-created at once by the backfill, so
+    // they cannot be permanently removed by design.
     await db.collection(TEAM_MEMBERS_COLLECTION).doc(id).delete()
+    await restoreOwners()
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error("Error deleting team member:", error)
@@ -360,6 +366,7 @@ export async function PATCH(request: Request) {
     }
 
     await db.collection(TEAM_MEMBERS_COLLECTION).doc(id).update(updates)
+    await restoreOwners()
     return NextResponse.json({ success: true })
   } catch (error) {
     console.error("Error updating team member:", error)

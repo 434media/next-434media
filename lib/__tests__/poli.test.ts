@@ -11,7 +11,7 @@ import { join } from "node:path"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { verifyChain } from "../agent/ledger"
 import { IDLE_DAYS, MAX_OPEN_POLI, planPass, poliTodayLine, routeTask, type PoliMode, type PoliTaskView } from "../agent/poli"
-import { CRM_TASKS, readPoliMode, runPoliPass, taskView, toIso, type PoliPassDeps } from "../agent/poli-server"
+import { CRM_TASKS, readPoliMode, runPoliPass, summarize, taskView, toIso, type PoliPassDeps } from "../agent/poli-server"
 import { todayBrief } from "../agent/today"
 import { STAGING_PROJECT_ID } from "../preview-auth"
 
@@ -195,6 +195,31 @@ test("off and proof write nothing; an unresolved founder raises nothing", async 
   assert.equal(r.note, "founder-unresolved")
   assert.equal(r.held, 1)
   assert.equal(db.commits, 0)
+})
+
+test("a list cut at the read limit raises nothing: the caps can only be counted on the whole list (TSK-83 L4)", async () => {
+  // t1 already has an open Polí task and ten are open, but the read stopped before any of them.
+  const db = store([
+    base("t1", { assigned_to: "" }),
+    base("t2", { due_date: "2026-11-01" }),
+    base("c1", { source: "connector" }),
+    ...Array.from({ length: MAX_OPEN_POLI }, (_, i) => base(`p${i}`, { source: "poli", poli: { path: "assign", record: `crm_tasks:${i ? `x${i}` : "t1"}` } })),
+  ])
+  const cut = async () => ({ tasks: ["t1", "t2", "c1"].map((id) => taskView(id, db.get<Record<string, unknown>>(CRM_TASKS, id)!)), truncated: true })
+  const before = poliTasks(db).length
+  const r = await runPoliPass(deps(db, { listOpen: cut }))
+  assert.deepEqual(r.raised, [])
+  assert.equal(poliTasks(db).length, before, "no second Polí task for t1, and none past the cap")
+  assert.equal(r.held, 2, "what it found waits, and is counted")
+  assert.equal(r.truncated, true)
+  assert.match(summarize(r), /raised 0, .*held 2, .*list cut at the read limit, nothing raised/)
+  // A ledger entry for an assistant's task counts against no cap, so it is still written.
+  assert.equal(r.handled.length, 1)
+  // Today and proof show the same plan: nothing to raise on the next pass.
+  assert.deepEqual(r.plan?.raise, [])
+  assert.match(poliTodayLine(r.plan!, "draft", NOW)!.detail, /2 more held back/)
+  // The whole list read again: the caps hold as before.
+  assert.equal((await runPoliPass(deps(db))).raised.length, 0)
 })
 
 test("before the unified-tasks migration, Polí reads and writes nothing", async () => {
