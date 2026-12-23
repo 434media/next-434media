@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { requireAdmin } from "@/lib/auth"
 import { getInstagramConfigurationStatus } from "@/lib/instagram-config"
 import { calculateEngagementRate, extractHashtags } from "@/lib/instagram-utils"
+import { isFollowDimension } from "@/lib/instagram-follow-dimension"
 
 // Helper function to convert relative dates to YYYY-MM-DD format
 function formatDateForInstagram(dateString: string): string {
@@ -845,7 +846,7 @@ export async function GET(request: NextRequest) {
                       const dims = r.dimension_values || []
                       const val = typeof r.value === 'number' ? r.value : 0
                       for (const d of dims) {
-                        if (matchesDimension(d)) sum += val
+                        if (isFollowDimension(field, d)) sum += val
                       }
                     }
                   }
