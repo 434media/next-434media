@@ -121,6 +121,24 @@ async function withFakeMailchimp<T>(
   }
 }
 
+// Vercel kept 256 log lines of the 2026-12-22 full pass: two per request, so the run's own result was cut off (TSK-148).
+test("TSK-148: a request Mailchimp accepts logs nothing, so a full pass's result is not cut off", async () => {
+  const lines: string[] = []
+  const real = { log: console.log, info: console.info, debug: console.debug }
+  for (const level of ["log", "info", "debug"] as const) console[level] = (...args: unknown[]) => void lines.push(args.map(String).join(" "))
+  try {
+    const push = () => pushMembersToMailchimp("aud", [{ email: "member@example.com" }], "pending", ["brand:434media", "source:newsletter"])
+    await withFakeMailchimp({ "member@example.com": "subscribed" }, push) // the first call sets up the client, which says so once
+    lines.length = 0
+    const { fake, errorLogs, result } = await withFakeMailchimp({ "member@example.com": "subscribed" }, push)
+    assert.ok(fake.calls.length >= 3, "the push made its requests")
+    assert.equal(result.updatedMembers, 1)
+    assert.deepEqual([lines, errorLogs], [[], []])
+  } finally {
+    Object.assign(console, real)
+  }
+})
+
 test("M2: the push leaves a pending member pending, and an unsubscribed one unsubscribed", async () => {
   const { fake, result } = await withFakeMailchimp(
     { "pending@example.com": "pending", "gone@example.com": "unsubscribed" },

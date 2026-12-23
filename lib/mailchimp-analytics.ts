@@ -142,7 +142,8 @@ export async function getAvailableMailchimpProperties(): Promise<MailchimpProper
 type MailchimpRequestError = Error & { status: number; body?: string }
 
 // Make authenticated request to Mailchimp API. `expected` names a refusal the caller handles as a normal answer: it is
-// logged as info, not as an error, and still thrown, with its body, for the caller to catch.
+// logged as info, not as an error, and still thrown, with its body, for the caller to catch. A request that works logs
+// nothing: Vercel kept 256 log lines of the 2026-12-22 full pass, two per request, and the run's own result was cut off.
 async function makeMailchimpRequest<T>(
   endpoint: string,
   options?: { method?: string; body?: object; expected?: (status: number, body: string) => boolean },
@@ -150,8 +151,6 @@ async function makeMailchimpRequest<T>(
   const client = getMailchimpClient()
   const url = `${client.baseUrl}${endpoint}`
   const method = options?.method || "GET"
-
-  console.log(`[Mailchimp] Making ${method} request to: ${url}`)
 
   const response = await fetch(url, {
     method,
@@ -184,10 +183,7 @@ async function makeMailchimpRequest<T>(
     throw err
   }
 
-  const data = await response.json()
-  console.log(`[Mailchimp] Request successful, received ${JSON.stringify(data).length} characters`)
-
-  return data as T
+  return (await response.json()) as T
 }
 
 // Test connection to Mailchimp API
