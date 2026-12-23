@@ -125,6 +125,7 @@ export function TasksBoard({ showList, header }: {
     showTaskModal,
     setShowTaskModal,
     currentUser,
+    teamMembersMap,
     setToast,
     newLink,
     setNewLink,

@@ -6,7 +6,7 @@
  *
  * Run: tsx --test lib/__tests__/roster-email.test.ts
  */
-import { test } from "node:test"
+import { after, afterEach, test } from "node:test"
 import assert from "node:assert/strict"
 import { createRequire } from "node:module"
 import { installMemoryFirestore } from "./helpers/memory-firestore"
@@ -141,4 +141,68 @@ test("the review notice's reply-to is the live assignee, and nobody when they ha
       assert.doesNotMatch(m.html, /Replying to this email reaches/, user)
     }
   })
+})
+
+// ---- The client: task assignment and @mentions, from the team the page loaded ----
+const { JSDOM } = load("jsdom")
+const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "http://localhost/admin/tasks" })
+Object.assign(globalThis, { window: dom.window, document: dom.window.document, IS_REACT_ACT_ENVIRONMENT: true })
+if (!("navigator" in globalThis)) Object.assign(globalThis, { navigator: dom.window.navigator }) // Node 20
+const { act, createElement } = load("react") as typeof import("react")
+const { createRoot } = load("react-dom/client") as typeof import("react-dom/client")
+const { useTaskHandlers, EMPTY_TASK_FORM } = load("../../hooks/useTaskHandlers") as typeof import("../../hooks/useTaskHandlers")
+const originalFetch = globalThis.fetch
+let root: ReturnType<typeof createRoot> | undefined
+afterEach(async () => {
+  await act(async () => root?.unmount())
+  root = undefined
+  globalThis.fetch = originalFetch
+})
+after(() => dom.window.close())
+
+/** The map both pages build from GET /api/admin/team-members: active people, address to name. */
+const TEAM = Object.fromEntries(PEOPLE.filter((p) => p.isActive).map((p) => [p.email, p.name]))
+
+/** The hook as a page mounts it, and what it posts to the notifications route. */
+async function handlers(o: { assigned_to?: string; secondary?: string[]; comment?: string; taskId?: string }) {
+  const sent: { notificationType?: string; assignedEmails?: string[]; mentionedEmails?: string[] }[] = []
+  globalThis.fetch = (async (input: unknown, init?: RequestInit) => {
+    if (String(input) === "/api/admin/crm/notifications") sent.push(JSON.parse(String(init?.body)))
+    return new Response(JSON.stringify({ success: true, id: "task-1", task: { comments: [] } }))
+  }) as typeof fetch
+  let api!: ReturnType<typeof useTaskHandlers>
+  const nothing = () => undefined
+  const props = {
+    tasks: [], selectedTask: { id: o.taskId ?? "", title: "Invented task", comments: [] },
+    taskForm: { ...EMPTY_TASK_FORM, title: "Invented task", assigned_to: o.assigned_to ?? "", secondary_assigned_to: o.secondary ?? [] },
+    taskAttachments: [], showTaskModal: true, currentUser: { name: "Invented Reviewer", email: "reviewer@example.test" },
+    teamMembersMap: TEAM, newLink: "", newComment: o.comment ?? "", assigneeFilter: "all", loadTasks: async () => undefined,
+    taskOpenedFromLinkedPanel: false, currentOpportunityForLinked: null, setTasks: nothing, setSelectedTask: nothing, setTaskForm: nothing,
+    setTaskAttachments: nothing, setShowTaskModal: nothing, setToast: nothing, setNewLink: nothing, setNewComment: nothing,
+    setTaskOpenedFromLinkedPanel: nothing, setLinkedTasks: nothing, setShowLinkedTasksPanel: nothing,
+  } as unknown as Parameters<typeof useTaskHandlers>[0]
+  const Page = () => { api = useTaskHandlers(props); return null }
+  root = createRoot(document.createElement("div"))
+  await act(async () => root!.render(createElement(Page)))
+  return { api, sent }
+}
+
+test("a new task tells the live assignees, and no one who has left or whose first name is shared", async () => {
+  const { api, sent } = await handlers({ assigned_to: "Quill Harrow", secondary: ["Robin Vale", "Dana Foxley", "Robin"] })
+  await act(async () => { await api.handleSaveTask() })
+  assert.deepEqual(sent.map((s) => [s.notificationType, s.assignedEmails]), [["assignment", ["quill@example.test", "robin.vale@example.test"]]])
+})
+
+test("an @mention reaches the live person, by full name or by first name alone", async () => {
+  for (const [comment, expected] of [
+    ["@Quill Harrow please look", ["quill@example.test"]],
+    ["@quill please look", ["quill@example.test"]],
+    ["@Robin Marsh and @Quill", ["robin.marsh@example.test", "quill@example.test"]],
+    ["@Robin please look", []],
+    ["@Dana Foxley please look", []],
+  ] as const) {
+    const { api, sent } = await handlers({ comment, taskId: "task-1" })
+    await act(async () => { await api.handleAddComment() })
+    assert.deepEqual(sent.flatMap((s) => s.mentionedEmails ?? []), expected, comment)
+  }
 })
