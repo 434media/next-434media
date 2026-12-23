@@ -594,7 +594,7 @@ function LeadRow({
 }
 
 // Floating bulk-action bar — Vercel/Linear pattern: a pill that slides up from
-// the bottom while rows are selected. Set status, assign (TEAM_MEMBERS), or
+// the bottom while rows are selected. Set status, assign (the live team), or
 // archive the selection in one action.
 function BulkBar({
   count,

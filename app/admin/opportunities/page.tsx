@@ -431,6 +431,7 @@ function SalesCRMPageInner() {
     showTaskModal,
     setShowTaskModal,
     currentUser,
+    teamMembersMap,
     setToast,
     newLink,
     setNewLink,

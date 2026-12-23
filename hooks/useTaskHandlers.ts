@@ -2,9 +2,7 @@
 
 import { useState, type Dispatch, type SetStateAction } from "react"
 import { responseError } from "@/lib/server-error"
-import {
-  TEAM_MEMBERS,
-} from "../components/crm/types"
+import { memberEmailByName } from "@/lib/team-member-email"
 import type {
   Task,
   TaskAttachment,
@@ -144,6 +142,8 @@ interface UseTaskHandlersProps {
   showTaskModal: boolean
   setShowTaskModal: Dispatch<SetStateAction<boolean>>
   currentUser: CurrentUser | null
+  /** The active team as the page loaded it: address to name. Who an assignee's name or an @mention reaches. */
+  teamMembersMap: Record<string, string>
   setToast: Dispatch<SetStateAction<ToastType | null>>
   newLink: string
   setNewLink: Dispatch<SetStateAction<string>>
@@ -171,6 +171,7 @@ export function useTaskHandlers({
   showTaskModal,
   setShowTaskModal,
   currentUser,
+  teamMembersMap,
   setToast,
   newLink,
   setNewLink,
@@ -187,14 +188,9 @@ export function useTaskHandlers({
   const [isSavingTask, setIsSavingTask] = useState(false)
   const [isUploadingFile, setIsUploadingFile] = useState(false)
 
-  // Helper to convert assignee name to email
-  const getAssigneeEmail = (name: string): string | null => {
-    const member = TEAM_MEMBERS.find(m =>
-      m.name.toLowerCase() === name.toLowerCase() ||
-      m.name.split(" ")[0].toLowerCase() === name.toLowerCase()
-    )
-    return member?.email || null
-  }
+  // Helper to convert assignee name to email, from the live team. Null when no one, or more than one person, has the name.
+  const getAssigneeEmail = (name: string): string | null =>
+    memberEmailByName(Object.entries(teamMembersMap).map(([email, member]) => ({ name: member, email })), name)
 
   // Open task modal for editing
   const openTaskModal = (task: Task) => {
@@ -878,16 +874,9 @@ export function useTaskHandlers({
     const mentions: string[] = []
     let match: RegExpExecArray | null
     while ((match = mentionRegex.exec(newComment)) !== null) {
-      const mentionName = match[1].toLowerCase()
-      const firstName = mentionName.split(/\s+/)[0]
-      const mentionedMember = TEAM_MEMBERS.find(m =>
-        m.name.toLowerCase() === mentionName ||
-        m.name.split(" ")[0].toLowerCase() === mentionName ||
-        m.name.split(" ")[0].toLowerCase() === firstName
-      )
-      if (mentionedMember && !mentions.includes(mentionedMember.email)) {
-        mentions.push(mentionedMember.email)
-      }
+      // The two words after the @ as a name, then the first alone ("@Name please look").
+      const email = getAssigneeEmail(match[1]) ?? getAssigneeEmail(match[1].split(/\s+/)[0])
+      if (email && !mentions.includes(email)) mentions.push(email)
     }
 
     const comment: TaskComment = {

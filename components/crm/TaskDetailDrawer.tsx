@@ -27,7 +27,6 @@ import {
 } from "lucide-react"
 import {
   BRANDS,
-  TEAM_MEMBERS,
   getDueDateStatus,
   formatDate
 } from "./types"
@@ -862,12 +861,9 @@ export function TaskDetailDrawer({
                             {comment.mentions && comment.mentions.length > 0 && !editingCommentId && (
                               <div className="flex gap-1 mt-2">
                                 {comment.mentions.map((email) => {
-                                  // Resolve against the live roster first (so
-                                  // manually-added members render), then fall
-                                  // back to the static map for legacy mentions.
-                                  const member =
-                                    teamMembers.find(m => m.email?.toLowerCase() === email?.toLowerCase()) ??
-                                    TEAM_MEMBERS.find(m => m.email === email)
+                                  // The live roster. A mention of someone no longer
+                                  // on it stays in the comment's own words.
+                                  const member = teamMembers.find(m => m.email?.toLowerCase() === email?.toLowerCase())
                                   return member ? (
                                     <span key={email} className="px-1.5 py-0.5 rounded bg-neutral-100 text-neutral-900 text-xs">
                                       @{member.name}

@@ -240,7 +240,7 @@ export default function EventsAdminPage() {
     }
 
     // Validate URL format
-    const urlPattern = /^https?:\/\/(www\.)?(meetup\.com|eventbrite\.com|lu\.ma)/i
+    const urlPattern = /^https?:\/\/(www\.)?(meetup\.com|eventbrite\.com|lu\.ma|luma\.com)/i
     if (!urlPattern.test(parseUrl)) {
       setParseError("Only Meetup, Eventbrite, and Lu.ma URLs are supported")
       return

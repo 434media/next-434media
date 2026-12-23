@@ -54,6 +54,8 @@
 /lib/session-cookie.ts                       @434media/founder
 /lib/session-roster.ts                       @434media/founder
 /lib/__tests__/session-revocation.test.ts    @434media/founder
+/lib/__tests__/signout-post-only.test.ts     @434media/founder
+/lib/__tests__/instagram-session-first.test.ts @434media/founder
 /lib/firebase-signin.ts                      @434media/founder
 /lib/preview-auth.ts                         @434media/founder
 /lib/__tests__/preview-auth.test.ts          @434media/founder
@@ -148,6 +150,8 @@
 /app/api/admin/agent/                        @434media/founder
 /app/api/parse-event/                        @434media/founder
 /lib/__tests__/parse-event-gated.test.ts     @434media/founder
+/lib/event-parser.ts                         @434media/founder
+/lib/__tests__/event-parser.test.ts          @434media/founder
 # The core data model: who may see a record, and the routes that apply it (V1 item 4)
 /lib/core-model/visibility.ts                @434media/founder
 /lib/core-model/view-filter.ts               @434media/founder
@@ -259,6 +263,10 @@
 /lib/firestore-suppression.ts                @434media/founder
 /lib/outbound-gates.ts                       @434media/founder
 /lib/resend-suppression.ts                   @434media/founder
+# TSK-135: whose address a name on a post or a task means, from the live roster, active people only.
+/lib/team-member-email.ts                    @434media/founder
+/lib/firestore-team-members.ts               @434media/founder
+/lib/__tests__/roster-email.test.ts          @434media/founder
 /lib/promote-source.ts                       @434media/founder
 /lib/__tests__/sending-gates.test.ts         @434media/founder
 # Review 2026-12-09, Batch A: the send-path contract (CHK-15), the welcome claim and its pending-confirmation queue, the
@@ -305,6 +313,7 @@
 /app/api/thefeed-newsletter/                 @434media/founder
 /app/api/txmx-newsletter/                    @434media/founder
 /app/api/unsubscribe/                        @434media/founder
+/lib/__tests__/unsubscribe-*.test.ts         @434media/founder
 /app/api/public/welcome/                     @434media/founder
 /app/api/lead-with-ops/                      @434media/founder
 /app/api/admin/mailchimp/                    @434media/founder

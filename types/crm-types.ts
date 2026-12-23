@@ -568,6 +568,8 @@ export const CRM_COLLECTIONS = {
   CLOSED_LOST_LEADS: "crm_closed_lost_leads",
   CLOSED_WON_LEADS: "crm_closed_won_leads",
   ARCHIVED_LEADS: "crm_archived_leads",
+  // The live admin roster, managed in Settings, Team members.
+  TEAM_MEMBERS: "crm_team_members",
   PLATFORMS: "crm_platforms",
   SALES_REPS: "crm_sales_reps",
   BARB_PIE_CHART: "crm_barb_pie_chart",
@@ -759,7 +761,7 @@ export interface Builder {
 // the Task shape (status / priority / comments / attachments) but lives in ONE
 // collection (crm_cohort_tasks), NOT the owner-partitioned crm_tasks_* set, so
 // interns can own tasks without per-person collections. assigned_to is a
-// team-member id/email, not an OWNER_MAP bucket.
+// team-member id/email, not a display name.
 export interface CohortTask {
   id: string
   cohortId: string // FK → crm_cohorts

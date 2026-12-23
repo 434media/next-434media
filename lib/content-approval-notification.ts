@@ -1,5 +1,6 @@
 import { getResend, DEFAULT_FROM } from "@/lib/resend"
-import { TEAM_MEMBERS, SOCIAL_PLATFORM_OPTIONS } from "@/components/crm/types"
+import { activeMemberEmail } from "@/lib/firestore-team-members"
+import { SOCIAL_PLATFORM_OPTIONS } from "@/components/crm/types"
 import type { ContentPost } from "@/components/crm/types"
 import { isEmailShape } from "./email-shape"
 
@@ -23,18 +24,6 @@ function escapeHtml(s: string): string {
 
 function appBaseUrl(): string {
   return process.env.NEXT_PUBLIC_APP_URL || "https://434media.com"
-}
-
-// Resolve a content post's assignee display name (e.g. "Jesse Hernandez") to an
-// email, so reviewers can reply straight to the producer. Same approach as the
-// decision route's resolveAssigneeEmail (TEAM_MEMBERS is the canonical map).
-function resolveAssigneeEmail(userName: string | undefined): string | null {
-  if (!userName) return null
-  const trimmed = userName.trim().toLowerCase()
-  const match = TEAM_MEMBERS.find(
-    (m) => m.name.toLowerCase() === trimmed || m.name.split(" ")[0].toLowerCase() === trimmed,
-  )
-  return match?.email ?? null
 }
 
 function platformLabels(post: ContentPost): string {
@@ -65,7 +54,7 @@ export async function notifyContentNeedsApproval(post: ContentPost): Promise<voi
     if (CONTENT_REVIEW_NOTIFY_TO.length === 0) return
 
     const title = post.title?.trim() || "Untitled post"
-    const assigneeEmail = resolveAssigneeEmail(post.user)
+    const assigneeEmail = await activeMemberEmail(post.user)
     const openUrl = `${appBaseUrl()}/admin/content?openContent=${encodeURIComponent(post.id)}`
     const subject = `Needs approval — ${title}`
 
