@@ -13,13 +13,16 @@ type Platform = 'meetup' | 'eventbrite' | 'luma'
 // The canonical hostnames below are string literals — never derived from user input —
 // so the URL passed to fetch() is built entirely from trusted constants + a sanitised path,
 // which breaks the taint chain that static-analysis tools flag.
-const PLATFORM_HOSTS: Record<string, { canonical: string; platform: Platform }> = {
-  'meetup.com':      { canonical: 'www.meetup.com',      platform: 'meetup' },
-  'www.meetup.com':  { canonical: 'www.meetup.com',      platform: 'meetup' },
-  'eventbrite.com':      { canonical: 'www.eventbrite.com',  platform: 'eventbrite' },
-  'www.eventbrite.com':  { canonical: 'www.eventbrite.com',  platform: 'eventbrite' },
-  'lu.ma':  { canonical: 'lu.ma', platform: 'luma' },
-}
+// A Map, not an object: an object also answers to its built-in names, so https://constructor/ would pass.
+const PLATFORM_HOSTS = new Map<string, { canonical: string; platform: Platform }>([
+  ['meetup.com',         { canonical: 'www.meetup.com',     platform: 'meetup' }],
+  ['www.meetup.com',     { canonical: 'www.meetup.com',     platform: 'meetup' }],
+  ['eventbrite.com',     { canonical: 'www.eventbrite.com', platform: 'eventbrite' }],
+  ['www.eventbrite.com', { canonical: 'www.eventbrite.com', platform: 'eventbrite' }],
+  ['lu.ma',              { canonical: 'lu.ma',              platform: 'luma' }], // redirects to luma.com
+  ['luma.com',           { canonical: 'luma.com',           platform: 'luma' }],
+  ['www.luma.com',       { canonical: 'luma.com',           platform: 'luma' }],
+])
 
 // Maximum URL length to prevent abuse
 const MAX_URL_LENGTH = 2048
@@ -55,11 +58,11 @@ function validateUrlForSSRF(url: string): { valid: true; safeUrl: string; platfo
   }
 
   // --- Hostname: looked up in hardcoded map (not derived from user input) ---
-  const entry = PLATFORM_HOSTS[urlObj.hostname.toLowerCase()]
+  const entry = PLATFORM_HOSTS.get(urlObj.hostname.toLowerCase())
   if (!entry) {
     return {
       valid: false,
-      error: `Unsupported platform. Only meetup.com, eventbrite.com, and lu.ma are supported.`
+      error: `Unsupported platform. Only meetup.com, eventbrite.com, luma.com, and lu.ma are supported.`
     }
   }
 
@@ -222,7 +225,16 @@ const isObject = (value: unknown): value is JsonObject =>
 
 const text = (value: unknown): string => (typeof value === "string" ? value.trim() : "")
 
-/** The first structured-data block, in page order, that is an event (Event, BusinessEvent, FoodEvent, ...) with a start. */
+// schema.org's event types whose names do not end in "Event"
+const OTHER_EVENT_TYPES = new Set(["Festival", "Hackathon", "EventSeries"])
+
+/** Event, BusinessEvent, Festival, ..., written alone or as an address (https://schema.org/Festival). */
+function isEventType(type: unknown): boolean {
+  const name = text(type).split(/[/:#]/).pop() ?? ""
+  return name.endsWith("Event") || OTHER_EVENT_TYPES.has(name)
+}
+
+/** The first structured-data block, in page order, that is an event with a start. */
 function firstEvent(node: unknown): JsonObject | null {
   if (Array.isArray(node)) {
     for (const item of node) {
@@ -234,7 +246,7 @@ function firstEvent(node: unknown): JsonObject | null {
   if (!isObject(node)) return null
 
   const types = Array.isArray(node["@type"]) ? node["@type"] : [node["@type"]]
-  if (types.some((type) => text(type).endsWith("Event")) && text(node.startDate)) return node
+  if (types.some(isEventType) && text(node.startDate)) return node
 
   return firstEvent(node["@graph"])
 }

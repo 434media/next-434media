@@ -17,7 +17,7 @@ const ROOT = join(__dirname, "..", "..")
 const REDIRECTED = "The event page redirected to another location. Please use the final event URL directly."
 const MEETUP = "https://www.meetup.com/example-group/events/1"
 const EVENTBRITE = "https://www.eventbrite.com/e/1"
-const LUMA = "https://lu.ma/example-event"
+const LUMA = "https://luma.com/example-event"
 
 const EVENT = {
   "@context": "https://schema.org",
@@ -101,6 +101,15 @@ for (const [site, url] of Object.entries({ Meetup: MEETUP, Eventbrite: EVENTBRIT
   })
 }
 
+test("schema.org's event types whose names do not end in Event are events too, and other types are not", async () => {
+  for (const type of ["Festival", "Hackathon", "EventSeries", "https://schema.org/Festival"]) {
+    assert.deepEqual(pick(await parse(EVENTBRITE, page({ ...EVENT, "@type": type }))), FILLED, type)
+  }
+  for (const type of ["Product", "EventVenue", "NotAFestival"]) {
+    assert.equal((await parse(EVENTBRITE, page({ ...EVENT, "@type": type }))).start_date, "", type)
+  }
+})
+
 test("the first event with a start is used; other blocks and broken ones are passed over", async () => {
   const html = page(
     { "@type": "Organization", name: "Example Organizer", startDate: "2020-01-01" },
@@ -158,6 +167,34 @@ test("two redirects are followed and a third is refused", async () => {
   const three = serve({ [hop(0)]: redirect(hop(1)), [hop(1)]: redirect(hop(2)), [hop(2)]: redirect(hop(3)), [hop(3)]: () => new Response(page(EVENT)) })
   assert.deepEqual(await parseEventUrl(hop(0)), { success: false, error: REDIRECTED })
   assert.deepEqual(three, [hop(0), hop(1), hop(2)])
+})
+
+test("a lu.ma link is followed to luma.com, and a www.luma.com link is read there", async () => {
+  const short = "https://lu.ma/example-event"
+  const requested = serve({ [short]: redirect(LUMA, 301), [LUMA]: () => new Response(page(EVENT)) })
+  for (const url of [short, "https://www.luma.com/example-event"]) {
+    const result = await parseEventUrl(url)
+    assert.equal(result.success, true, result.error)
+    assert.equal(result.data?.event_url, LUMA)
+  }
+  assert.deepEqual(requested, [short, LUMA, LUMA])
+})
+
+test("luma.com redirecting to another host, or to a lookalike, is refused with no second request", async () => {
+  for (const target of ["https://example.com/example-event", "https://luma.com.example.com/", "https://notluma.com/", MEETUP]) {
+    const requested = serve({ [LUMA]: redirect(target, 301), [target]: () => new Response(page(EVENT)) })
+    assert.deepEqual(await parseEventUrl(LUMA), { success: false, error: REDIRECTED }, target)
+    assert.deepEqual(requested, [LUMA], target)
+  }
+})
+
+test("the events page accepts a pasted link for every listed host", () => {
+  const source = readFileSync(join(ROOT, "app", "admin", "events", "page.tsx"), "utf8")
+  const written = /const urlPattern = \/(.+)\/i\n/.exec(source)
+  assert.ok(written, "the page's link pattern has moved")
+  const pattern = new RegExp(written[1], "i")
+  for (const url of [MEETUP, EVENTBRITE, LUMA, "https://www.luma.com/example-event", "https://lu.ma/example-event"]) assert.match(url, pattern)
+  assert.doesNotMatch("https://notluma.com/example-event", pattern)
 })
 
 const REFUSED: Record<string, string | null> = {
@@ -221,9 +258,18 @@ test("a site that cannot be reached is still a network error, not a redirect", a
   assert.deepEqual(await parseEventUrl(MEETUP), { success: false, error: "Network error. Please check the URL and try again." })
 })
 
-test("the pasted address keeps its own limits: nothing is requested for http or an unlisted host", async () => {
+test("the pasted address keeps its own limits: nothing is requested for http, an unlisted host or a lookalike", async () => {
   const requested = serve({})
-  for (const url of ["http://www.meetup.com/example-group/events/1", "https://example.com/events/1", "https://127.0.0.1/"]) {
+  for (const url of [
+    "http://www.meetup.com/example-group/events/1",
+    "https://example.com/events/1",
+    "https://127.0.0.1/",
+    "https://luma.com.example.com/example-event",
+    "https://notluma.com/example-event",
+    // Built-in names of a plain object, which a lookup by key would find
+    "https://constructor/",
+    "https://__proto__/",
+  ]) {
     assert.equal((await parseEventUrl(url)).success, false, url)
   }
   assert.deepEqual(requested, [])
