@@ -45,6 +45,7 @@ import { ASSISTANT_IDS } from "@/lib/next-owner"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
 import { BRAND_PROFILE_SKILL, READ_BRAND_PROFILE, brandProfileRead } from "@/lib/connector-434/brand-profile"
+import { READ_RULE_SOURCE, RULE_SOURCE_KEYS, WHOLE_DOCUMENT, readRuleSource } from "@/lib/connector-434/rule-source"
 import { BRAND_ID } from "@/lib/content-pipeline/profile-store"
 import type { Skill, SkillFiles } from "@/lib/skills/loader"
 import { addTaskNote, closeConnectorTask, createConnectorTask, handTaskToTeammate, listMyOpenTasks, liveWorkDeps, logEmail, logSentEmail, saveConnectorDraft, undoConnectorTaskEdit, updateConnectorTask, type WorkCaller } from "@/lib/connector-434/work-server"
@@ -237,6 +238,17 @@ async function brandProfileTool(p: Person, brandId: string, includeLook: boolean
     console.error(`[connector-434] ${READ_BRAND_PROFILE} failed:`, error instanceof Error ? error.message : error)
     return text({ error: "The brand profile could not be read." }, true)
   }
+}
+
+/**
+ * read_rule_source (lib/connector-434/rule-source.ts): one of five governing documents, or a section of one, read from
+ * 434-context at `main`'s commit, for the owner only. Logged by document, version and commit, never the text.
+ */
+async function ruleSourceTool(p: Person, doc: string, section?: string) {
+  const { resolveCommit, readFileAt } = await import("@/lib/skills/source")
+  const r = await readRuleSource(p.caller, { doc, section }, { resolveCommit, readFileAt })
+  log(READ_RULE_SOURCE, p.caller, r.logged)
+  return text(r.body, !r.ok)
 }
 
 /**
@@ -446,6 +458,14 @@ async function serverFor(p: Person) {
             include_look: z.boolean().optional().describe("Add the brand book generated from the brand's visual standard."),
           }),
         }, async ({ brand_id, include_look }) => brandProfileTool(p, brand_id, !!include_look))
+      } else if (tool.name === READ_RULE_SOURCE) {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.object({
+            doc: z.enum(RULE_SOURCE_KEYS).describe("Which document."),
+            section: z.string().max(200).optional().describe(`A section by its number (e.g. 7.1) or its heading. Leave it out for the version and the headings; "${WHOLE_DOCUMENT}" for the whole document.`),
+          }),
+        }, async ({ doc, section }) => ruleSourceTool(p, doc, section))
       } else if ("skill" in tool) {
         server.registerTool(tool.name, meta, async () => skillTool(tool as SkillTool434, p))
       } else if (tool.name === "find") {

@@ -31,6 +31,7 @@ import { POLI_SKILL } from "../agent/poli"
 import { skillToolName } from "./skills"
 import { READ_SKILL_FILE } from "./skill-files"
 import { BRAND_PROFILE_SKILL, BRAND_PROFILE_TOOL } from "./brand-profile"
+import { RULE_SOURCE_TOOL } from "./rule-source"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
@@ -263,7 +264,8 @@ export interface SkillTool434 extends Tool434 {
  * The owner's own CRM records and finance, read only (Polí slice 3; founder, 2026-11-30: "approve", decision A;
  * Security Policy 1.10 §7.1: the founder, through a sign-in tied to him, may receive his own CRM records). The same
  * readers as the Ask panel's (lib/ask/server.ts liveAskData), as he may see them in the admin. Client-sealed material
- * stays in the admin. Offered to the owner alone.
+ * stays in the admin. With them, the governing documents (lib/connector-434/rule-source.ts; TSK-134, founder,
+ * 2026-12-18). Offered to the owner alone.
  */
 export const OWNER_READ_TOOLS: Tool434[] = [
   {
@@ -280,6 +282,7 @@ export const OWNER_READ_TOOLS: Tool434[] = [
     readOnly: true,
     class: "read",
   },
+  RULE_SOURCE_TOOL,
 ]
 
 /**
