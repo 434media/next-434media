@@ -588,41 +588,6 @@ export const BRANDS: Brand[] = ["434 Media", "Vemos Vamos", "DEVSA", "Digital Ca
 export type ContentProperty = Brand | "MilCityUSA"
 export const CONTENT_PROPERTIES: ContentProperty[] = [...BRANDS, "MilCityUSA"]
 
-// Shared owner map: maps assignee display names to Firestore task collection owners
-// Used across task handlers to determine which collection a task belongs to
-export const OWNER_MAP: Record<string, string> = {
-  "Jake": "jake",
-  "Jacob Lee Miles": "jake",
-  "Marc": "marc",
-  "Marcos Resendez": "marc",
-  "Stacy": "stacy",
-  "Stacy Ramirez": "stacy",
-  "Stacy Carrizales": "stacy",
-  "Jesse": "jesse",
-  "Jesse Hernandez": "jesse",
-  "Barb": "barb",
-  "Barbara Carreon": "barb",
-  "Nichole": "teams",
-  "Nichole Snow": "teams",
-}
-
-// Get the Firestore collection owner key for a given assignee name
-export function getTaskOwner(assigneeName: string): string {
-  return OWNER_MAP[assigneeName] || "teams"
-}
-
-// Team members for tagging and assignment
-// Full names from Airtable migration
-// Note: This is a fallback list. Team members are now managed in Firestore (crm_team_members collection)
-export const TEAM_MEMBERS = [
-  { name: "Jacob Lee Miles", email: "jake@434media.com" },
-  { name: "Marcos Resendez", email: "marcos@434media.com" },
-  { name: "Stacy Carrizales", email: "stacy@434media.com" },
-  { name: "Jesse Hernandez", email: "jesse@434media.com" },
-  { name: "Barbara Carreon", email: "barb@434media.com" },
-  { name: "Nichole Snow", email: "nichole@434media.com" },
-]
-
 // Cohort squad assignment (Digital Canvas program). Optional — undefined/null for
 // non-cohort staff. Distinct from AdminRole (access) and from a painpoint vertical.
 export type SquadKey = "domain" | "build" | "story_media" | "gtm" | "analytics"

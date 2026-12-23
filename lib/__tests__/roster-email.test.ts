@@ -8,6 +8,7 @@
  */
 import { after, afterEach, test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
 import { installMemoryFirestore } from "./helpers/memory-firestore"
 
@@ -205,4 +206,10 @@ test("an @mention reaches the live person, by full name or by first name alone",
     await act(async () => { await api.handleAddComment() })
     assert.deepEqual(sent.flatMap((s) => s.mentionedEmails ?? []), expected, comment)
   }
+})
+
+test("no list of staff names and addresses is left in the CRM's shared types", () => {
+  const types = load("../../components/crm/types") as Record<string, unknown>
+  for (const gone of ["TEAM_MEMBERS", "OWNER_MAP", "getTaskOwner"]) assert.equal(gone in types, false, gone)
+  assert.doesNotMatch(readFileSync(load.resolve("../../components/crm/types"), "utf8"), /[\w.]@[\w-]+\.\w/, "an address")
 })
