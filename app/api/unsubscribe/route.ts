@@ -58,10 +58,10 @@ const CONFIRM_FORM = `
 
 function page(status: number, heading: string, detail: string, form = ""): NextResponse {
   const html = `<!doctype html><html lang="en"><head><meta charset="UTF-8" /><meta name="viewport" content="width=device-width, initial-scale=1" /><meta name="robots" content="noindex, nofollow" /><title>Unsubscribe</title></head>
-<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#041C32;background:#fff;">
+<body style="margin:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:${ROLE.text};background:${ROLE.background};">
   <div style="max-width:480px;margin:80px auto;padding:0 24px;text-align:center;">
     <h2 style="font-size:20px;margin:0 0 8px;">${heading}</h2>
-    <p style="color:#6F7883;font-size:14px;line-height:1.6;margin:0;overflow-wrap:anywhere;">${detail}</p>${form}
+    <p style="font-size:14px;line-height:1.6;margin:0;overflow-wrap:anywhere;">${detail}</p>${form}
   </div>
 </body></html>`
   return new NextResponse(html, {
