@@ -41,7 +41,7 @@ export async function convertLeadOnce(store: RefStore, input: ConvertLeadInput):
 
     let ref: string | undefined
     if (input.client.is_opportunity) {
-      const n = nextNumberFrom(await tx.get(REF_COUNTER_COLLECTION, refCounterDocId("OPP")))
+      const n = nextNumberFrom("OPP", await tx.get(REF_COUNTER_COLLECTION, refCounterDocId("OPP")))
       ref = formatRef("OPP", n)
       tx.set(
         REF_COUNTER_COLLECTION,

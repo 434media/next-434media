@@ -116,7 +116,7 @@ export function summarizePlan(
   const out = {} as Record<"TSK" | "OPP", PlanTypeSummary>
   for (const t of ["TSK", "OPP"] as const) {
     const list = plan.assign.filter((c) => c.type === t)
-    const start = nextNumberFrom(counters[t] ?? null)
+    const start = nextNumberFrom(t, counters[t])
     const leftOut: Record<string, number> = {}
     let alreadyNumbered = 0
     for (const s of plan.skipped.filter((x) => x.candidate.type === t)) {

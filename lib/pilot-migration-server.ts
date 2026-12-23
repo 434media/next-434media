@@ -84,7 +84,7 @@ export async function writeMigration(deps: PilotDeps, skip: string[], actor = "f
     const counter = await tx.getDoc(REF_COUNTER_COLLECTION, refCounterDocId("TSK"))
     // Read every target first: a task a racing run already wrote is left alone (all reads before any write).
     const present = await Promise.all(plan.toCreate.map((p) => tx.getDoc(CRM_TASKS, p.docId)))
-    let n = nextNumberFrom(counter)
+    let n = nextNumberFrom("TSK", counter)
     const created: WriteResult["created"] = []
     const alreadyMigrated: string[] = []
     const records: [string, Record<string, unknown>][] = []
