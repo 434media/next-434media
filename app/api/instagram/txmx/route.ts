@@ -3,6 +3,7 @@ import { requireAdmin } from "@/lib/auth"
 import { getInstagramConfigurationStatus } from "@/lib/instagram-config"
 import { calculateEngagementRate, extractHashtags } from "@/lib/instagram-utils"
 import { isFollowDimension } from "@/lib/instagram-follow-dimension"
+import { DEMOGRAPHICS_PERIOD, loadInstagramDemographics } from "@/lib/instagram-demographics"
 
 // Helper function to convert relative dates to YYYY-MM-DD format
 function formatDateForInstagram(dateString: string): string {
@@ -987,187 +988,16 @@ export async function GET(request: NextRequest) {
         console.log("[Instagram API] Fetching demographics...")
         try {
           const instagramAccountId = await resolveInstagramBusinessAccountId()
-
-          // Calculate 90 days ago for demographics
-          const ninetyDaysAgo = new Date()
-          ninetyDaysAgo.setDate(ninetyDaysAgo.getDate() - 90)
-          const demographicsSince = Math.floor(ninetyDaysAgo.getTime() / 1000).toString()
-          const demographicsUntil = Math.floor(Date.now() / 1000).toString()
-
+          const data = await loadInstagramDemographics((params) =>
+            fetchInstagramData(`${instagramAccountId}/insights`, accessToken, params),
+          )
           if (debug) {
-            console.log("[DEBUG][demographics] since:", demographicsSince, "until:", demographicsUntil)
+            console.log("[DEBUG][demographics]", JSON.stringify(data, null, 2))
           }
-
-          // Fetch engaged audience demographics (country, city, age/gender)
-          // Note: timeframe parameter is deprecated in v20+, use since/until instead
-          const [countryRes, cityRes, ageGenderRes] = await Promise.all([
-            fetchInstagramData(`${instagramAccountId}/insights`, accessToken, {
-              metric: "engaged_audience_demographics",
-              period: "lifetime",
-              breakdown: "country",
-              metric_type: "total_value",
-              since: demographicsSince,
-              until: demographicsUntil,
-            }).catch((e) => { console.error("[Demographics] Country fetch error:", e); return null }),
-            fetchInstagramData(`${instagramAccountId}/insights`, accessToken, {
-              metric: "engaged_audience_demographics",
-              period: "lifetime",
-              breakdown: "city",
-              metric_type: "total_value",
-              since: demographicsSince,
-              until: demographicsUntil,
-            }).catch((e) => { console.error("[Demographics] City fetch error:", e); return null }),
-            fetchInstagramData(`${instagramAccountId}/insights`, accessToken, {
-              metric: "engaged_audience_demographics",
-              period: "lifetime",
-              breakdown: "age,gender",
-              metric_type: "total_value",
-              since: demographicsSince,
-              until: demographicsUntil,
-            }).catch((e) => { console.error("[Demographics] Age/Gender fetch error:", e); return null }),
-          ])
-
-          if (debug) {
-            console.log("[DEBUG][demographics] countryRes:", JSON.stringify(countryRes, null, 2))
-            console.log("[DEBUG][demographics] cityRes:", JSON.stringify(cityRes, null, 2))
-            console.log("[DEBUG][demographics] ageGenderRes:", JSON.stringify(ageGenderRes, null, 2))
-          }
-
-          // Parse demographics data - handle multiple possible response structures
-          const parseBreakdownResults = (response: any, dimensionKey: string) => {
-            if (!response?.data?.[0]) return []
-            const metricData = response.data[0]
-            
-            // Try total_value.breakdowns structure first
-            let results = metricData?.total_value?.breakdowns?.[0]?.results
-            
-            // Fallback to values array structure
-            if (!results && metricData?.values) {
-              results = metricData.values.flatMap((v: any) => {
-                if (v.value && typeof v.value === 'object') {
-                  return Object.entries(v.value).map(([key, val]) => ({
-                    dimension_values: [key],
-                    value: val,
-                  }))
-                }
-                return []
-              })
-            }
-            
-            if (!results || !Array.isArray(results)) return []
-            
-            return results
-              .map((r: any) => ({
-                dimension: r.dimension_values?.find((v: string) => v !== "LAST_90_DAYS" && !v.includes("LAST_")) || r.dimension_values?.[1] || r.dimension_values?.[0],
-                value: r.value || 0,
-              }))
-              .filter((r: any) => r.dimension && r.value > 0)
-              .sort((a: any, b: any) => b.value - a.value)
-          }
-
-          const countries = parseBreakdownResults(countryRes, "country")
-          const cities = parseBreakdownResults(cityRes, "city")
-          
-          if (debug) {
-            console.log("[DEBUG][demographics] parsed countries:", countries.length, countries.slice(0, 3))
-            console.log("[DEBUG][demographics] parsed cities:", cities.length, cities.slice(0, 3))
-          }
-          
-          // Parse age/gender - Meta returns dimension_values like ["LAST_90_DAYS", "18-24", "M"]
-          // or ["18-24", "M"] depending on the API version
-          let ageGenderRaw = ageGenderRes?.data?.[0]?.total_value?.breakdowns?.[0]?.results || []
-          
-          if (debug) {
-            console.log("[DEBUG][demographics] ageGenderRaw count:", ageGenderRaw.length)
-            console.log("[DEBUG][demographics] ageGenderRaw sample:", JSON.stringify(ageGenderRaw.slice(0, 3), null, 2))
-            // Also log the dimension_keys to understand structure
-            const dimensionKeys = ageGenderRes?.data?.[0]?.total_value?.breakdowns?.[0]?.dimension_keys
-            console.log("[DEBUG][demographics] dimension_keys:", dimensionKeys)
-          }
-          
-          // Fallback to values array structure (older API format)
-          if (ageGenderRaw.length === 0 && ageGenderRes?.data?.[0]?.values) {
-            ageGenderRaw = ageGenderRes.data[0].values.flatMap((v: any) => {
-              if (v.value && typeof v.value === 'object') {
-                return Object.entries(v.value).map(([key, val]) => ({
-                  dimension_values: key.split(',').map((s: string) => s.trim()),
-                  value: val,
-                }))
-              }
-              return []
-            })
-          }
-          
-          // Get dimension_keys to understand what order the values are in
-          const dimensionKeys = ageGenderRes?.data?.[0]?.total_value?.breakdowns?.[0]?.dimension_keys || []
-          const ageIndex = dimensionKeys.findIndex((k: string) => k === "age")
-          const genderIndex = dimensionKeys.findIndex((k: string) => k === "gender")
-          
-          const ageGender = ageGenderRaw
-            .map((r: any) => {
-              const dims = r.dimension_values || []
-              
-              // If we know the dimension order from dimension_keys, use that
-              if (ageIndex !== -1 && genderIndex !== -1) {
-                return {
-                  age: dims[ageIndex] || "Unknown",
-                  gender: dims[genderIndex] || "U",
-                  value: r.value || 0,
-                }
-              }
-              
-              // Otherwise, filter out timeframe and try to detect age vs gender
-              const filtered = dims.filter((d: string) => d && !String(d).includes("LAST_") && d !== "LAST_90_DAYS")
-              
-              // Age ranges contain "-" like "18-24", "25-34", etc.
-              const ageValue = filtered.find((d: string) => /^\d+[-–]\d+$/.test(d) || /^\d+\+$/.test(d)) || filtered[0] || "Unknown"
-              // Gender is typically M, F, or U
-              const genderValue = filtered.find((d: string) => ["M", "F", "U"].includes(d?.toUpperCase?.())) || filtered[1] || "U"
-              
-              return {
-                age: ageValue,
-                gender: genderValue?.toUpperCase?.() || "U",
-                value: r.value || 0,
-              }
-            })
-            .filter((r: any) => r.value > 0 && r.age !== "Unknown")
-            .sort((a: any, b: any) => b.value - a.value)
-          
-          if (debug) {
-            console.log("[DEBUG][demographics] parsed ageGender:", ageGender.length, ageGender.slice(0, 3))
-          }
-
-          // Fetch follower demographics if available (using since/until instead of deprecated timeframe)
-          let followerDemographics = null
-          try {
-            const followerRes = await fetchInstagramData(`${instagramAccountId}/insights`, accessToken, {
-              metric: "follower_demographics",
-              period: "lifetime",
-              breakdown: "country",
-              metric_type: "total_value",
-              since: demographicsSince,
-              until: demographicsUntil,
-            })
-            if (followerRes?.data?.[0]?.total_value?.breakdowns?.[0]?.results) {
-              followerDemographics = {
-                countries: parseBreakdownResults(followerRes, "country"),
-              }
-            }
-          } catch {
-            // Follower demographics may not be available for all accounts
-          }
-
           return NextResponse.json({
             success: true,
-            data: {
-              engaged_audience: {
-                countries: countries.slice(0, 15),
-                cities: cities.slice(0, 15),
-                age_gender: ageGender.slice(0, 20),
-              },
-              follower_demographics: followerDemographics,
-            },
-            period: "last_90_days",
+            data,
+            period: DEMOGRAPHICS_PERIOD,
             timestamp: new Date().toISOString(),
           })
         } catch (error) {
