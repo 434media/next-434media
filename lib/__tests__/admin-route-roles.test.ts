@@ -469,7 +469,6 @@ const OUTSIDE: Record<string, Outside> = {
   "auth/callback/google GET": { guard: /\bauthorizeAdminSignIn\(/, why: "sign-in: Google's answer, then the roster" },
   "auth/signin/firebase POST": { guard: /\bauthorizeAdminSignIn\(/, why: "sign-in: a Firebase token, then the roster" },
   "auth/signin/google GET": { guard: null, why: "starts Google sign-in; the callback decides" },
-  "auth/signout GET": { guard: null, why: "ends the caller's own session" },
   "auth/signout POST": { guard: null, why: "ends the caller's own session" },
   "travel/[project]/[traveler] GET": { guard: /\bgetTravelAccess\(/, why: "the travel portal: staff or a provisioned viewer" },
   "travel/auth/signin POST": { guard: /\bauthorizeTravelViewer\(/, why: "travel sign-in: a Firebase token, then travel_access" },
