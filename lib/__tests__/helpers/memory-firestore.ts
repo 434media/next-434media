@@ -107,6 +107,9 @@ class Ref {
   async update(data: Doc) {
     this.db.commit([{ kind: "update", path: this.path, data }])
   }
+  async delete() {
+    this.db.commit([{ kind: "delete", path: this.path }])
+  }
 }
 
 class Query {

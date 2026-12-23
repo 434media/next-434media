@@ -257,6 +257,7 @@ jobs:
       - run: tsx --test lib/__tests__/content-exceptions.test.ts
       # TSK-135: who gets an email about a post or a task comes from the live roster, active people only; a shared first
       # name or an unreadable roster gives no address; no list of staff names and addresses is left in the code.
+      # Reading the team list writes nothing; the owners' records are put back after a roster change instead.
       - run: tsx --test lib/__tests__/roster-email.test.ts
       # Facebook Page videos verify once processed, and a completed post keeps its publish time (2026-11-17).
       - run: tsx --test lib/__tests__/owned-meta-page-video.test.ts

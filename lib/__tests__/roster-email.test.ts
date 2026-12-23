@@ -53,9 +53,11 @@ let saved: Record<string, unknown>[] = []
 let notices: { mentionedEmails: string[] }[] = []
 let reviews: { to: string[]; replyTo?: string; html: string }[] = []
 mockModule("../auth", {
+  ...load("../auth"),
   getSession: async () => ({ email: "reviewer@example.test", name: "Invented Reviewer" }),
   isAuthorizedAdmin: () => true,
   canRunContent: async () => true,
+  isCrmSuperAdmin: async () => true,
 })
 mockModule("../firestore-crm", {
   getContentPostById: async () => post,
@@ -213,3 +215,49 @@ test("no list of staff names and addresses is left in the CRM's shared types", (
   for (const gone of ["TEAM_MEMBERS", "OWNER_MAP", "getTaskOwner"]) assert.equal(gone in types, false, gone)
   assert.doesNotMatch(readFileSync(load.resolve("../../components/crm/types"), "utf8"), /[\w.]@[\w-]+\.\w/, "an address")
 })
+
+// ---- The roster route: a read writes nothing (review 2026-12-09), and the owners' records are still kept ----
+const OWNER = "owner@example.test"
+type RosterRoute = Record<"GET" | "POST" | "PATCH" | "DELETE", (req?: Request) => Promise<Response>>
+async function withRosterRoute(fn: (route: RosterRoute) => Promise<void>) {
+  const { ADMIN_OWNER_EMAILS: before, VERCEL_ENV: env } = process.env
+  process.env.ADMIN_OWNER_EMAILS = OWNER
+  delete process.env.VERCEL_ENV
+  try { await fn(load("../../app/api/admin/team-members/route") as RosterRoute) } finally {
+    if (before === undefined) delete process.env.ADMIN_OWNER_EMAILS; else process.env.ADMIN_OWNER_EMAILS = before
+    if (env !== undefined) process.env.VERCEL_ENV = env
+  }
+}
+const send = (method: string, body?: unknown, query = "") =>
+  new Request(`http://localhost/api/admin/team-members${query}`, { method, ...(body ? { body: JSON.stringify(body) } : {}) })
+const ownerIn = (db: ReturnType<typeof roster>) => [...db.all("crm_team_members").values()].filter((m) => m.email === OWNER)
+
+test("reading the team list writes nothing, with an owner's record missing or on a lower role", () => withRosterRoute(async ({ GET }) => {
+  for (const people of [PEOPLE, [...PEOPLE, { name: "Invented Owner", email: OWNER, isActive: true, role: "crm_only" }]]) {
+    const db = roster(people)
+    const res = await GET()
+    assert.equal(((await res.json()) as { data: unknown[] }).data.length, people.length)
+    assert.equal(db.writes, 0)
+  }
+}))
+
+test("an owner who is removed, demoted or missing is a super admin on the list again after the change", () => withRosterRoute(async ({ POST, PATCH, DELETE }) => {
+  const owner = { name: "Invented Owner", email: OWNER, isActive: true, role: "crm_super_admin" }
+  const changes: [string, Record<string, unknown>[], () => Promise<Response>][] = [
+    ["demoted", [owner], () => PATCH(send("PATCH", { id: "m0", role: "crm_only" }))],
+    ["removed", [owner], () => DELETE(send("DELETE", undefined, "?id=m0"))],
+    ["missing", [], () => POST(send("POST", { name: "New Person" }))],
+  ]
+  for (const [what, people, change] of changes) {
+    const db = roster(people)
+    assert.equal((await change()).status, 200, what)
+    assert.deepEqual(ownerIn(db).map((m) => [m.role, m.isActive]), [["crm_super_admin", true]], what)
+  }
+}))
+
+test("a failed owner check never fails the roster change", () => withRosterRoute(async ({ PATCH }) => {
+  const db = roster([PEOPLE[0]])
+  db.failAt = 2 // the change is the first write, the owner's record the second
+  await logged(async () => assert.equal((await PATCH(send("PATCH", { id: "m0", isActive: false }))).status, 200))
+  assert.equal(db.all("crm_team_members").get("m0")?.isActive, false)
+}))
