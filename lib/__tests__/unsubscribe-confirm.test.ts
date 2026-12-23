@@ -97,7 +97,7 @@ test("an invalid link gets one neutral answer on every path, and changes nothing
       assert.equal(res.status, 400)
       assert.match(text, /Link not valid/)
       assert.match(text, /This unsubscribe link is invalid or has expired\./)
-      assert.ok(!text.includes("example.com"), "never names the address")
+      assert.ok(!text.includes("@") && !text.includes("fan"), "never names an address")
       assert.doesNotMatch(text, /<form\b/)
       seen.add(text)
     }
