@@ -44,6 +44,7 @@ No migration or fabricated date is needed: ordinary drafts can stay undated.
 Clearing an existing date is a separate pre-existing omission-semantics issue;
 this repair does not change that behavior or the controlled date handler.
 
-These tests are runnable locally; this change does not modify CI or deployment
-configuration. The repository's required `verify` check still has its existing
-coverage and should not be represented as having run these new checks.
+The required `verify` check runs the two offline tests (To do TSK-45). They need the
+Node version in `package.json`'s `engines`: Node 20 has no global `navigator`, so
+React DOM fails to load there. `verify` does not run the emulator test, which needs
+an emulator, and should not be represented as having run it.

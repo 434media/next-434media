@@ -35,15 +35,15 @@ jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # Two commits deep, so a pull request's merge commit has its first parent here: the canon check's business
           # content rule reads the lines the pull request adds (TSK-130).
           fetch-depth: 2
-      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.4.1
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
@@ -269,6 +269,9 @@ jobs:
       - run: tsx --test lib/__tests__/owned-meta-tool.test.ts
       # The 434 connector, slice 1 (2026-11-17): sign-in, roster skill permissions, the per-caller tool list and the 434 context.
       - run: tsx --test lib/__tests__/connector-434.test.ts
+      # read_brand_profile on the connector: offered only with its skill, the published version only, a client brand to the
+      # owner alone, and it reads only. On the invented fixture.
+      - run: tsx --test lib/__tests__/connector-434-brand-profile.test.ts
       - run: tsx --test lib/__tests__/poli-slack.test.ts
       # Polí slice 4b (2026-12-05): the pilot migration's mapping, skip list, idempotency, TSK reference and rollback.
       - run: tsx --test lib/__tests__/pilot-migration.test.ts
@@ -277,6 +280,8 @@ jobs:
       # TSK-115 (2026-12-15): no agent path closes an open security-check row (close_task, log_sent_email, Slack's done,
       # the Ask panel's edit and Undo), on the first read and inside the transaction; ordinary rows close as before.
       - run: tsx --test lib/__tests__/security-row-close.test.ts
+      # The security check's To do rows: Polí never routes one, and To do links one only to a row of the security log.
+      - run: tsx --test lib/__tests__/security-todo.test.ts
       # Short references on records (2026-11-19): TSK-/OPP- format, one counter per type, taken with the record, never
       # reused, safe under racing creates; the backfill's selection (rule proposed, awaiting the founder) and idempotence.
       - run: tsx --test lib/__tests__/record-refs.test.ts
@@ -310,6 +315,9 @@ jobs:
       # Content pipeline in the Admin (moved from the pilot's Slack MCU skill): research → copy → photo → Canva →
       # artwork check → a Review post on the board, the lease rules and the zero-retention model routing. All faked.
       - run: tsx --test lib/__tests__/content-pipeline.test.ts
+      # The pipeline's replay set: the stories are complete, a replayed one runs the real worker with research fixed to the
+      # captured story, and holds are sorted by kind. Models, photo search and images are scripted.
+      - run: tsx --test lib/__tests__/content-replay.test.ts
       # Brand profiles: the profile validates and a failing one is refused; Publish refuses an invalid draft or an
       # unchanged one, Restore republishes without losing draft edits, the engine reads the profile in scope, and posts
       # are stamped.
@@ -327,6 +335,10 @@ jobs:
       - run: tsx --test lib/__tests__/row-approval.test.ts
       # The canon check's rules, and that it can still read every owner.
       - run: tsx --test lib/__tests__/canon-check.test.ts
+      # The lanes check's own test: which lane a changed file takes, read from this repository's CODEOWNERS (TSK-45).
+      - run: python3 -I .github/scripts/test_lanes.py
+      # Every test file in the repository is on a run line here, or left out with a reason (TSK-45).
+      - run: tsx --test lib/__tests__/ci-runs-every-test.test.ts
       # The pre-push exposure check's own part (TSK-130): where it finds the check, which commits it hands over, and that
       # a hit refuses the push. A stub stands in for 434-context's check, which CI does not have.
       - run: tsx --test lib/__tests__/pre-push-hook.test.ts
@@ -374,6 +386,10 @@ jobs:
       # the Mailchimp analytics route behind requireAdmin, the roster re-checked on every session read, and every
       # BotID-guarded route in the client protect list with the guard failing closed.
       - run: tsx --test lib/__tests__/security-sweep-2026-10-29.test.ts
+      # The site-wide security headers (security log SW-9): each one set, the policy enforced, framing limited, no eval.
+      - run: tsx --test lib/__tests__/security-headers.test.ts
+      # Keyless Google access stays off until every variable is set, and a partial set is refused.
+      - run: tsx --test lib/__tests__/gcp-keyless.test.ts
       # Sign out everywhere (security log ADM-3): a roster cut-off, sessions_valid_after, refuses every cookie signed in
       # before it on the roster re-check, owners included; the person stays on the roster and can sign in again.
       - run: tsx --test lib/__tests__/session-revocation.test.ts
@@ -394,6 +410,9 @@ jobs:
       # TSK-114 (design G): every route, connector, Ask tool or server action that reads the unfiltered core store
       # applies the viewer filter, or is listed with a reason.
       - run: tsx --test lib/__tests__/viewer-filter-reads.test.ts
+      # The system-of-record connector's scopes: a public caller never gets an internal collection or field, and a partner
+      # review goes stale after 31 days. Its four tests on the real seed skip here, where the seed is not reachable.
+      - run: tsx --test lib/sor/__tests__/visibility.test.ts
       # Review 2026-12-09, PR 2: every guard reads the session through lib/auth getSession (cross-site and "sign out
       # everywhere" checks, H1), and a travel viewer's itinerary leaves the server without editor notes (H3).
       - run: tsx --test lib/__tests__/sign-in-roles.test.ts
@@ -422,6 +441,10 @@ jobs:
       # good and reloads past the list cache; a failed save stays open with the server's error; a follow-up card opens
       # its exact deal whatever the pipeline's owner filter says.
       - run: tsx --test lib/__tests__/opportunity-save-navigation.test.ts
+      # Content posts: a deep link opens its exact post whatever the list holds, a late response never beats a newer open,
+      # and a date typed during an upload is saved.
+      - run: tsx --test lib/__tests__/content-post-navigation.test.ts lib/__tests__/content-post-date.test.ts
+      # Not run in CI: lib/__tests__/content-posts-emulator.test.ts: it needs a local Firestore emulator (docs/crm-draft-regression-tests.md), and skips without one.
 
       # Optional: the same suites again on MilCityUSA's real published profile, when the BRAND_PROFILE_FIXTURE Actions
       # secret holds a published version's 434-context backup record. Secrets are not given to pull requests from
