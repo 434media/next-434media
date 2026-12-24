@@ -34,11 +34,11 @@ import { visibleTasks } from "../founder-rows"
 import type { CohortLike } from "../prospecting/cohort-match"
 import { REF_COUNTER_COLLECTION } from "../record-refs"
 import {
-  NOTHING, alikeRefusal, bookkeeperRefusal, checkAddContact, checkReadContact, checkRemoveContact, checkUpdateContact, companyInLookup, companyTarget, contactEdit, contactRecord, contactRevision,
+  NOTHING, alikeRefusal, bookkeeperRefusal, companiesNamed, checkAddContact, checkReadContact, checkRemoveContact, checkUpdateContact, companyInLookup, companyTarget, contactEdit, contactRecord, contactRevision,
   duplicateRefusal, duplicatesOf, findContact, isProtected, loggableId, lookupNote, mayUse, notFound, openItemsOf, protectedContacts, reachesProtected, removedNote, searchContacts,
   type AddContactInput, type ContactAction, type ContactRecord, type ContactRow, type ContactViews, type FoundContact, type OpenItems, type ReadContactInput, type RemoveContactInput, type UpdateContactInput,
 } from "./contacts"
-import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, removesInLastHour, writesInLastHour } from "./work"
+import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, removesInLastHour, workAllowed, writesInLastHour } from "./work"
 import { gate, hourBefore, liveWorkDeps, notInSlack, versionGate, viewerOf, writeLimit, type WorkCaller, type WorkDeps } from "./work-server"
 
 const PEOPLE = "crm_people"
@@ -120,6 +120,9 @@ async function recorded<T extends { id: string }>(deps: ContactDeps, caller: Wor
   const taskId = `connector-contact-${deps.newId()}`
   const event = `${PEOPLE}:${about ?? "new"}`
   const counted = deps.db.run(async (tx) => {
+    // The switch once more: building the view took seconds, and a task that does not exist yet cannot be cancelled.
+    const off = workAllowed(await deps.controls())
+    if (off) throw off
     await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
     const recent = await deps.recentTasks(hourBefore(now))
     if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
@@ -174,7 +177,7 @@ async function recorded<T extends { id: string }>(deps: ContactDeps, caller: Wor
  */
 function asRefusal(e: unknown, record?: string): WorkRefused {
   if (e instanceof WorkRefused) return e
-  const again = "Read the contact again before you try anything else."
+  const again = record ? "Read the contact again before you try anything else." : "Search for them with read_contact before you try anything else."
   if (e instanceof DuplicateError) return new WorkRefused(`Another contact already holds one of those emails. ${again}`, "duplicate", record)
   if (e instanceof CoreRuleError) {
     if (e.status === 502) return new WorkRefused("The contact was saved, but their company still shows only to the founder. He can add the link again in the admin.", "company-not-opened", record)
@@ -253,21 +256,58 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
       },
       cohorts,
     )
+    // From here the contact exists, so a later step that fails is said in the reply; it never hides that they were added.
+    const notices: string[] = []
+    const failed = (what: string, e: unknown) => console.error(`[connector-434] a contact was added, but ${what}:`, person.id, e instanceof Error ? e.name : "unknown")
     // As the admin's add by hand: already decided, so it never waits in the inbox.
-    await deps.store.recordTriage({ id: activity.id, decision: "save", by: caller.email, at, person_id: person.id })
+    await deps.store.recordTriage({ id: activity.id, decision: "save", by: caller.email, at, person_id: person.id }).catch((e: unknown) => {
+      failed("still waits in the inbox", e)
+      notices.push("The contact was added, but still shows as waiting in the inbox.")
+    })
     // Someone else added that address in the same moment, so this joined their contact instead of making one.
     if (!created) throw new WorkRefused(`Someone added a contact with that email at the same moment (id ${person.id}). Read it, then change it with update_contact.`, "duplicate", loggableId(person.id))
     let company = organization?.name ?? null
     if (byName) {
-      await editPersonRecord(deps.store, { ...v.crm, people: [...v.crm.people, person] }, person.id, { links: [{ ...byName, role: "works_at", title: c.title }] }, { viewer, actor: caller.email, assistant: c.assistant, cohorts })
-      company = v.crm.organizations.find((o) => o.id === byName.organization_id)?.name ?? c.company ?? null
+      try {
+        await editPersonRecord(deps.store, { ...v.crm, people: [...v.crm.people, person] }, person.id, { links: [{ ...byName, role: "works_at", title: c.title }] }, { viewer, actor: caller.email, assistant: c.assistant, cohorts })
+        company = v.crm.organizations.find((o) => o.id === byName.organization_id)?.name ?? c.company ?? null
+      } catch (e) {
+        failed("the company link did not finish", e)
+        notices.push("The contact was added, but linking the company did not finish. Read the contact, then set the company with update_contact.")
+      }
     }
+    // The arrival links by web address, so a company known only by its name stays a second record.
+    if (c.company && organization && companiesNamed(v, c.company).some((o) => !o.domain && o.id !== organization.id)) notices.push("The CRM also holds a company of that name with no website on file, so there are now two. Tell the founder.")
     const other = !!c.company && !!company && company.toLowerCase() !== c.company.toLowerCase()
-    return { id: person.id, added: true as const, name: person.name, company, ...(other ? { notice: `Linked to ${company}, the company the CRM holds for that name or web address.` } : {}) }
+    if (other) notices.push(`Linked to ${company}, the company the CRM holds for that name or web address.`)
+    return { id: person.id, added: true as const, name: person.name, company, ...(notices.length ? { notice: notices.join(" ") } : {}) }
   })
 }
 
 // ── update_contact ───────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * What an edit took away that the CRM still shows. A lead or client row with the same email is read in beside the stored
+ * contact, so its phone or title comes back, and an email taken off can show as a contact of its own. Null: not known.
+ */
+async function stillShown(deps: ContactDeps, caller: WorkCaller, id: string, before: Person, c: { emails?: string[]; phones?: string[]; title?: string }): Promise<string[] | null> {
+  const gone = (was: string[], now?: string[]) => (now ? was.filter((x) => !now.includes(x)) : [])
+  const emails = gone(before.emails, c.emails), phones = gone(before.phones, c.phones), untitled = c.title === "" && !!before.title
+  if (!emails.length && !phones.length && !untitled) return []
+  try {
+    const v = await views(deps, caller, "read")
+    const now = findContact(v, id)?.person
+    if (!now || v.partial) return null
+    const viewer = viewerOf(caller)
+    return [
+      ...(v.crm.people.some((p) => mayUse(p, "read", viewer) && p.emails.some((e) => emails.includes(e))) ? ["an email"] : []),
+      ...(now.phones.some((p) => phones.includes(p)) ? ["a phone"] : []),
+      ...(untitled && now.title ? ["the title"] : []),
+    ]
+  } catch {
+    return null
+  }
+}
 
 /** update_contact: the five fields, on the contact exactly as it was last read. */
 export async function updateContact(deps: ContactDeps, caller: WorkCaller, input: UpdateContactInput): Promise<{ id: string; changed: string[]; name: string; notice?: string }> {
@@ -292,10 +332,19 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
   const cohorts = await deps.cohorts()
   await stillAsRead(deps, caller, found)
 
-  return recorded(deps, caller, UPDATE_CONTACT_OBJECTIVE, loggableId(person.id), "contact-edited", async () => {
+  const done = await recorded(deps, caller, UPDATE_CONTACT_OBJECTIVE, loggableId(person.id), "contact-edited", async () => {
     const saved = await editPersonRecord(deps.store, v.crm, person.id, edit, { viewer, actor: caller.email, assistant: c.assistant, cohorts })
-    return { id: saved.id, changed: fields, name: saved.name, ...(saved.id !== person.id ? { notice: "They were read from an older list. The CRM now has its own copy, under this new id." } : {}) }
+    return { id: saved.id, changed: fields, name: saved.name }
   })
+  const linked = v.crm.organizations.find((o) => o.id === edit.links?.[0]?.organization_id)
+  const left = await stillShown(deps, caller, done.id, person, c)
+  const notices = [
+    ...(done.id !== person.id ? ["They were read from an older list. The CRM now has its own copy, under this new id."] : []),
+    ...(c.website && linked && !linked.domain ? ["That company has no website on file, and this did not add one."] : []),
+    ...(left === null ? ["Whether everything you took off is gone could not be checked. Read the contact again."] : []),
+    ...(left?.length ? [`Still showing after this, from an older lead or client record: ${left.join(", ")}. The founder changes that record in the admin.`] : []),
+  ]
+  return { ...done, ...(notices.length ? { notice: notices.join(" ") } : {}) }
 }
 
 // ── remove_contact ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -352,7 +401,7 @@ export async function liveContactDeps(publishedVersion: () => Promise<string | n
     contactViews: crmAndLookupFor,
     cohorts: () => listIcpCohorts().catch(() => []),
     openSources: async () => {
-      const [tasks, clients, leads] = await Promise.all([getAllTasks(), getClients(), getLeads()])
+      const [tasks, clients, leads] = await Promise.all([getAllTasks(), getClients({ strict: true }), getLeads()])
       return { tasks, clients, leads }
     },
   }

@@ -100,9 +100,11 @@ function docToData<T>(doc: admin.firestore.DocumentSnapshot): T | null {
 // Pass { fresh: true } to skip the cache read (always hit Firestore) — used by
 // the dashboard stat path, where up-to-date numbers matter more than the read
 // saved. The fresh result still refreshes the cache for subsequent normal reads.
+// Pass { strict: true } to throw when Firestore is over quota, for a caller that
+// must tell "could not be read" from "nothing there"; without it that reads as [].
 async function getAllFromCollection<T>(
   collectionName: string,
-  options?: { fresh?: boolean }
+  options?: { fresh?: boolean; strict?: boolean }
 ): Promise<T[]> {
   // Check cache first (unless a fresh read was explicitly requested)
   const cacheKey = `collection:${collectionName}`
@@ -130,7 +132,7 @@ async function getAllFromCollection<T>(
     // Check for quota exceeded error - return empty array gracefully
     const errorCode = (error as { code?: number })?.code
     const errorDetails = (error as { details?: string })?.details
-    if (errorCode === 8 || errorDetails?.includes('Quota exceeded')) {
+    if (!options?.strict && (errorCode === 8 || errorDetails?.includes('Quota exceeded'))) {
       console.warn("[Firestore] Quota exceeded for collection:", collectionName, "- returning empty array")
       return []
     }
@@ -404,7 +406,7 @@ function normalizeClientData(rawData: Record<string, unknown>): ClientRecord {
   }
 }
 
-export async function getClients(options?: { fresh?: boolean }): Promise<ClientRecord[]> {
+export async function getClients(options?: { fresh?: boolean; strict?: boolean }): Promise<ClientRecord[]> {
   const rawClients = await getAllFromCollection<Record<string, unknown>>(CLIENTS_COLLECTION, options)
   return rawClients.map(normalizeClientData)
 }

@@ -107,8 +107,9 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Lead {
   }
 }
 
-export async function getLeads(): Promise<Lead[]> {
-  if (listCache && Date.now() - listCache.ts < CACHE_TTL) return listCache.data
+/** Every lead, newest first. `fresh` skips the cache read; the result still refreshes it. */
+export async function getLeads(options?: { fresh?: boolean }): Promise<Lead[]> {
+  if (!options?.fresh && listCache && Date.now() - listCache.ts < CACHE_TTL) return listCache.data
   const db = getDb()
   const snap = await db.collection(COLLECTION).orderBy("created_at", "desc").get()
   const data = snap.docs.map((d) => normalize(d.id, d.data()))

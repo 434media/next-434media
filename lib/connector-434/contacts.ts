@@ -319,15 +319,23 @@ export function contactRecord(v: ContactViews, found: FoundContact): ContactReco
 /** One row of a search: enough to tell people apart. The rest, and the revision, come from reading one by id. */
 export type ContactRow = Pick<ContactRecord, "id" | "name" | "title" | "company" | "in_lookup"> & { email: string | null }
 
-/** Business contacts in the CRM and the Lookup matching every word, or a run of four or more digits of a phone. */
+/** Text as a search compares it: no accents, no capitals. */
+const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+
+/**
+ * Business contacts in the CRM and the Lookup matching every word, or a phone: a whole number however it is written
+ * (with or without the country code), or a run of four or more of its digits.
+ */
 export function searchContacts(v: ContactViews, query: string, viewer: VisibilityViewer): { matched: number; contacts: ContactRow[] } {
-  const words = query.toLowerCase().split(/\s+/).filter(Boolean)
+  const words = plain(query).split(/\s+/).filter(Boolean)
   const digits = /[a-z@]/i.test(query) ? "" : query.replace(/\D/g, "")
+  const number = digits && phoneKey(query)
+  const dialled = (x: string) => (number ? phoneKey(x) === number : digits.length >= 4 && x.replace(/\D/g, "").includes(digits))
   const rows = ([[v.crm.people, false], [v.lookup.people, true]] as const).flatMap(([people, inLookup]) =>
     people.filter((p) => mayUse(p, "read", viewer)).flatMap((p): ContactRow[] => {
       const companies = companiesOf(v, { person: p, inLookup })
-      const hay = [p.name, ...p.emails, p.title ?? "", ...companies].join(" ").toLowerCase()
-      const hit = words.every((w) => hay.includes(w)) || (digits.length >= 4 && p.phones.some((x) => x.replace(/\D/g, "").includes(digits)))
+      const hay = plain([p.name, ...p.emails, p.title ?? "", ...companies].join(" "))
+      const hit = words.every((w) => hay.includes(w)) || p.phones.some(dialled)
       return hit ? [{ id: p.id, name: p.name, title: p.title ?? null, company: companies[0] ?? null, email: p.emails[0] ?? null, in_lookup: inLookup }] : []
     }),
   )
@@ -344,8 +352,9 @@ export interface OpenItems {
 }
 
 /**
- * What a remove does not close: open tasks that name the contact as next owner or sit on one of their deals, open deals
- * that hold their address or belong to a client row they were read from, an open lead, and an active outreach sequence.
+ * What a remove does not close: open tasks that name the contact as next owner, or sit on one of their deals or on a
+ * client row they were read from; open deals that hold their address or belong to such a row; an open lead; and an active
+ * outreach sequence.
  */
 export function openItemsOf(person: Person, from: { tasks: Task[]; clients: ClientRecord[]; leads: Lead[] }): OpenItems {
   const ids = new Set([person.id, ...(person.supersedes ?? [])])
@@ -361,7 +370,7 @@ export function openItemsOf(person: Person, from: { tasks: Task[]; clients: Clie
   const dealIds = new Set(deals.map((d) => d.id))
   const leads = from.leads.filter((l) => leadRows.has(l.id) || holds(l.email))
   return {
-    tasks: from.tasks.filter((t) => OPEN(t.status) && (ids.has(t.next_owner?.person_id ?? "") || dealIds.has(t.opportunity_id ?? ""))).length,
+    tasks: from.tasks.filter((t) => OPEN(t.status) && (ids.has(t.next_owner?.person_id ?? "") || dealIds.has(t.opportunity_id ?? "") || clientRows.has(t.client_id ?? ""))).length,
     deals: deals.length,
     open_lead: leads.some((l) => l.status !== "converted" && l.status !== "archived"),
     live_outreach: leads.some((l) => l.outreach_sequence?.status === "active"),
@@ -416,22 +425,30 @@ export function alikeRefusal(alike: FoundContact[]): WorkRefused {
 }
 
 /**
- * The company a name and site mean: one the CRM has (by site, else by name), or a new one. Refused when it is in the
- * Lookup, and when the name alone fits more than one.
+ * The company a name and site mean: one the CRM has (by site, else by name), or a new one. With a site, a name matches
+ * only a company that has no site on file: one with another site is another company. Refused when it is in the Lookup, and
+ * when the name fits more than one.
  */
 export function companyTarget(v: ContactViews, company: string, site?: string): Pick<LinkEdit, "organization_id" | "create"> {
   if (site) {
     const held = v.crm.organizations.find((o) => o.domain === site)
     if (held) return { organization_id: held.id }
     if (v.lookup.organizations.some((o) => o.domain === site)) throw companyInLookup()
-    return { create: { name: company, domain: site } }
+    const siteless = companiesNamed(v, company).filter((o) => !o.domain)
+    if (siteless.length > 1) throw new WorkRefused(`More than one company has that name and no website on file. The founder links the right one in the admin. ${NOTHING}`, "ambiguous-company")
+    return siteless.length ? { organization_id: siteless[0].id } : { create: { name: company, domain: site } }
   }
   const key = organizationNameKey(company)
-  const named = key ? v.crm.organizations.filter((o) => organizationNameKey(o.name) === key) : []
+  const named = companiesNamed(v, company)
   if (named.length > 1) throw new WorkRefused(`More than one company has that name. Give company_website. ${NOTHING}`, "ambiguous-company")
   if (named.length) return { organization_id: named[0].id }
   if (key && v.lookup.organizations.some((o) => organizationNameKey(o.name) === key)) throw companyInLookup()
   return { create: { name: company } }
+}
+/** The CRM's companies with this name, as the CRM compares names. */
+export function companiesNamed(v: ContactViews, company: string): Organization[] {
+  const key = organizationNameKey(company)
+  return key ? v.crm.organizations.filter((o) => organizationNameKey(o.name) === key) : []
 }
 export const companyInLookup = () => new WorkRefused(`That company is in the Lookup. The founder restores it in the admin's Lookup tab first. ${NOTHING}`, "company-in-lookup")
 
@@ -452,7 +469,8 @@ export function contactEdit(v: ContactViews, person: Person, c: CheckedUpdate): 
     const target = c.company ? companyTarget(v, c.company, c.website) : null
     const already = target ? links.some((a) => a.organization_id === target.organization_id) : links.length === 0
     if (!already) {
-      if (links.length > 1) throw new WorkRefused(`They are linked to more than one company, so which one to end is the founder's choice, in the admin. ${NOTHING}`, "several-companies", loggableId(person.id))
+      // Two links to one company (two roles there) are one company.
+      if (new Set(links.map((a) => a.organization_id)).size > 1) throw new WorkRefused(`They are linked to more than one company, so which one to end is the founder's choice, in the admin. ${NOTHING}`, "several-companies", loggableId(person.id))
       edit.links = target ? [{ ...target, role: "works_at", ...(c.title ? { title: c.title } : {}) }] : []
     }
   }
