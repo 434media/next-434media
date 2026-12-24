@@ -10,6 +10,8 @@
  * The server cannot tell what he typed from what an assistant took from an email, so the limits are here and in
  * ./contacts-server.ts, not in the skill alone: his sign-in only, never a contact marked personal, never the
  * bookkeeper's contact or anyone at that company, five fields, ten removes an hour, a history entry for every change.
+ * One exception (founder, 2026-12-24): `add_contact` may add the bookkeeper's contact while there is none at all, with an
+ * email and a company, and from then on it is his alone to change like any other bookkeeper's.
  *
  * Offered only while the published Chief of Staff is at least CONTACT_TOOLS_FLOOR (./work.ts).
  *
@@ -84,11 +86,12 @@ const recordId = (v: unknown) => text(v, "id", 300, { oneLine: true })
 export function isBookkeeperTitle(title: unknown): boolean {
   return typeof title === "string" && title.normalize("NFKD").toLowerCase().replace(/[^a-z]/g, "").includes("bookkeep")
 }
-/** A title an assistant may set. "" clears it. Never one that names a bookkeeper. */
-function title(v: unknown): string {
+const titleText = (v: unknown) => text(v, "title", 200, { oneLine: true })
+/** A title an assistant may change a contact to. "" clears it. Never one that names a bookkeeper. */
+function newTitle(v: unknown): string {
   if (v === "") return ""
-  const t = text(v, "title", 200, { oneLine: true })
-  if (isBookkeeperTitle(t)) throw new WorkRefused(`An assistant never gives a contact that title; the founder sets it in the admin. ${NOTHING}`, "bookkeeper")
+  const t = titleText(v)
+  if (isBookkeeperTitle(t)) throw new WorkRefused(`An assistant never changes a contact to that title; the founder sets it in the admin. ${NOTHING}`, "bookkeeper")
   return t
 }
 
@@ -117,15 +120,19 @@ export function checkAddContact(input: AddContactInput): CheckedAdd {
   onlyFields(input, ADD_FIELDS)
   const c = common(input)
   if (given(input.different_person) && typeof input.different_person !== "boolean") throw bad("different_person is true or false.")
-  return {
+  const out: CheckedAdd = {
     ...c,
     name: text(input.name, "name", 200, { min: 2, oneLine: true }),
     ...(given(input.email) ? { email: email(input.email) } : {}),
     ...(given(input.phone) ? { phone: phone(input.phone) } : {}),
-    ...(given(input.title) && input.title !== "" ? { title: title(input.title) } : {}),
+    ...(given(input.title) && input.title !== "" ? { title: titleText(input.title) } : {}),
     ...companyInput(input),
     differentPerson: input.different_person === true,
   }
+  // Whether one may be added at all is decided on the records (./contacts-server.ts). The email and the company are what
+  // the guard then protects the rest of that company by.
+  if (isBookkeeperTitle(out.title) && (!out.email || !out.company)) throw bad("The bookkeeper's contact needs an email and a company.")
+  return out
 }
 
 function companyInput(input: { company?: unknown; company_website?: unknown }): { company?: string; website?: string } {
@@ -162,7 +169,7 @@ export function checkUpdateContact(input: UpdateContactInput): CheckedUpdate {
     ...(given(input.name) ? { name: text(input.name, "name", 200, { min: 2, oneLine: true }) } : {}),
     ...(given(input.emails) ? { emails: list(input.emails, "emails", email) } : {}),
     ...(given(input.phones) ? { phones: list(input.phones, "phones", phone) } : {}),
-    ...(given(input.title) ? { title: title(input.title) } : {}),
+    ...(given(input.title) ? { title: newTitle(input.title) } : {}),
     ...companyInput(input),
   }
   if (!["name", "emails", "phones", "title", "company"].some((k) => k in out)) throw bad("Give at least one of name, emails, phones, title or company.")
@@ -242,11 +249,13 @@ export function protectedContacts(v: ContactViews): Protected {
   const theirs = links.filter((a) => titled.has(a.person_id)).map((a) => a.organization_id)
   const emails = [...v.crm.people, ...v.lookup.people].filter((p) => titled.has(p.id)).flatMap((p) => p.emails)
   const known = theirs.flatMap((id) => organizations.get(id) ?? [])
+  const names = new Set(known.map((o) => organizationNameKey(o.name)).filter(Boolean))
   return {
     people: titled,
-    organizations: new Set(theirs),
+    // A second record of the same company counts as theirs: an add links by web address, beside one held by name alone.
+    organizations: new Set([...theirs, ...[...organizations.values()].filter((o) => names.has(organizationNameKey(o.name))).map((o) => o.id)]),
     domains: new Set([...known.map((o) => o.domain ?? ""), ...emails.map(domainFromEmail)].filter(Boolean)),
-    names: new Set(known.map((o) => organizationNameKey(o.name)).filter(Boolean)),
+    names,
   }
 }
 
@@ -269,6 +278,21 @@ export function reachesProtected(p: Protected, to: { company?: string; website?:
 
 export const bookkeeperRefusal = (id?: string) =>
   new WorkRefused(`That is the bookkeeper's contact, or their company's. Only the founder changes it, in the admin. ${NOTHING}`, "bookkeeper", id && loggableId(id))
+
+/** Every stored contact and link, with nothing filtered out: personal contacts and the Lookup included. */
+export interface StoredContacts {
+  people: Person[]
+  affiliations: Affiliation[]
+}
+
+/** Whether a stored contact holds the bookkeeper's title, on the contact or on a link. An ended link is a job they left. */
+export function bookkeeperStored({ people, affiliations }: StoredContacts): boolean {
+  return people.some((p) => !p.merged_into && isBookkeeperTitle(p.title)) || affiliations.some((a) => a.active !== false && isBookkeeperTitle(a.title))
+}
+
+/** The same words whoever holds the title, so nothing says it is a personal contact, or who. */
+export const bookkeeperHeld = () =>
+  new WorkRefused(`An assistant adds the bookkeeper's contact only while the CRM and the Lookup hold none, and there is one. The founder adds or changes it in the admin. ${NOTHING}`, "bookkeeper")
 
 // ── What a caller reads ──────────────────────────────────────────────────────────────────────────────────────────
 

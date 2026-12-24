@@ -95,7 +95,7 @@ export interface WorkDeps {
   /** The kill switch now (lib/agent/controls.ts readAgentControls). */
   controls: () => Promise<{ stopped: boolean; skills: Record<string, string> }>
   /** Ledger tasks created since a time (any requester; filtered here). */
-  recentTasks: (sinceIso: string) => Promise<{ requestedBy?: unknown; objective?: unknown; createdAt?: unknown }[]>
+  recentTasks: (sinceIso: string) => Promise<{ requestedBy?: unknown; objective?: unknown; createdAt?: unknown; state?: unknown }[]>
   /** CRM tasks with one field equal to a value, at most `limit`. */
   tasksWhere: (field: string, value: string, limit: number) => Promise<{ id: string; data: Record<string, unknown> }[]>
   /** Stores a message in full on the CRM (lib/core-model/messages-server.ts recordMessage). */
