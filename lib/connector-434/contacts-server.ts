@@ -92,9 +92,9 @@ const changedSince = (id: string) => new WorkRefused(`That contact has changed s
 const usable = (person: Person, purpose: "read" | "edit", viewer: VisibilityViewer) => canSee(person, viewer) && mayUse(person, purpose, viewer)
 
 /** Refuses an email another contact holds in the store: it stays theirs after it is taken off their record. */
-async function emailFree(deps: ContactDeps, caller: WorkCaller, address: string, own?: string): Promise<void> {
+async function emailFree(deps: ContactDeps, caller: WorkCaller, address: string, { own, bookkeeper }: { own?: string; bookkeeper?: boolean } = {}): Promise<void> {
   const holder = await deps.store.findPersonByEmail(address)
-  if (holder && holder.id !== own) throw duplicateRefusal(usable(holder, "read", viewerOf(caller)) ? { person: holder, inLookup: isInLookup(holder) } : null)
+  if (holder && holder.id !== own) throw duplicateRefusal(usable(holder, "read", viewerOf(caller)) ? { person: holder, inLookup: isInLookup(holder) } : null, bookkeeper)
 }
 
 /** The stored record read once more, just before the write: the view took seconds to build. */
@@ -254,8 +254,8 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
   if (reachesProtected(held, { company: c.company, website: c.website, emails: c.email ? [c.email] : [] })) throw bookkeeperRefusal()
 
   const same = duplicatesOf(v, c, viewer)
-  if (same.email) throw duplicateRefusal(same.email.usable ? same.email.found : null)
-  if (c.email) await emailFree(deps, caller, c.email)
+  if (same.email) throw duplicateRefusal(same.email.usable ? same.email.found : null, bookkeeper)
+  if (c.email) await emailFree(deps, caller, c.email, { bookkeeper })
   if (same.alike.length && !c.differentPerson) throw alikeRefusal(same.alike)
 
   // The company is decided before anything is written. With a site or a business address the arrival links it by that
@@ -302,6 +302,8 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
     if (c.company && organization && companiesNamed(v, c.company).some((o) => !o.domain && o.id !== organization.id)) notices.push("The CRM also holds a company of that name with no website on file, so there are now two. Tell the founder.")
     const other = !!c.company && !!company && company.toLowerCase() !== c.company.toLowerCase()
     if (other) notices.push(`Linked to ${company}, the company the CRM holds for that name or web address.`)
+    // The guard goes by the company they are linked to, so the name he gave is not covered until the record carries it.
+    if (other && bookkeeper) notices.push(`Only ${company} is protected as the bookkeeper's company, not the name he gave. Tell the founder: he renames it in the admin.`)
     return { id: person.id, added: true as const, name: person.name, company, ...(notices.length ? { notice: notices.join(" ") } : {}) }
   }, { alone: bookkeeper })
 }
@@ -347,7 +349,7 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
   for (const e of (c.emails ?? []).filter((x) => !person.emails.includes(x))) {
     const listed = duplicatesOf(v, { name: "", email: e }, viewer).email
     if (listed) throw duplicateRefusal(listed.usable ? listed.found : null)
-    await emailFree(deps, caller, e, person.id)
+    await emailFree(deps, caller, e, { own: person.id })
   }
   const { edit, fields } = contactEdit(v, person, c)
   if (!fields.length) return { id: person.id, changed: [], name: person.name, notice: "The contact already reads that way, so nothing was written." }

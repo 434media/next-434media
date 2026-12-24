@@ -1837,6 +1837,29 @@ test("add_contact: a first bookkeeper known by a personal address is linked to t
   assert.match(failed.notice!, /linking the company did not finish\. The founder links it in the admin\.$/)
 })
 
+test("add_contact: a bookkeeper the CRM already has without that title: the founder gives it, not update_contact", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  const p = await contact(store, "Bea C.", { emails: [BEA.email] })
+  await assert.rejects(adding(d, ME, BEA), refusedWith("duplicate", /belongs to Bea C\..*\. Only the founder gives them that title, in the admin\. Nothing was written\.$/))
+  // Known to the store alone, as an email taken off a record is.
+  const hidden = { ...d, contactViews: async (v: Parameters<ContactDeps["contactViews"]>[0], o: { fresh: boolean }) => { const r = await d.contactViews(v, o); return { ...r, crm: { ...r.crm, people: [] } } } }
+  await assert.rejects(adding(hidden, ME, BEA), refusedWith("duplicate", /Only the founder gives them that title/))
+  await removeContact(d, ME, { id: p.id, action: "remove", ...ARGS })
+  await assert.rejects(adding(d, ME, BEA), refusedWith("in-lookup", /action restore\. Only the founder then gives them that title, in the admin\./))
+  assert.equal(store.people.size, 1)
+})
+
+test("add_contact: a first bookkeeper linked to a company the CRM holds under another name: the reply says what is protected", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  await contact(store, "Cal Colleague", {}, { name: "tidyledgers.example", domain: "tidyledgers.example" })
+  const r = await adding(d, ME, BEA)
+  assert.equal(r.company, "tidyledgers.example")
+  assert.match(r.notice!, /Linked to tidyledgers\.example.*Only tidyledgers\.example is protected as the bookkeeper's company, not the name he gave\. Tell the founder/)
+  const other = new MemoryStore()
+  await contact(other, "Cal Colleague", {}, { name: "widgets.example", domain: "widgets.example" })
+  assert.ok(!/protected/.test((await adding(contactDeps(other), ME, { email: "ada@widgets.example", company: "Widget Works" })).notice!))
+})
+
 test("add_contact: a bookkeeper's contact needs an email and a company, and update_contact never gives that title", async () => {
   const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
   const free = await contact(store, "Fay Free")

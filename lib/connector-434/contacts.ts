@@ -434,13 +434,16 @@ export function duplicatesOf(v: ContactViews, add: { name: string; email?: strin
   }
 }
 
-/** Names the contact an email already belongs to. One in the Lookup comes with the offer to restore it. */
-export function duplicateRefusal(d: FoundContact | null): WorkRefused {
+/**
+ * Names the contact an email already belongs to. One in the Lookup comes with the offer to restore it. For a bookkeeper's
+ * add, `bookkeeper` says who gives that contact the title: update_contact never does.
+ */
+export function duplicateRefusal(d: FoundContact | null, bookkeeper = false): WorkRefused {
   if (!d) return new WorkRefused(`That email is already on file and cannot be used here. The founder can look it up on the admin's People page. ${NOTHING}`, "duplicate")
   const { person, inLookup } = d
   return inLookup
-    ? new WorkRefused(`That email belongs to ${person.name} (id ${person.id}), who was removed and is in the Lookup. Offer to restore them with remove_contact, action restore. ${NOTHING}`, "in-lookup", loggableId(person.id))
-    : new WorkRefused(`That email already belongs to ${person.name} (id ${person.id}). Change that contact with update_contact instead. ${NOTHING}`, "duplicate", loggableId(person.id))
+    ? new WorkRefused(`That email belongs to ${person.name} (id ${person.id}), who was removed and is in the Lookup. Offer to restore them with remove_contact, action restore.${bookkeeper ? " Only the founder then gives them that title, in the admin." : ""} ${NOTHING}`, "in-lookup", loggableId(person.id))
+    : new WorkRefused(`That email already belongs to ${person.name} (id ${person.id}). ${bookkeeper ? "Only the founder gives them that title, in the admin." : "Change that contact with update_contact instead."} ${NOTHING}`, "duplicate", loggableId(person.id))
 }
 
 export function alikeRefusal(alike: FoundContact[]): WorkRefused {
