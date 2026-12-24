@@ -1946,6 +1946,32 @@ test("contact tools: when part of the CRM cannot be read a write is refused, and
   assert.equal((await removeContact(missing("ICP cohorts could not be read"), ME, { id: p.id, action: "remove", ...ARGS })).already, false)
 })
 
+/** Someone the CRM knows only from an old lead row: in the view, with no stored record to look an email up on. */
+async function onlyOnOldLead(): Promise<CoreBundle> {
+  const made = await contact(new MemoryStore(), "Olga Oldlist", { emails: ["olga@old.example"], source: "lead", legacy_refs: [{ collection: "leads", id: "L1" }] } as unknown as Partial<NewPerson>)
+  const old = { ...made, id: "lead:L1", read_only: true } as CorePerson
+  return { people: [old], organizations: [], affiliations: [], activities: [] }
+}
+
+test("add_contact: an email held only by a contact on an old list is a duplicate, named, and nothing is written", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const d = contactDeps(store, db, {}, [await onlyOnOldLead()])
+  assert.equal(await store.findPersonByEmail("olga@old.example"), null, "the store alone would not find them")
+  const before = store.writes
+  await assert.rejects(adding(d, ME, { name: "Zed Other", email: "olga@old.example" }), refusedWith("duplicate", /Olga Oldlist \(id lead:L1\).*update_contact/))
+  assert.deepEqual([store.writes, store.people.size, ledger(db).length], [before, 0, 0])
+})
+
+test("update_contact: an email held only by a contact on an old list is a duplicate, named, and nothing is written", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"] })
+  const d = contactDeps(store, db, {}, [await onlyOnOldLead()])
+  const { contact: c } = await whole(d, p.id)
+  const before = store.writes
+  await assert.rejects(updateContact(d, ME, { id: p.id, revision: c.revision, emails: ["ada@widgets.example", "olga@old.example"], ...ARGS }), refusedWith("duplicate", /Olga Oldlist \(id lead:L1\)/))
+  assert.deepEqual([store.writes, store.people.get(p.id)!.emails, ledger(db).length], [before, ["ada@widgets.example"], 0])
+})
+
 test("contact tools: Stop all pressed while the CRM is being read stops the write; nothing is on the ledger", async () => {
   const store = new MemoryStore(), db = new MemoryAgentDb()
   const p = await contact(store, "Ada Example")

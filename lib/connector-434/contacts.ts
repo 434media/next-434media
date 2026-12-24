@@ -211,7 +211,7 @@ export const notFound = () => new WorkRefused(`No business contact has that id. 
 
 /** The id as the log and the ledger may hold it: an id's characters only, never an address. */
 export function loggableId(id: string): string | undefined {
-  return /^[A-Za-z0-9][A-Za-z0-9_.:~-]{0,179}$/.test(id) ? id : undefined
+  return id.length <= 180 && /^[A-Za-z0-9][A-Za-z0-9_.:~-]*$/.test(id) ? id : undefined
 }
 
 const linksIn = (v: ContactViews): Affiliation[] => [...v.crm.affiliations, ...v.lookup.affiliations]
