@@ -14,6 +14,7 @@
  */
 import { authorizeAdminSignIn } from "../auth"
 import { founderEmails } from "../founder-guard"
+import { parseConnectorCallers } from "../owned-meta-oauth"
 import { isConnectorOwner, permittedSkills, readRosterEntry } from "./permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "./skills"
 import { CLOSE_ANY_ROLES, SLACK_VIA } from "./work"
@@ -90,16 +91,9 @@ export async function personOf(base: Caller434): Promise<Person> {
   }
 }
 
-/** The addresses in `CONNECTOR_434_CALLERS`, with the MCP sign-in's own rules (lib/owned-meta-oauth.ts); [] if unreadable. */
+/** The addresses in `CONNECTOR_434_CALLERS`, read as the MCP sign-in reads it (parseConnectorCallers); [] if refused. */
 export function connectorCallerEmails(env: Record<string, string | undefined> = process.env): string[] {
-  try {
-    const raw = JSON.parse(env.CONNECTOR_434_CALLERS || "null")
-    if (!Array.isArray(raw) || !raw.length || raw.length > 8) return []
-    if (!raw.every((x) => x && typeof x.subject === "string" && x.subject.length > 3 && typeof x.email === "string" && /^[^\s@]+@434media\.com$/i.test(x.email) && Object.keys(x).length === 2)) return []
-    return raw.map((x: { email: string }) => x.email.toLowerCase())
-  } catch {
-    return []
-  }
+  return parseConnectorCallers(env.CONNECTOR_434_CALLERS)?.map((x) => x.email) ?? []
 }
 
 export type SlackPerson =

@@ -13,7 +13,8 @@ import type { AdminRole } from "./auth"
  *  3. `azp` (and `client_id`, if present) equals the configured client id, or, for a connector configured with a client
  *     list (the 434 connector: one client per assistant vendor; founder, 2026-11-30, "approve A, B and C"), one of them;
  *  4. capabilities only from the space-delimited `scope` claim (owned-meta:read|write|publish); none → refused;
- *  5. identity only from the exact `sub` in the configured caller map — never from an email claim;
+ *  5. identity only from the exact `sub` in the configured caller map — never from an email claim; a `slack-only:` `sub`
+ *     is refused before the map is read, because that entry opens Slack only (Connector SOP §3, "The Slack-only path");
  *  6. the mapped email then passes the existing admin gate (authorizeAdminSignIn) and must hold a send-capable
  *     role, exactly like the admin publisher route.
  * Implemented with node:crypto rather than jose so no dependency is added; the checks match the pilot's
@@ -73,6 +74,7 @@ export async function verifyConnectorToken(token: string | undefined, deps: OAut
   const accepted: readonly string[] = deps.scopes ?? CONNECTOR_SCOPES
   const scopes = [...new Set(typeof payload.scope === "string" ? payload.scope.split(" ").filter(s => accepted.includes(s)) : [])]
   if (!scopes.length) return refuse("scope")
+  if (isSlackOnlySubject(payload.sub)) return refuse("slack_only_subject")
   const caller = c.callers.find(x => x.subject === payload.sub)
   if (!caller) return refuse("subject_not_mapped")
   const gate = await deps.authorize(caller.email)
@@ -103,6 +105,27 @@ export function parseClientList(raw: string | undefined): ConnectorClient[] | nu
   return out
 }
 
+/** The most people a connector's caller list may name, the founder included. */
+export const MAX_CONNECTOR_CALLERS = 8
+
+/** A Slack-only person's placeholder in a caller list, `slack-only:<name>`. It is not an Auth0 subject and never signs in. */
+export const isSlackOnlySubject = (subject: string): boolean => /^slack-only:/i.test(subject)
+
+/**
+ * The one reader of a connector's caller list (`<prefix>_CALLERS`): the MCP sign-in below and Polí's Slack route
+ * (lib/connector-434/dispatch.ts connectorCallerEmails) both use it, so a list one of them refuses, both refuse. A JSON
+ * array of 1 to MAX_CONNECTOR_CALLERS entries, each exactly `{ subject, email }` with a 434media.com address; no subject
+ * twice. Null when any entry is wrong: a list is taken whole or not at all.
+ */
+export function parseConnectorCallers(raw: string | undefined): ConnectorCaller[] | null {
+  let list: unknown
+  try { list = JSON.parse(raw || "null") } catch { return null }
+  if (!Array.isArray(list) || !list.length || list.length > MAX_CONNECTOR_CALLERS) return null
+  if (!list.every(x => x && typeof x.subject === "string" && x.subject.length > 3 && typeof x.email === "string" && /^[^\s@]+@434media\.com$/i.test(x.email) && Object.keys(x).length === 2)) return null
+  if (new Set(list.map(x => x.subject)).size !== list.length) return null
+  return list.map(x => ({ subject: x.subject, email: x.email.toLowerCase() }))
+}
+
 /**
  * Strict, fail-closed configuration. Returns null with problem names (never values) when incomplete. With `multiClient`
  * (the 434 connector), `<prefix>_CLIENT_ID` may be a client list (parseClientList); otherwise it is one id.
@@ -116,13 +139,9 @@ export function loadConnectorConfig(env: Record<string, string | undefined>, pre
   const clients = opts.multiClient ? parseClientList(clientId) : null
   if (opts.multiClient ? !clients : !clientId || !CLIENT_ID_SHAPE.test(clientId)) problems.push(`${prefix}_CLIENT_ID`)
   if (!https(jwksUrl) || issuer && https(issuer) && new URL(jwksUrl!).origin !== new URL(issuer).origin) problems.push(`${prefix}_JWKS_URL`)
-  let callers: ConnectorCaller[] = []
-  try {
-    const raw = JSON.parse(env[`${prefix}_CALLERS`] || "null")
-    if (!Array.isArray(raw) || !raw.length || raw.length > 8 || !raw.every(x => x && typeof x.subject === "string" && x.subject.length > 3 && typeof x.email === "string" && /^[^\s@]+@434media\.com$/i.test(x.email) && Object.keys(x).length === 2) || new Set(raw.map(x => x.subject)).size !== raw.length) throw new Error()
-    callers = raw.map(x => ({ subject: x.subject, email: x.email.toLowerCase() }))
-  } catch { problems.push(`${prefix}_CALLERS`) }
-  return problems.length ? { config: null, problems } : { config: { issuer: issuer!, audience: audience!, clientId: clients ? clients[0].id : clientId!, ...(clients ? { clients } : {}), jwksUrl: jwksUrl!, callers }, problems }
+  const callers = parseConnectorCallers(env[`${prefix}_CALLERS`])
+  if (!callers) problems.push(`${prefix}_CALLERS`)
+  return problems.length ? { config: null, problems } : { config: { issuer: issuer!, audience: audience!, clientId: clients ? clients[0].id : clientId!, ...(clients ? { clients } : {}), jwksUrl: jwksUrl!, callers: callers! }, problems }
 }
 
 /**

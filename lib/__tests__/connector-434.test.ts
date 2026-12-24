@@ -4,13 +4,14 @@
  * skill permissions from the roster, the per-caller tool list and the read-only 434 context. No network, no Firestore.
  */
 import { test } from "node:test"
+import { createMcpHandler } from "mcp-handler"
 import assert from "node:assert/strict"
 import { founderRowKeys } from "../founder-rows"
 import { existsSync, readFileSync } from "node:fs"
 import { generateKeyPairSync, sign as rsaSign } from "node:crypto"
-import { loadConnectorConfig, verifyConnectorToken, type OAuthDeps } from "../owned-meta-oauth"
+import { MAX_CONNECTOR_CALLERS, loadConnectorConfig, parseConnectorCallers, verifyConnectorToken, type OAuthDeps } from "../owned-meta-oauth"
 import { isConnectorOwner, permittedSkills, skillPermission } from "../connector-434/permissions"
-import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_SCOPE, CONNECTOR_434_SCOPES_SUPPORTED, CONTEXT_TOOL, callerOf, toolsFor } from "../connector-434/tools"
+import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_HANDLER_OPTIONS, CONNECTOR_434_SCOPE, CONNECTOR_434_SCOPES_SUPPORTED, CONTEXT_TOOL, callerOf, toolsFor } from "../connector-434/tools"
 import { brandVoiceOf, build434Context, contextProblems } from "../connector-434/context"
 import { BRAND_RECORDS } from "../brand-records"
 import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
@@ -32,7 +33,7 @@ import { FOUNDER_SIGNOFF, draftFlags, draftRuleProblem, endsWithFounderSignoff, 
 import { HAND_OBJECTIVE, SLACK_VIA, TASK_BRANDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkUpdate, checkWebLinks, sha256, taskDetailRow, taskToolsOffered } from "../connector-434/work"
 import { handTaskToTeammate, undoConnectorTaskEdit, updateConnectorTask } from "../connector-434/work-server"
 import { TASK_TOOLS, WORK_TOOLS_AT_FLOOR } from "../connector-434/tools"
-import { logCall } from "../connector-434/dispatch"
+import { connectorCallerEmails, logCall } from "../connector-434/dispatch"
 import { HIDDEN_PERSON_LABEL, NextOwnerRefused, checkNextOwnerInput, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner } from "../next-owner"
 import { AskRefused, undoTaskEdit } from "../ask/edits"
 
@@ -88,6 +89,67 @@ test("settings: the connector reads its own CONNECTOR_434_* names and fails clos
   const publisherOnly = Object.fromEntries(Object.entries(env).map(([k, v]) => [k.replace("CONNECTOR_434", "OWNED_META_CONNECTOR"), v]))
   assert.equal(loadConnectorConfig(publisherOnly, CONNECTOR_434_ENV_PREFIX).config, null)
   assert.ok(loadConnectorConfig(publisherOnly).config)
+})
+
+test("slack-only (TSK-151): a placeholder subject never signs in, even when the list holds it", async () => {
+  const callers = [{ subject: SUB, email: "staff@434media.com" }, { subject: "slack-only:sample", email: "sample@434media.com" }, { subject: "Slack-Only:typed", email: "typed@434media.com" }]
+  const config = { issuer: ISSUER, audience: AUDIENCE, clientId: CLIENT, jwksUrl: `${ISSUER}.well-known/jwks.json`, callers }
+  for (const sub of ["slack-only:sample", "Slack-Only:typed", "slack-only:nobody"]) {
+    const asked: string[] = []
+    const { d, refused } = deps({ config, authorize: async (e) => { asked.push(e); return { authorized: true, role: "crm_only" } } })
+    assert.equal(await verifyConnectorToken(jwt({ ...good, sub }), d), undefined, sub)
+    assert.deepEqual([refused, asked], [["slack_only_subject"], []], "refused before the roster is read")
+  }
+  // The person beside them on the same list still signs in.
+  assert.ok(await verifyConnectorToken(jwt(good), deps({ config }).d))
+})
+
+test("caller list (TSK-151): the MCP sign-in and Slack read it with one parser, so what one refuses, both refuse", () => {
+  const env = (raw?: string) => ({
+    CONNECTOR_434_ISSUER: ISSUER, CONNECTOR_434_AUDIENCE: AUDIENCE, CONNECTOR_434_CLIENT_ID: CLIENT,
+    CONNECTOR_434_JWKS_URL: `${ISSUER}.well-known/jwks.json`, ...(raw === undefined ? {} : { CONNECTOR_434_CALLERS: raw }),
+  })
+  const person = (n: number, over: Record<string, unknown> = {}) => ({ subject: `slack-only:p${n}`, email: `P${n}@434media.com`, ...over })
+  const list = (n: number) => Array.from({ length: n }, (_, i) => person(i))
+  for (const good of [list(1), list(MAX_CONNECTOR_CALLERS), [{ subject: SUB, email: "Staff@434media.com" }, person(1)]]) {
+    const emails = good.map((x) => x.email.toLowerCase())
+    assert.deepEqual(loadConnectorConfig(env(JSON.stringify(good)), CONNECTOR_434_ENV_PREFIX).config?.callers.map((x) => x.email), emails)
+    assert.deepEqual(connectorCallerEmails(env(JSON.stringify(good))), emails)
+  }
+  assert.equal(MAX_CONNECTOR_CALLERS, 8)
+  const bad: [string, string | undefined][] = [
+    ["unset", undefined], ["empty", ""], ["not JSON", "{"], ["not a list", JSON.stringify(person(1))], ["nobody", "[]"],
+    ["a ninth", JSON.stringify(list(9))], ["a subject twice", JSON.stringify([person(1), person(1, { email: "p2@434media.com" })])],
+    ["another domain", JSON.stringify([person(1, { email: "p1@example.com" })])], ["an extra field", JSON.stringify([person(1, { role: "admin" })])],
+    ["no subject", JSON.stringify([{ email: "p1@434media.com" }])], ["a null subject", JSON.stringify([person(1, { subject: null })])], ["an empty entry", "[null]"],
+  ]
+  for (const [why, raw] of bad) {
+    assert.equal(parseConnectorCallers(raw), null, why)
+    assert.deepEqual(loadConnectorConfig(env(raw), CONNECTOR_434_ENV_PREFIX), { config: null, problems: ["CONNECTOR_434_CALLERS"] }, why)
+    assert.deepEqual(connectorCallerEmails(env(raw)), [], why)
+  }
+})
+
+test("a request to be told when the tool list changes ends at once, and the tools still answer (TSK-151)", async () => {
+  const version = "2026-07-28"
+  const handler = createMcpHandler((server) => { server.registerTool("ping", { description: "x" }, async () => ({ content: [{ type: "text", text: "ok" }] })) }, CONNECTOR_434_HANDLER_OPTIONS)
+  const call = async (method: string, params: Record<string, unknown>, extra: Record<string, string> = {}) => {
+    const _meta = { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": { name: "test", version: "1" }, "io.modelcontextprotocol/clientCapabilities": {} }
+    const res = await handler(new Request("http://localhost/api/434/mcp", {
+      method: "POST", headers: { "content-type": "application/json", accept: "application/json, text/event-stream", "mcp-protocol-version": version, "mcp-method": method, ...extra },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params: { ...params, _meta } }),
+    }))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const held = new Promise<string>((ok) => { timer = setTimeout(() => ok("HELD OPEN"), 3_000) })
+    const body = await Promise.race([res.text(), held])
+    clearTimeout(timer)
+    return body
+  }
+  assert.notEqual(await call("subscriptions/listen", { notifications: { toolsListChanged: true } }), "HELD OPEN")
+  assert.match(await call("tools/list", {}), /"ping"/)
+  assert.match(await call("tools/call", { name: "ping", arguments: {} }, { "mcp-name": "ping" }), /"ok"/)
+  // The route is what passes the option; without it this proves nothing.
+  assert.match(readFileSync("app/api/434/mcp/route.ts", "utf8"), /\}, CONNECTOR_434_HANDLER_OPTIONS\)\n\}/)
 })
 
 test("permissions: skill:<name> entries in the existing roster array, least privilege", () => {
