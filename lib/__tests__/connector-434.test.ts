@@ -1827,13 +1827,13 @@ test("add_contact: the first bookkeeper's contact is added, and the guard protec
 test("add_contact: a first bookkeeper known by a personal address is linked to the company by name, and it is protected", async () => {
   const store = new MemoryStore(), d = contactDeps(store)
   const colleague = await contact(store, "Cal Colleague", {}, { name: "Tidy Ledgers" })
-  const r = await adding(d, ME, { ...BEA, email: "bea.counter@gmail.com" })
+  const r = await adding(d, ME, { ...BEA, email: "x@gmail.com" })
   assert.deepEqual([r.company, r.notice, [...store.orgs.values()].length], ["Tidy Ledgers", undefined, 1])
   await assert.rejects(removeContact(d, ME, { id: colleague.id, action: "remove", ...ARGS }), refusedWith("bookkeeper"))
   // When the link does not finish, the reply does not send them to a tool that would refuse it.
   const down = async () => { throw new Error("down") }
   const other = new MemoryStore()
-  const failed = await adding(contactDeps(Object.assign(other, { createOrganization: down })), ME, { ...BEA, email: "bea.counter@gmail.com" })
+  const failed = await adding(contactDeps(Object.assign(other, { createOrganization: down })), ME, { ...BEA, email: "x@gmail.com" })
   assert.match(failed.notice!, /linking the company did not finish\. The founder links it in the admin\.$/)
 })
 
