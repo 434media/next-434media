@@ -39,6 +39,8 @@ export interface EditContext {
   viewer: VisibilityViewer
   /** Who is editing, for the Activity and `added_by`. */
   actor: string
+  /** The assistant that carried out a person's request (TSK-116's connector edit), named on every history entry. */
+  assistant?: string
   cohorts: CohortLike[]
   now?: () => string
 }
@@ -107,7 +109,7 @@ async function logEdit(
     contact: target.person ? { name: target.person.name, email: target.person.emails[0] } : { company: target.organization?.name },
     person_id: target.person?.id,
     organization_id: target.organization?.id,
-    summary,
+    summary: ctx.assistant ? `${summary} (by an assistant: ${ctx.assistant})` : summary,
     // Firestore refuses `undefined`; a missing value is kept as null.
     change: changes.map((c) => ({ ...c, before: c.before ?? null, after: c.after ?? null })),
     visibility: record ? effectiveVisibility(record) : "business",

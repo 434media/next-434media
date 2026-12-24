@@ -50,8 +50,9 @@ import {
   CLOSE_OBJECTIVE, CREATE_OBJECTIVE, NOTE_OBJECTIVE, SLACK_VIA, checkNote, noteComment, noteRefusal, provenance, type AddNoteInput, type Via, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskPage, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour, TASK_READ_CAP,
   type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskPage, type SaveDraftInput,
+  CONTACT_TOOLS_FLOOR, HOUR_MS, contactToolsOffered,
   CONNECTOR_TASK_FIELDS, CREATE_TASK_TOOL_INPUTS, HAND_OBJECTIVE, HAND_TASK_FIELDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkHandOff, checkNextOwnerFilter, checkUndo, checkUpdate, deferredCount,
-  OPEN, descriptionHashOf, handComment, handRefusal, isListedFor, matchesNextOwner, taskDetailRow, taskToolsOffered, updateNoteComment, updateRefusal, usesTaskToolInputs,
+  descriptionHashOf, handComment, handRefusal, isListedFor, matchesNextOwner, taskDetailRow, taskToolsOffered, updateNoteComment, updateRefusal, usesTaskToolInputs,
   type HandOffInput, type NextOwnerFilter, type OpenTaskRow, type TaskDetailRow, type UndoEditInput, type UpdateTaskInput,
 } from "./work"
 import { CRM_COLLECTIONS } from "../../types/crm-types"
@@ -127,38 +128,50 @@ export interface WorkDeps {
   founderRowKeys?: () => Promise<FounderRowKeys>
 }
 
+/** The start of the hour the limits count over. */
+export const hourBefore = (now: string): string => new Date(Date.parse(now) - HOUR_MS).toISOString()
+
 /** Whether the caller is the founder, whose drafts and sends carry his sign-off. */
 const isFounder = (caller: WorkCaller) => caller.actor === "founder"
 
-/** Refused below TASK_TOOLS_FLOOR: the tool or input is not offered under an SOP that does not document it (review H3). */
-const notOffered = (published: string | null) =>
-  new WorkRefused(`That tool or input comes with Chief of Staff ${TASK_TOOLS_FLOOR}; the published version is ${published ?? "unreadable"}. Nothing was written.`, "not-offered")
+/** Refused below a floor: the tool or input is not offered under an SOP that does not document it (review H3). */
+const notOffered = (published: string | null, floor: string = TASK_TOOLS_FLOOR) =>
+  new WorkRefused(`That tool or input comes with Chief of Staff ${floor}; the published version is ${published ?? "unreadable"}. Nothing was written.`, "not-offered")
 
-/**
- * Every write's checks, in order: the version (or Slack's provenance), the floor for the task tools and their inputs,
- * the switch (Stop all, Chief of Staff off) unless `obeySwitch` is false (an Undo), and the hourly limit.
- */
-async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string, opts: { floor?: boolean; obeySwitch?: boolean } = {}): Promise<string> {
+/** Which floor a call is held to: true for the task tools and their inputs, "contacts" for the contact tools. */
+type Floor = boolean | "contacts"
+
+/** The version (or Slack's provenance), then the floor. The part of `gate` a read of the contact tools also passes. */
+export async function versionGate(deps: Pick<WorkDeps, "publishedVersion">, caller: WorkCaller, skillVersion: string, floor: Floor = false): Promise<void> {
+  const [offered, from] = floor === "contacts" ? [contactToolsOffered, CONTACT_TOOLS_FLOOR] : [taskToolsOffered, TASK_TOOLS_FLOOR]
   if (skillVersion === SLACK_VIA) {
     // Only the Slack route's caller may write under the Slack provenance; skillVersionOf never returns it otherwise.
     if (caller.via !== SLACK_VIA) throw new WorkRefused("That provenance is for Slack commands only. Nothing was written.", "sop-not-loaded")
-    // Slack has no SOP version to hold a floor against, so it gets none of the task tools or their inputs.
-    if (opts.floor) throw notOffered(null)
+    // Slack has no SOP version to hold a floor against, so it gets none of the tools or inputs behind one.
+    if (floor) throw notOffered(null, from)
   } else {
     const published = await deps.publishedVersion().catch(() => null)
     const stale = versionRefusal(skillVersion, published)
     if (stale) throw stale
-    if (opts.floor && !taskToolsOffered(published)) throw notOffered(published)
+    if (floor && !offered(published)) throw notOffered(published, from)
   }
+}
+
+/** The hourly write limit's refusal, in one place for `gate` and the contact tools' own count. */
+export const writeLimit = () => new WorkRefused(`You have made ${WRITES_PER_HOUR} writes in the last hour, the limit. Try again later.`, "rate-limited")
+
+/**
+ * Every write's checks, in order: the version (or Slack's provenance), the floor for the tools and inputs behind one,
+ * the switch (Stop all, Chief of Staff off) unless `obeySwitch` is false (an Undo), and the hourly limit.
+ */
+export async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: string, opts: { floor?: Floor; obeySwitch?: boolean } = {}): Promise<string> {
+  await versionGate(deps, caller, skillVersion, opts.floor)
   if (opts.obeySwitch !== false) {
     const off = workAllowed(await deps.controls())
     if (off) throw off
   }
   const now = deps.now()
-  const since = new Date(Date.parse(now) - 60 * 60 * 1000).toISOString()
-  if (writesInLastHour(await deps.recentTasks(since), caller.actor, now) >= WRITES_PER_HOUR) {
-    throw new WorkRefused(`You have made ${WRITES_PER_HOUR} writes in the last hour, the limit. Try again later.`, "rate-limited")
-  }
+  if (writesInLastHour(await deps.recentTasks(hourBefore(now)), caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
   return now
 }
 
@@ -182,7 +195,7 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
 export type MyOpenTasks = { can_send: boolean; read_capped?: true; deferred: number } & Omit<OpenTaskPage, "tasks"> & { tasks: (OpenTaskRow | TaskDetailRow)[] }
 
 /** The caller as the next-owner rules see them: the founder alone reads a private Person's name. */
-const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (caller.role ?? null) as VisibilityViewer["role"], founder: caller.actor === "founder" })
+export const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (caller.role ?? null) as VisibilityViewer["role"], founder: caller.actor === "founder" })
 
 /**
  * my_open_tasks: the caller's own open tasks (for the founder, also his To do's Polí and security rows), a page at a time
@@ -466,8 +479,8 @@ export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEma
 
 // ── The task tools (To do hand-off fix; the founder's "Approve", 2026-12-14) ─────────────────────────────────────
 
-/** The task tools are not offered in Slack (plan 2b): a Slack caller is refused before anything is read. */
-function notInSlack(caller: WorkCaller): void {
+/** The task tools and the contact tools are not offered in Slack (plan 2b): a Slack caller is refused before anything is read. */
+export function notInSlack(caller: WorkCaller): void {
   if (caller.via === SLACK_VIA) throw new WorkRefused("That tool is not offered in Slack. Nothing was written.", "not-in-slack")
 }
 

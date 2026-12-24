@@ -176,7 +176,7 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
   // again changes nothing.
   for (const link of ended) await store.updateAffiliation(link.id, { active: false })
   await logEdit(store, input.kind, record, at, input.actor, `Moved to the Lookup: ${REASON_WORDS[input.reason]}`, [
-    { field: "archived", before: null, after: { reason: input.reason, via: input.via, run_id: input.run_id ?? null, ended_links: ended.length } },
+    { field: "archived", before: null, after: { reason: input.reason, via: input.via, run_id: input.run_id ?? null, ...(input.assistant ? { assistant: input.assistant } : {}), ended_links: ended.length } },
   ])
   return mark
 }

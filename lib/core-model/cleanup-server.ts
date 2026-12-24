@@ -125,6 +125,16 @@ export async function freshCoreView(): Promise<BuiltCoreView> {
   invalidateCoreView()
   return getCoreView()
 }
+
+/**
+ * The CRM and the Lookup from one read, each as this viewer may see it, with what could not be read. For a caller that
+ * needs both at once (the connector's contact tools): the unfiltered view stays in here.
+ */
+export async function crmAndLookupFor(viewer: Viewer, opts: { fresh: boolean }): Promise<{ crm: BuiltCoreView; lookup: BuiltCoreView; warnings: string[] }> {
+  const whole = opts.fresh ? await freshCoreView() : await getCoreView()
+  return { crm: filterViewFor(whole, viewer), lookup: lookupViewFor(whole, viewer), warnings: whole.warnings }
+}
+
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
 /**
