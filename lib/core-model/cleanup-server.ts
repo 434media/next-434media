@@ -125,6 +125,26 @@ export async function freshCoreView(): Promise<BuiltCoreView> {
   invalidateCoreView()
   return getCoreView()
 }
+
+/**
+ * Reads the leads and the clients again, so the view built next holds no copy of its own 30-second lists, and names the
+ * ones that could not be read. An over-quota client read counts as one: elsewhere it comes back as an empty list.
+ */
+async function refreshOldLists(): Promise<string[]> {
+  const [leads, clients] = await Promise.allSettled([getLeads({ fresh: true }), getClients({ fresh: true, strict: true })])
+  return [...(leads.status === "rejected" ? ["Leads could not be read"] : []), ...(clients.status === "rejected" ? ["Clients could not be read"] : [])]
+}
+
+/**
+ * The CRM and the Lookup from one read, each as this viewer may see it, with what could not be read. For a caller that
+ * needs both at once (the connector's contact tools): the unfiltered view stays in here.
+ */
+export async function crmAndLookupFor(viewer: Viewer, opts: { fresh: boolean }): Promise<{ crm: BuiltCoreView; lookup: BuiltCoreView; warnings: string[] }> {
+  const missed = opts.fresh ? await refreshOldLists() : []
+  const whole = opts.fresh ? await freshCoreView() : await getCoreView()
+  return { crm: filterViewFor(whole, viewer), lookup: lookupViewFor(whole, viewer), warnings: [...new Set([...whole.warnings, ...missed])] }
+}
+
 const lower = (v: unknown) => (typeof v === "string" ? v.trim().toLowerCase() : "")
 
 /**

@@ -28,6 +28,11 @@
  * at least TASK_TOOLS_FLOOR, so the version is read once per request for a holder of the skill. Below it the old tools
  * pass unknown inputs through, so the server refuses a new input by name rather than dropping it unseen.
  *
+ * The contact tools (`read_contact`, `add_contact`, `update_contact`, `remove_contact`; TSK-116, the founder's
+ * "Approve", 2026-12-24) are registered for his own sign-in only, while the published Chief of Staff is at least
+ * CONTACT_TOOLS_FLOOR (lib/connector-434/contacts-server.ts). Logged by record id and outcome, never a name, an address
+ * or what was searched for.
+ *
  * Refuses every call outside Production, and in Production until its `CONNECTOR_434_*` settings exist. They were set
  * once agent hardening SEC-1 to SEC-5 closed (2026-11-18).
  */
@@ -40,7 +45,9 @@ import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_HANDLER_OPTIONS, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { catalogCommit, logCall, personOf, readCatalog, type Person } from "@/lib/connector-434/dispatch"
-import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, taskToolsOffered } from "@/lib/connector-434/work"
+import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, contactToolsOffered, taskToolsOffered } from "@/lib/connector-434/work"
+import { addContact, liveContactDeps, readContact, removeContact, updateContact } from "@/lib/connector-434/contacts-server"
+import { CONTACT_ACTIONS, loggableId } from "@/lib/connector-434/contacts"
 import { ASSISTANT_IDS } from "@/lib/next-owner"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
@@ -148,7 +155,7 @@ async function work<T>(tool: string, p: Person, fn: (w: WorkCaller) => Promise<T
     return text(result)
   } catch (error) {
     if (error instanceof WorkRefused) {
-      log(tool, p.caller, { refused: error.code }, assistant)
+      log(tool, p.caller, { refused: error.code, ...(error.record ? { id: error.record } : {}) }, assistant)
       return text({ error: error.message, code: error.code }, true)
     }
     console.error(`[connector-434] ${tool} failed:`, error instanceof Error ? error.message : error)
@@ -301,14 +308,18 @@ function shapeOf<S extends z.ZodRawShape, E extends z.ZodRawShape>(taskTools: bo
   return (taskTools ? z.object({ ...shape, ...extra }) : z.object(shape).loose()) as unknown as z.ZodObject<S & E>
 }
 
+/** What a contact call logs: the record's id and the outcome, and nothing else about the person. */
+const contactLogged = (id: string, outcome: string) => ({ ...(loggableId(id) ? { id } : {}), outcome })
+
 /** One MCP server for one caller, holding only that caller's tools. */
 async function serverFor(p: Person) {
   const published = publishedVersionOnce()
   // The task tools come with the Chief of Staff version that documents them (review H3): read once, for a holder only.
   const taskTools = p.caller.skills.includes(WORK_SKILL) ? taskToolsOffered(await published()) : false
   const founder = p.work?.actor === "founder"
+  const contactTools = founder && p.caller.skills.includes(WORK_SKILL) ? contactToolsOffered(await published()) : false
   return createMcpHandler((server) => {
-    for (const tool of connectorToolsFor(p.caller, p.servable, { taskTools, founder })) {
+    for (const tool of connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools })) {
       const meta = { title: tool.title, description: tool.description, annotations: annotations(tool) }
       if (tool.name === CONTEXT_TOOL.name) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
@@ -428,6 +439,61 @@ async function serverFor(p: Person) {
             assistant: ASSISTANT_ARG,
           }),
         }, async (args) => work(tool.name, p, async (w) => handTaskToTeammate(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, fields: r.changes.map((c) => c.field) }), args.assistant))
+      } else if (tool.name === "read_contact") {
+        // The contact tools are strict too: consent, stage, source, country or any other field is refused by name.
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            id: z.string().optional().describe("One contact, by the id a search or the CRM gave."),
+            query: z.string().optional().describe("Words from a name, email, title or company, or at least four digits of a phone. Give id or query, not both."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => readContact(await liveContactDeps(published), w, args),
+          (r) => ("contact" in r ? contactLogged(r.contact.id, "read") : { outcome: "searched", matched: r.matched }), args.assistant))
+      } else if (tool.name === "add_contact") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            name: z.string().describe("The person's full name."),
+            email: z.string().optional(),
+            phone: z.string().optional(),
+            title: z.string().optional().describe("Their job title."),
+            company: z.string().optional().describe("Their company's name."),
+            company_website: z.string().optional().describe("The company's own site, e.g. example.com. Give it when the name alone could mean more than one company."),
+            different_person: z.boolean().optional().describe("true only after possible-duplicate, when the founder says it is someone else."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => addContact(await liveContactDeps(published), w, args), (r) => contactLogged(r.id, "added"), args.assistant))
+      } else if (tool.name === "update_contact") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            id: z.string().describe("The contact's id, from read_contact."),
+            revision: z.string().describe("The revision read_contact returned."),
+            name: z.string().optional(),
+            emails: z.array(z.string()).optional().describe("The full list, the main one first. It replaces the old list."),
+            phones: z.array(z.string()).optional().describe("The full list. It replaces the old list."),
+            title: z.string().optional().describe("Their job title, or \"\" to clear it."),
+            company: z.string().optional().describe("Their company's name, or \"\" to remove it. A new one replaces the old one."),
+            company_website: z.string().optional().describe("With company: its own site, e.g. example.com."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => updateContact(await liveContactDeps(published), w, args),
+          (r) => ({ ...contactLogged(r.id, r.changed.length ? "updated" : "no-change"), fields: r.changed }), args.assistant))
+      } else if (tool.name === "remove_contact") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            id: z.string().describe("The contact's id, from read_contact."),
+            action: z.enum(CONTACT_ACTIONS).describe("remove (into the Lookup) or restore (back to the CRM)."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => removeContact(await liveContactDeps(published), w, args),
+          (r) => contactLogged(r.id, r.already ? `already-${r.action}d` : `${r.action}d`), args.assistant))
       } else if (tool.name === "log_email") {
         server.registerTool(tool.name, {
           ...meta,

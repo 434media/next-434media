@@ -247,3 +247,24 @@ test("a run moves once: a second click, or one while a batch runs, is refused", 
   await instance().undoCleanupBatch(run.id, ACTOR, VIEWER)
   await assert.rejects(instance().moveCleanupBatch(run.id, ACTOR, VIEWER), /This run is undone/)
 })
+
+test("the connector's fresh view (TSK-116) reads the leads and clients again, and says when one could not be read", async () => {
+  const db = seed()
+  const s = instance()
+  const phones = async (fresh: boolean) => (await s.crmAndLookupFor(VIEWER, { fresh })).crm.people.find((p) => p.name === "Pim Placeholder")?.phones
+  assert.deepEqual(await phones(true), ["210-555-0142"])
+  // Another server instance changes the row: this one's 30-second lists still hold the old number.
+  db.docs.set("crm_clients/c1", { ...structuredClone(ROWS.c1), phone: "210-555-0143" })
+  assert.deepEqual(await phones(false), ["210-555-0142"])
+  assert.deepEqual(await phones(true), ["210-555-0143"])
+
+  // Over quota, the client list reads as empty everywhere else; here it is named, so a contact write is refused.
+  const collection = db.collection
+  db.collection = function (this: MemoryFirestore, path: string) {
+    const c = collection.call(this, path)
+    return path === "crm_clients" ? Object.assign(Object.create(c), { get: async () => { throw Object.assign(new Error("Quota exceeded"), { code: 8 }) } }) : c
+  } as typeof db.collection
+  const over = await s.crmAndLookupFor(VIEWER, { fresh: true })
+  assert.deepEqual([over.warnings, await s.getClients({ fresh: true })], [["Clients could not be read"], []])
+  await assert.rejects(s.getClients({ fresh: true, strict: true }))
+})

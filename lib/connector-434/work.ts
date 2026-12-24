@@ -55,7 +55,17 @@ export const LOGGED_OBJECTIVE = "connector-log-email"
 export const NOTE_OBJECTIVE = "connector-add-note"
 export const UPDATE_OBJECTIVE = "connector-update-task"
 export const HAND_OBJECTIVE = "connector-hand-task"
-export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE, NOTE_OBJECTIVE, UPDATE_OBJECTIVE, HAND_OBJECTIVE] as const
+/** The contact tools' objectives (TSK-116). Remove and restore are apart, because only removes have a limit of their own. */
+export const ADD_CONTACT_OBJECTIVE = "connector-add-contact"
+export const UPDATE_CONTACT_OBJECTIVE = "connector-update-contact"
+export const REMOVE_CONTACT_OBJECTIVE = "connector-remove-contact"
+export const RESTORE_CONTACT_OBJECTIVE = "connector-restore-contact"
+export const CONNECTOR_OBJECTIVES = [
+  CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE, NOTE_OBJECTIVE, UPDATE_OBJECTIVE, HAND_OBJECTIVE,
+  ADD_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE,
+] as const
+/** At most this many contacts removed an hour (TSK-116), on top of WRITES_PER_HOUR. A restore does not count. */
+export const REMOVES_PER_HOUR = 10
 
 /**
  * The Chief of Staff version that documents the task tools (update_task, undo_task_edit, hand_task_to_teammate) and the
@@ -64,14 +74,25 @@ export const CONNECTOR_OBJECTIVES = [CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJ
  */
 export const TASK_TOOLS_FLOOR = "1.11.0"
 
-/** Whether the published Chief of Staff version is at least TASK_TOOLS_FLOOR. Unknown or unreadable: no (fails closed). */
-export function taskToolsOffered(published: string | null | undefined): boolean {
+/**
+ * The Chief of Staff version that documents the contact tools (TSK-116: read_contact, add_contact, update_contact,
+ * remove_contact). A floor of its own: a version that documents the task tools says nothing about contacts. Below it
+ * they are neither listed nor run, so they ship switched off.
+ */
+export const CONTACT_TOOLS_FLOOR = "1.12.0"
+
+/** Whether a published version is at least a floor. Unknown or unreadable: no (fails closed). */
+function atLeast(published: string | null | undefined, floor: string): boolean {
   const parts = (v: string) => v.split(".").map((n) => Number(n))
   if (!published || !VERSION.test(published)) return false
-  const [a, b] = [parts(published), parts(TASK_TOOLS_FLOOR)]
+  const [a, b] = [parts(published), parts(floor)]
   for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] > b[i]
   return true
 }
+/** Whether the published Chief of Staff version is at least TASK_TOOLS_FLOOR. */
+export const taskToolsOffered = (published: string | null | undefined): boolean => atLeast(published, TASK_TOOLS_FLOOR)
+/** Whether the published Chief of Staff version is at least CONTACT_TOOLS_FLOOR. */
+export const contactToolsOffered = (published: string | null | undefined): boolean => atLeast(published, CONTACT_TOOLS_FLOOR)
 
 /**
  * The provenance a Slack command's write carries in place of a skill version (Polí slice 4, decision D2; founder,
@@ -108,13 +129,15 @@ const DAY = /^\d{4}-\d{2}-\d{2}$/
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/
 
 export class WorkRefused extends Error {
-  constructor(message: string, readonly code: string) {
+  /** `record`: the id of the record the refusal is about, when one was found. Logged, so never what a caller typed. */
+  constructor(message: string, readonly code: string, readonly record?: string) {
     super(message)
     this.name = "WorkRefused"
   }
 }
 
-const text = (v: unknown, field: string, max: number, opts: { min?: number; oneLine?: boolean } = {}): string => {
+/** One text input, checked and trimmed. Shared with the contact tools (./contacts.ts). */
+export const text = (v: unknown, field: string, max: number, opts: { min?: number; oneLine?: boolean } = {}): string => {
   if (typeof v !== "string") throw new WorkRefused(`${field} is text.`, "bad-input")
   const s = opts.oneLine ? v.replace(/\s+/g, " ").trim() : v.replace(/\r\n/g, "\n").trim()
   if (s.length < (opts.min ?? 1)) throw new WorkRefused(`${field} is empty.`, "bad-input")
@@ -649,6 +672,11 @@ export function deferredCount(docs: { id: string; data: Record<string, unknown> 
 export function writesInLastHour(tasks: { requestedBy?: unknown; objective?: unknown; createdAt?: unknown }[], actor: string, now: string): number {
   const since = Date.parse(now) - HOUR_MS
   return tasks.filter((t) => t.requestedBy === actor && (CONNECTOR_OBJECTIVES as readonly string[]).includes(String(t.objective)) && Date.parse(String(t.createdAt)) >= since).length
+}
+
+/** How many contacts this actor removed in the hour before `now`, over the same ledger tasks. Restores do not count. */
+export function removesInLastHour(tasks: { requestedBy?: unknown; objective?: unknown; createdAt?: unknown }[], actor: string, now: string): number {
+  return writesInLastHour(tasks.filter((t) => t.objective === REMOVE_CONTACT_OBJECTIVE), actor, now)
 }
 
 /** Whether the switch lets a working tool run: not while Stop all is on, and not while the skill is `off`. */

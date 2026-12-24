@@ -36,6 +36,17 @@ import { TASK_TOOLS, WORK_TOOLS_AT_FLOOR } from "../connector-434/tools"
 import { connectorCallerEmails, logCall } from "../connector-434/dispatch"
 import { HIDDEN_PERSON_LABEL, NextOwnerRefused, checkNextOwnerInput, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner } from "../next-owner"
 import { AskRefused, undoTaskEdit } from "../ask/edits"
+import { ADD_CONTACT_OBJECTIVE, CONNECTOR_OBJECTIVES, CONTACT_TOOLS_FLOOR, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, contactToolsOffered, removesInLastHour } from "../connector-434/work"
+import { CONTACT_TOOLS } from "../connector-434/tools"
+import { addContact, readContact, removeContact, updateContact, type ContactDeps } from "../connector-434/contacts-server"
+import { isBookkeeperTitle, openItemsOf } from "../connector-434/contacts"
+import { assembleCoreView } from "../core-model/assemble"
+import type { CoreBundle } from "../core-model/adapters"
+import { filterViewFor, lookupViewFor } from "../core-model/view-filter"
+import type { NewPerson } from "../core-model/service"
+import type { Person as CorePerson } from "../../types/core-model"
+import type { ClientRecord, Lead, Task } from "../../types/crm-types"
+import { MemoryStore } from "./helpers/core-memory-store"
 import { READ_RULE_SOURCE, RULE_SOURCES, RULE_SOURCE_KEYS, SECTION_MAX_CHARS, readRuleSource, type RuleSourceReader } from "../connector-434/rule-source"
 
 const ISSUER = "https://434media.us.auth0.com/", AUDIENCE = "https://www.434media.com/api/434/mcp", CLIENT = "assistantClient01", SUB = "google-oauth2|1234567890"
@@ -539,9 +550,9 @@ test("working tools obey the switch and the hourly limit, writing nothing when r
 
 test("the route registers only connectorToolsFor's list, and the working tools carry no send", () => {
   const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
-  assert.ok(route.includes("connectorToolsFor(p.caller, p.servable, { taskTools, founder })"))
+  assert.ok(route.includes("connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools })"))
   assert.ok(!/\btoolsFor\(/.test(route.replace(/connectorToolsFor\(/g, "")), "the Ask panel's list is not served")
-  for (const f of ["lib/connector-434/work.ts", "lib/connector-434/work-server.ts"]) {
+  for (const f of ["lib/connector-434/work.ts", "lib/connector-434/work-server.ts", "lib/connector-434/contacts.ts", "lib/connector-434/contacts-server.ts"]) {
     const src = readFileSync(f, "utf8")
     for (const banned of ["sendApproval", "sendApprovedEmail", "resend", "mailchimp", "stripe"]) assert.ok(!src.toLowerCase().includes(banned.toLowerCase()), `${f}: ${banned}`)
   }
@@ -1591,4 +1602,494 @@ test("read_rule_source: the log line holds the document, version and commit, nev
   const said = lines.filter((l) => l.startsWith("[connector-434] call")).map((l) => l.slice(l.indexOf(`"client":"claude"`) + 17))
   assert.deepEqual(said, [`,${at}}`, `,${at},"whole":true}`, `,${at}}`, `,${at},"refused":"unknown-section"}`, `,"refused":"unknown-doc"}`, `,"doc":"master","commit":"${RULE_COMMIT}","refused":"unreadable"}`])
   for (const l of lines) assert.ok(!/kite|boat|purpose|string|secret/i.test(l), l)
+})
+
+// ── The contact tools (TSK-116; founder, 2026-12-24, "Approve"). Every person and company here is invented. ──────────
+
+const V12 = CONTACT_TOOLS_FLOOR
+const AT_OLD = "2026-10-01T12:00:00.000Z"
+const ARGS = { skill_version: V12, assistant: COS }
+
+/** A stored business contact, with a company when `company` is given. */
+async function contact(store: MemoryStore, name: string, over: Partial<NewPerson> = {}, company?: { name: string; domain?: string; linkTitle?: string }): Promise<CorePerson> {
+  const person = await store.createPerson({
+    name, emails: [], phones: [], relationship: "business", visibility: "business", lifecycle_stage: "contact", roles: [], source: "web", consent: {}, tags: [], legacy_refs: [], ...over,
+  } as unknown as NewPerson)
+  if (company) {
+    const held = [...store.orgs.values()].find((o) => o.name === company.name)
+    const org = held ?? (await store.createOrganization({ name: company.name, domain: company.domain, visibility: "business", aliases: [], tags: [], legacy_refs: [] } as never))
+    await store.createAffiliation({ person_id: person.id, organization_id: org.id, role: "works_at", title: company.linkTitle, active: true } as never)
+  }
+  return person
+}
+
+function contactDeps(store: MemoryStore, db = new MemoryAgentDb(), over: Partial<ContactDeps> = {}, adapted: CoreBundle[] = []): ContactDeps {
+  return {
+    ...workDeps(db, { publishedVersion: async () => V12 }),
+    store,
+    contactViews: async (viewer) => {
+      const view = assembleCoreView({ people: [...store.people.values()], organizations: [...store.orgs.values()], affiliations: [...store.affs.values()].filter((a) => a.active !== false), activities: [...store.activities.values()] }, adapted, new Set(store.triage.keys()))
+      return { crm: filterViewFor(view, viewer), lookup: lookupViewFor(view, viewer), warnings: [] }
+    },
+    cohorts: async () => [],
+    openSources: async () => ({ tasks: [], clients: [], leads: [] }),
+    ...over,
+  }
+}
+
+/** The four tools, each called on one contact. An update gives a made-up revision unless one is passed. */
+const onContact = (id: string, revision = "0000000000000000") => [
+  ["read_contact", (d: ContactDeps, w: typeof ME) => readContact(d, w, { id, ...ARGS })],
+  ["update_contact", (d: ContactDeps, w: typeof ME) => updateContact(d, w, { id, revision, title: "Director", ...ARGS })],
+  ["remove_contact remove", (d: ContactDeps, w: typeof ME) => removeContact(d, w, { id, action: "remove", ...ARGS })],
+  ["remove_contact restore", (d: ContactDeps, w: typeof ME) => removeContact(d, w, { id, action: "restore", ...ARGS })],
+] as const
+const adding = (d: ContactDeps, w: typeof ME, over: Record<string, unknown> = {}) => addContact(d, w, { name: "Ada Example", ...ARGS, ...over })
+
+async function whole(d: ContactDeps, id: string) {
+  const r = await readContact(d, ME, { id, ...ARGS })
+  assert.ok("contact" in r)
+  return r
+}
+const ledger = (db: MemoryAgentDb) => [...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[]
+
+test("contact tools: listed only for the founder, holding the skill, from Chief of Staff 1.12.0, so they ship off", () => {
+  assert.equal(CONTACT_TOOLS_FLOOR, "1.12.0")
+  for (const [v, ok] of [["1.12.0", true], ["1.12.1", true], ["2.0.0", true], ["1.11.2", false], ["1.11.99", false], [TASK_TOOLS_FLOOR, false], [null, false], ["", false], ["1.12", false]] as const) assert.equal(contactToolsOffered(v), ok, String(v))
+  const base = { email: "a@434media.com", role: "crm_super_admin", skills: [COS], owner: true }
+  const names = (caller: Parameters<typeof connectorToolsFor>[0], opts: Parameters<typeof connectorToolsFor>[2]) => connectorToolsFor(caller, [], opts).map((t) => t.name).filter((n) => CONTACT_TOOLS.some((t) => t.name === n))
+  const all = ["read_contact", "add_contact", "update_contact", "remove_contact"]
+  assert.deepEqual(names(base, { taskTools: true, founder: true, contactTools: true }), all)
+  assert.deepEqual(names(base, { taskTools: true, founder: true }), [], "below the floor")
+  assert.deepEqual(names(base, { taskTools: true, contactTools: true }), [], "another owner")
+  assert.deepEqual(names({ ...base, skills: [] }, { founder: true, contactTools: true }), [], "without the skill")
+
+  // Every assistant is told the same: the read is read only; an edit and a removal are destructive, so it asks first.
+  assert.deepEqual(CONTACT_TOOLS.map((t) => [t.name, t.readOnly, t.destructive === true]), [["read_contact", true, false], ["add_contact", false, false], ["update_contact", false, true], ["remove_contact", false, true]])
+  const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
+  assert.ok(route.includes("const contactTools = founder && p.caller.skills.includes(WORK_SKILL) ? contactToolsOffered(await published()) : false"))
+  assert.ok(route.includes("const annotations = (t: Tool434) => ({ readOnlyHint: t.readOnly, destructiveHint: t.destructive === true, openWorldHint: false })"), "one set of annotations, whichever assistant connects")
+  for (const t of all) assert.match(route, new RegExp(`tool\\.name === "${t}"\\) \\{[^}]*?\\.\\.\\.meta,\\s+inputSchema: z\\.strictObject`), `${t} takes no field outside its list`)
+})
+
+test("contact tools, owner only: another owner, a staff caller, a skill holder and Slack are refused before anything is read", async () => {
+  const untouched = new Proxy({} as ContactDeps, { get: (_, k) => { throw new Error(`read ${String(k)}`) } })
+  const callers: [string, typeof ME, string][] = [
+    ["another owner address", { actor: "member:owner2", assignee: "Second Owner", email: "owner2@434media.com", role: "crm_super_admin", admin: true } as typeof ME, "founder-only"],
+    ["staff", STAFF, "founder-only"],
+    ["a skill holder", { ...STAFF, role: "crm_only" } as typeof ME, "founder-only"],
+    ["Slack", { ...STAFF, via: SLACK_VIA } as typeof ME, "not-in-slack"],
+    ["the founder in Slack", { ...ME, via: SLACK_VIA } as typeof ME, "not-in-slack"],
+  ]
+  for (const [who, caller, code] of callers) {
+    for (const [tool, call] of onContact("p1")) await assert.rejects(call(untouched, caller), refusedWith(code), `${who}: ${tool}`)
+    await assert.rejects(adding(untouched, caller), refusedWith(code), `${who}: add_contact`)
+  }
+})
+
+test("contact tools: refused unless skill_version is the published version and at least 1.12.0; nothing is read or written", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const p = await contact(store, "Ada Example")
+  const before = store.writes
+  const contactViews = async () => { throw new Error("the CRM was read") }
+  for (const [published, version, code] of [["1.11.2", "1.11.2", "not-offered"], [V11, V11, "not-offered"], ["1.12.1", "1.12.0", "stale-skill-version"], ["1.12.0", undefined, "sop-not-loaded"], [null, "1.12.0", "sop-unavailable"]] as const) {
+    const d = contactDeps(store, db, { publishedVersion: async () => published, contactViews })
+    const args = { skill_version: version, assistant: COS }
+    for (const call of [
+      readContact(d, ME, { id: p.id, ...args }), addContact(d, ME, { name: "New Person", ...args }),
+      updateContact(d, ME, { id: p.id, revision: "x", title: "Director", ...args }), removeContact(d, ME, { id: p.id, action: "remove", ...args }),
+    ]) await assert.rejects(call, refusedWith(code), `${published} / ${version}`)
+  }
+  await assert.rejects(readContact(contactDeps(store, db), ME, { id: p.id, skill_version: V12 }), refusedWith("bad-input"), "it must say which assistant it is")
+  assert.deepEqual([store.writes, db.commits], [before, 0])
+})
+
+test("contact tools: Stop all, the Chief of Staff switch and the 60 an hour hold for every write; a read still works", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const p = await contact(store, "Ada Example")
+  const before = store.writes
+  for (const o of [ADD_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE]) assert.ok((CONNECTOR_OBJECTIVES as readonly string[]).includes(o), o)
+  const recent = Array.from({ length: WRITES_PER_HOUR }, (_, i) => ({ requestedBy: "founder", objective: i % 2 ? UPDATE_CONTACT_OBJECTIVE : "connector-create-task", createdAt: "2026-11-30T17:30:00.000Z" }))
+  for (const [code, over] of [
+    ["stopped", { controls: async () => ({ stopped: true, skills: { [COS]: "draft" } }) }],
+    ["skill-off", { controls: async () => ({ stopped: false, skills: { [COS]: "off" } }) }],
+    ["rate-limited", { recentTasks: async () => recent }],
+  ] as [string, Partial<ContactDeps>][]) {
+    const d = contactDeps(store, db, over)
+    for (const [tool, call] of onContact(p.id).slice(1)) await assert.rejects(call(d, ME), refusedWith(code), tool)
+    await assert.rejects(adding(d, ME, { name: "New Person" }), refusedWith(code))
+    assert.equal((await whole(d, p.id)).contact.name, "Ada Example")
+  }
+  assert.deepEqual([store.writes, db.commits], [before, 0])
+})
+
+test("remove_contact: at most ten an hour, counted in the ledger, restores apart, and all at once does not beat it", async () => {
+  assert.equal(REMOVES_PER_HOUR, 10)
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const ids: string[] = []
+  for (let i = 0; i < 14; i++) ids.push((await contact(store, `Person ${"ABCDEFGHIJKLMN"[i]} Example`)).id)
+  await removeContact(d, ME, { id: ids[0], action: "remove", ...ARGS })
+  await removeContact(d, ME, { id: ids[0], action: "restore", ...ARGS })
+  assert.equal(removesInLastHour(ledger(db), "founder", NOW), 1)
+  for (const id of ids.slice(1, 8)) await removeContact(d, ME, { id, action: "remove", ...ARGS })
+  // Eight so far. Four at once: each sees eight when it starts, and only two go through.
+  const tried = await Promise.allSettled(ids.slice(8, 12).map((id) => removeContact(d, ME, { id, action: "remove", ...ARGS })))
+  const refused = tried.filter((r) => r.status === "rejected")
+  assert.equal(refused.length, 2)
+  for (const r of refused) refusedWith("remove-limit", /10 contacts/)(r.reason)
+  assert.equal([...store.people.values()].filter((p) => p.archived).length, 9)
+  // The limit stops removes only: a restore and an edit go on.
+  const gone = [...store.people.values()].find((p) => p.archived)!
+  assert.equal((await removeContact(d, ME, { id: gone.id, action: "restore", ...ARGS })).already, false)
+  assert.equal(removesInLastHour([{ requestedBy: "founder", objective: REMOVE_CONTACT_OBJECTIVE, createdAt: "2026-11-30T16:59:59.000Z" }, { requestedBy: "member:x", objective: REMOVE_CONTACT_OBJECTIVE, createdAt: NOW }], "founder", NOW), 0)
+})
+
+test("contact tools: a contact marked personal is not found, word for word as an unknown id, and is never named", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const mine = await contact(store, "Uncle Private", { relationship: "personal", visibility: "private", emails: ["uncle@example.net"], phones: ["210-555-0133"] })
+  const sealed = await contact(store, "Quiet Person", { visibility: "private" })
+  const before = store.writes
+  const said = (p: Promise<unknown>) => p.then(() => "it answered", (e: WorkRefused) => `${e.code}|${e.record}|${e.message}`)
+  for (const id of [mine.id, sealed.id]) {
+    for (const [i, [tool, call]] of onContact(id).entries()) assert.equal(await said(call(d, ME)), await said(onContact("nobody")[i][1](d, ME)), tool)
+    assert.match(await said(onContact(id)[0][1](d, ME)), /^not-found\|undefined\|/)
+  }
+  for (const query of ["uncle", "uncle@example.net", "5550133", "Quiet"]) assert.deepEqual(await readContact(d, ME, { query, ...ARGS }), { matched: 0, contacts: [] }, query)
+  // Adding their address says only that it is on file; a matching name or phone says nothing at all.
+  await assert.rejects(adding(d, ME, { name: "Someone New", email: "uncle@example.net" }), (e: unknown) => refusedWith("duplicate", /already on file/)(e) && !/uncle|private|personal/i.test((e as Error).message) && !(e as WorkRefused).record)
+  assert.equal(store.writes, before)
+  assert.ok((await adding(d, ME, { name: "Uncle Private", phone: "210-555-0133" })).added)
+})
+
+test("contact tools: the bookkeeper's contact, and anyone at that company, is refused; so is giving anyone that title", async () => {
+  for (const t of ["Bookkeeper", "Senior Book-keeper", "book keeper", "Bookkeeping Manager", "BOOKKEEPER"]) assert.ok(isBookkeeperTitle(t), t)
+  for (const t of ["Keeper", "Accountant", "Book editor", undefined]) assert.ok(!isBookkeeperTitle(t), String(t))
+
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const ledgers = { name: "Tidy Ledgers", domain: "tidyledgers.example" }
+  const keeper = await contact(store, "Bea Counter", { title: "Bookkeeper", emails: ["bea@tidyledgers.example"] }, ledgers)
+  const colleague = await contact(store, "Cal Colleague", {}, ledgers)
+  const byAddress = await contact(store, "Dee Desk", { emails: ["dee@tidyledgers.example"] })
+  const byLink = await contact(store, "Eli Entry", {}, { name: "Other Books", linkTitle: "Contract bookkeeper" })
+  const free = await contact(store, "Fay Free", {}, { name: "Plain Company", domain: "plain.example" })
+  const before = store.writes
+  for (const p of [keeper, colleague, byAddress, byLink]) {
+    const { contact: c } = await whole(d, p.id)
+    for (const [tool, call] of onContact(p.id, c.revision).slice(1)) await assert.rejects(call(d, ME), refusedWith("bookkeeper", /founder changes it/), `${p.name}: ${tool}`)
+  }
+  const { contact: f } = await whole(d, free.id)
+  const change = (over: Record<string, unknown>) => updateContact(d, ME, { id: free.id, revision: f.revision, ...over, ...ARGS })
+  for (const over of [{ title: "Book-keeper" }, { company: "Tidy Ledgers" }, { company: "New Name", company_website: "https://www.tidyledgers.example/about" }, { emails: ["fay@tidyledgers.example"] }]) {
+    await assert.rejects(change(over), refusedWith("bookkeeper"), JSON.stringify(over))
+    await assert.rejects(adding(d, ME, { name: "New Hire", ...("emails" in over ? { email: "new@tidyledgers.example" } : over) }), refusedWith("bookkeeper"), JSON.stringify(over))
+  }
+  assert.deepEqual([store.writes, ledger(db).length], [before, 0])
+  // One in the Lookup is not restored either, and still protects the company.
+  store.people.set(keeper.id, { ...store.people.get(keeper.id)!, archived: { at: NOW, by: "founder@434media.com", reason: "removed", via: "admin", before: { ended_links: [] } } })
+  await assert.rejects(removeContact(d, ME, { id: keeper.id, action: "restore", ...ARGS }), refusedWith("bookkeeper"))
+  await assert.rejects(removeContact(d, ME, { id: colleague.id, action: "remove", ...ARGS }), refusedWith("bookkeeper"))
+  // Marked personal, they still protect the company, unnamed.
+  store.people.set(keeper.id, { ...store.people.get(keeper.id)!, relationship: "personal", visibility: "private" })
+  await assert.rejects(removeContact(d, ME, { id: colleague.id, action: "remove", ...ARGS }), refusedWith("bookkeeper"))
+})
+
+test("contact tools: consent, stage, source, country and location are refused by name, and an edit leaves them as they were", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const consent = { email: { status: "unsubscribed", at: AT_OLD, source: "web" } } as unknown as CorePerson["consent"]
+  const cold = await contact(store, "Kit Cold", { source: "prospected", country: "US", location: "Austin, TX", consent } as Partial<NewPerson>)
+  const client = await contact(store, "Lou Client", { lifecycle_stage: "customer" })
+  const before = store.writes
+  const { contact: c } = await whole(d, cold.id)
+  for (const [field, value] of Object.entries({ consent: { email: "subscribed" }, suppressed: false, lifecycle_stage: "contact", stage: "lead", source: "web", country: "CA", location: "Toronto", relationship: "personal", visibility: "private", tags: [], notes: "x", archived: null })) {
+    await assert.rejects(updateContact(d, ME, { id: cold.id, revision: c.revision, title: "Director", [field]: value, ...ARGS } as never), refusedWith("field-not-allowed", new RegExp(field)), field)
+    await assert.rejects(adding(d, ME, { [field]: value }), refusedWith("field-not-allowed", new RegExp(field)), field)
+  }
+  assert.equal(store.writes, before)
+  await updateContact(d, ME, { id: cold.id, revision: c.revision, title: "Director", ...ARGS })
+  const kept = store.people.get(cold.id)! as CorePerson & { country?: string; location?: string }
+  assert.deepEqual([kept.title, kept.source, kept.country, kept.location, kept.consent, kept.lifecycle_stage], ["Director", "prospected", "US", "Austin, TX", consent, "contact"])
+  await updateContact(d, ME, { id: client.id, revision: (await whole(d, client.id)).contact.revision, name: "Lou B. Client", ...ARGS })
+  assert.equal(store.people.get(client.id)!.lifecycle_stage, "customer")
+})
+
+test("add_contact: a business contact at the contact stage, source manual, with no consent, already decided in the inbox", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const r = await adding(d, ME, { email: "Ada@Widgets.example", phone: "210-555-0101", title: "Buyer", company: "Widget Works" })
+  const p = store.people.get(r.id)!
+  assert.deepEqual([p.name, p.emails, p.phones, p.title, p.relationship, p.visibility, p.lifecycle_stage, p.source], ["Ada Example", ["ada@widgets.example"], ["210-555-0101"], "Buyer", "business", "business", "contact", "manual"])
+  assert.ok(!/subscribed|granted|"opt/i.test(JSON.stringify(p.consent ?? {})), JSON.stringify(p.consent))
+  assert.equal(r.company, "Widget Works")
+  const [note] = [...store.activities.values()]
+  assert.match(note.summary, /Added by an assistant: chief-of-staff/)
+  assert.equal(store.triage.get(note.id)?.decision, "save")
+  // A company by name alone is linked too, whether the CRM has it or not.
+  for (const name of ["Widget Works", "Brand New Company"]) {
+    const other = await adding(d, ME, { name: `Bo ${name}`, company: name })
+    assert.equal((await whole(d, other.id)).contact.company, name)
+  }
+  assert.equal([...store.orgs.values()].filter((o) => o.name === "Widget Works").length, 1)
+  for (const t of ledger(db)) assert.deepEqual([t.objective, t.state, t.requestedBy], [ADD_CONTACT_OBJECTIVE, "done", "founder"])
+})
+
+test("add_contact: a duplicate is named and not created; one in the Lookup comes with the offer to restore", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const held = await contact(store, "Ada Example", { emails: ["ada@widgets.example"], phones: ["(210) 555-0101"] })
+  const before = store.writes
+  await assert.rejects(adding(d, ME, { name: "A. Example", email: "ada@widgets.example" }), refusedWith("duplicate", /Ada Example \(id p1\).*update_contact/))
+  await assert.rejects(adding(d, ME), refusedWith("possible-duplicate", /different_person/))
+  await assert.rejects(adding(d, ME, { name: "Another Name", phone: "+1 210 555 0101" }), refusedWith("possible-duplicate", /Ada Example/))
+  // An address taken off a contact is still theirs.
+  store.people.set(held.id, { ...held, emails: [] })
+  await assert.rejects(adding(d, ME, { name: "Zed Other", email: "ada@widgets.example" }), refusedWith("duplicate"))
+  store.people.set(held.id, held)
+  assert.equal(store.writes, before)
+  assert.ok((await adding(d, ME, { different_person: true })).added)
+
+  await removeContact(d, ME, { id: held.id, action: "remove", ...ARGS })
+  const people = store.people.size
+  await assert.rejects(adding(d, ME, { name: "A. Example", email: "ada@widgets.example" }), refusedWith("in-lookup", /Ada Example \(id p1\).*action restore/))
+  assert.equal(store.people.size, people)
+})
+
+test("update_contact: the five fields, only on the contact as last read, with a history entry naming the assistant", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"], title: "Buyer" }, { name: "Widget Works", domain: "widgets.example" })
+  const first = (await whole(d, p.id)).contact
+  assert.deepEqual([first.name, first.emails, first.phones, first.title, first.company, first.in_lookup], ["Ada Example", ["ada@widgets.example"], [], "Buyer", "Widget Works", false])
+  const r = await updateContact(d, ME, { id: p.id, revision: first.revision, name: "Ada B. Example", emails: ["ada.b@widgets.example", "ada@widgets.example"], phones: ["210-555-0101"], title: "", company: "Gadget House", ...ARGS })
+  assert.deepEqual([...r.changed].sort(), ["company", "emails", "name", "phones", "title"])
+  const now = (await whole(d, p.id)).contact
+  assert.deepEqual([now.name, now.emails, now.phones, now.title, now.company, now.other_companies], ["Ada B. Example", ["ada.b@widgets.example", "ada@widgets.example"], ["210-555-0101"], null, "Gadget House", undefined])
+  const history = [...store.activities.values()].filter((a) => a.change?.length)
+  assert.ok(history.length && history.every((a) => a.created_by === ME.email && /by an assistant: chief-of-staff/.test(a.summary)), JSON.stringify(history.map((a) => a.summary)))
+
+  const writes = store.writes
+  const again = (revision: string, over: Record<string, unknown> = { title: "Director" }) => updateContact(d, ME, { id: p.id, revision, ...over, ...ARGS })
+  await assert.rejects(again(first.revision), refusedWith("changed", /Read it again/))
+  // A company change alone makes an old revision stale, though the person's own record did not change.
+  const link = [...store.affs.values()].find((a) => a.person_id === p.id && a.active !== false)!
+  store.affs.set(link.id, { ...link, active: false })
+  await assert.rejects(again(now.revision), refusedWith("changed"))
+  store.affs.set(link.id, link)
+  // So does a change that lands after the view was built.
+  const racing = Object.assign(Object.create(store) as MemoryStore, { getPerson: async (id: string) => ({ ...store.people.get(id)!, updated_at: NOW }) })
+  await assert.rejects(updateContact({ ...d, store: racing }, ME, { id: p.id, revision: now.revision, title: "Director", ...ARGS }), refusedWith("changed"))
+  assert.deepEqual((await again(now.revision, { name: "Ada B. Example", title: "", company: "gadget house" })).changed, [])
+  for (const over of [{}, { emails: ["not an address"] }, { phones: ["12"] }, { name: "" }, { company_website: "gmail.com", company: "X Co" }]) await assert.rejects(again(now.revision, over), refusedWith("bad-input"), JSON.stringify(over))
+  const other = await contact(store, "Held Elsewhere", { emails: ["held@other.example"] })
+  await assert.rejects(again(now.revision, { emails: ["held@other.example"] }), refusedWith("duplicate", new RegExp(other.id)))
+  assert.equal(store.writes, writes + 1, "only the contact this test added")
+})
+
+test("remove_contact: into the Lookup with the reason, the way in and the assistant; a repeat says so; restore brings them back whole", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const task = (id: string, over: Partial<Task>) => ({ id, status: "not_started", ...over }) as Task
+  const deal = { id: "d1", is_opportunity: true, disposition: "proposal", email: "ada@widgets.example" } as ClientRecord
+  const d = contactDeps(store, db, {
+    openSources: async () => ({
+      tasks: [task("t1", { next_owner: { kind: "person", person_id: "p1" } as never }), task("t2", { opportunity_id: "d1" }), task("t3", { opportunity_id: "d1", status: "completed" }), task("t4", {})],
+      clients: [deal, { ...deal, id: "d2", disposition: "closed_lost" } as ClientRecord],
+      leads: [{ id: "l1", email: "ada@widgets.example", status: "contacted", outreach_sequence: { status: "active" } } as unknown as Lead],
+    }),
+  })
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"] }, { name: "Widget Works" })
+  const before = structuredClone(store.people.get(p.id)!)
+  const r = await removeContact(d, ME, { id: p.id, action: "remove", ...ARGS })
+  assert.deepEqual([r.already, r.open], [false, { tasks: 2, deals: 1, open_lead: true, live_outreach: true }])
+  assert.match(r.note, /Nothing was deleted.*2 open tasks, 1 open deal, an open lead.*sequence stops.*not an opt-out/)
+  const mark = store.people.get(p.id)!.archived!
+  assert.deepEqual([mark.reason, mark.via, mark.assistant, mark.by], ["removed", "connector", COS, ME.email])
+  const moved = [...store.activities.values()].at(-1)!
+  assert.equal((moved.change![0].after as { assistant: string }).assistant, COS)
+
+  const writes = store.writes, rows = ledger(db).length
+  const repeat = await removeContact(d, ME, { id: p.id, action: "remove", ...ARGS })
+  assert.equal(repeat.already, true)
+  assert.match(repeat.note, /already removed/)
+  assert.deepEqual([store.writes, ledger(db).length], [writes, rows], "a repeat writes nothing")
+  assert.deepEqual([(await whole(d, p.id)).contact.in_lookup, (await whole(d, p.id)).contact.removed?.reason], [true, "removed"])
+  await assert.rejects(updateContact(d, ME, { id: p.id, revision: (await whole(d, p.id)).contact.revision, title: "X", ...ARGS }), refusedWith("in-lookup", /Restore them first/))
+
+  assert.equal((await removeContact(d, ME, { id: p.id, action: "restore", ...ARGS })).already, false)
+  assert.deepEqual({ ...store.people.get(p.id)!, updated_at: "" }, { ...before, updated_at: "" })
+  assert.equal((await removeContact(d, ME, { id: p.id, action: "restore", ...ARGS })).already, true)
+  assert.deepEqual(ledger(db).map((t) => [t.objective, t.state]), [[REMOVE_CONTACT_OBJECTIVE, "done"], [RESTORE_CONTACT_OBJECTIVE, "done"]])
+
+  // A count that cannot be read is said, never shown as none.
+  const blind = await removeContact({ ...d, openSources: async () => { throw new Error("down") } }, ME, { id: p.id, action: "remove", ...ARGS })
+  assert.equal(blind.open, null)
+  assert.match(blind.note, /could not be read/)
+  assert.deepEqual(openItemsOf(before, { tasks: [], clients: [], leads: [] }), { tasks: 0, deals: 0, open_lead: false, live_outreach: false })
+})
+
+test("remove_contact: a contact still read from an old list gets a stored copy first, and its old id still finds it", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const old = { ...(await contact(new MemoryStore(), "Olga Oldlist", { emails: ["olga@old.example"], source: "lead", legacy_refs: [{ collection: "leads", id: "L1" }] } as unknown as Partial<NewPerson>)), id: "lead:L1", read_only: true } as CorePerson
+  const d = contactDeps(store, db, {}, [{ people: [old], organizations: [], affiliations: [], activities: [] }])
+  const r = await removeContact(d, ME, { id: "lead:L1", action: "remove", ...ARGS })
+  const copy = store.people.get(r.id)!
+  assert.notEqual(r.id, "lead:L1")
+  assert.deepEqual([copy.supersedes, copy.archived?.reason], [["lead:L1"], "removed"])
+  assert.equal((await removeContact(d, ME, { id: "lead:L1", action: "remove", ...ARGS })).already, true)
+  assert.equal((await whole(d, "lead:L1")).contact.id, r.id)
+})
+
+test("contact tools: when part of the CRM cannot be read a write is refused, and a read says so", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  const p = await contact(store, "Ada Example")
+  const before = store.writes
+  const missing = (...warnings: string[]): ContactDeps => ({ ...d, contactViews: async (v, o) => ({ ...(await d.contactViews(v, o)), warnings }) })
+  for (const [tool, call] of onContact(p.id).slice(1)) await assert.rejects(call(missing("Leads could not be read"), ME), refusedWith("crm-unreadable"), tool)
+  await assert.rejects(adding(missing("Clients could not be read"), ME, { name: "New Person" }), refusedWith("crm-unreadable"))
+  assert.equal(store.writes, before)
+  assert.match(String((await whole(missing("Leads could not be read"), p.id)).notice), /may not be everything/)
+  assert.equal((await removeContact(missing("ICP cohorts could not be read"), ME, { id: p.id, action: "remove", ...ARGS })).already, false)
+})
+
+/** Someone the CRM knows only from an old lead row: in the view, with no stored record to look an email up on. */
+async function onlyOnOldLead(): Promise<CoreBundle> {
+  const made = await contact(new MemoryStore(), "Olga Oldlist", { emails: ["olga@old.example"], source: "lead", legacy_refs: [{ collection: "leads", id: "L1" }] } as unknown as Partial<NewPerson>)
+  const old = { ...made, id: "lead:L1", read_only: true } as CorePerson
+  return { people: [old], organizations: [], affiliations: [], activities: [] }
+}
+
+test("add_contact: an email held only by a contact on an old list is a duplicate, named, and nothing is written", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const d = contactDeps(store, db, {}, [await onlyOnOldLead()])
+  assert.equal(await store.findPersonByEmail("olga@old.example"), null, "the store alone would not find them")
+  const before = store.writes
+  await assert.rejects(adding(d, ME, { name: "Zed Other", email: "olga@old.example" }), refusedWith("duplicate", /Olga Oldlist \(id lead:L1\).*update_contact/))
+  assert.deepEqual([store.writes, store.people.size, ledger(db).length], [before, 0, 0])
+})
+
+test("update_contact: an email held only by a contact on an old list is a duplicate, named, and nothing is written", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"] })
+  const d = contactDeps(store, db, {}, [await onlyOnOldLead()])
+  const { contact: c } = await whole(d, p.id)
+  const before = store.writes
+  await assert.rejects(updateContact(d, ME, { id: p.id, revision: c.revision, emails: ["ada@widgets.example", "olga@old.example"], ...ARGS }), refusedWith("duplicate", /Olga Oldlist \(id lead:L1\)/))
+  assert.deepEqual([store.writes, store.people.get(p.id)!.emails, ledger(db).length], [before, ["ada@widgets.example"], 0])
+})
+
+test("contact tools: Stop all pressed while the CRM is being read stops the write; nothing is on the ledger", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb()
+  const p = await contact(store, "Ada Example")
+  let stopped = false
+  const base = contactDeps(store, db)
+  const d: ContactDeps = { ...base, controls: async () => ({ ...(await base.controls()), stopped }), contactViews: async (v, o) => { const r = await base.contactViews(v, o); stopped = true; return r } }
+  const { contact: c } = await whole(base, p.id)
+  const before = store.writes
+  for (const call of [() => removeContact(d, ME, { id: p.id, action: "remove", ...ARGS }), () => updateContact(d, ME, { id: p.id, revision: c.revision, title: "Director", ...ARGS }), () => adding(d, ME, { name: "New Person" })]) {
+    stopped = false
+    await assert.rejects(call(), refusedWith("stopped"))
+  }
+  assert.deepEqual([store.writes, ledger(db).length], [before, 0])
+})
+
+test("read_contact: a search finds a phone with or without its country code, and a name with or without its accents", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  await contact(store, "Zoë Invented", { phones: ["210-555-0101"] })
+  await contact(store, "Ana Plain", { phones: ["+1 (210) 555-0102"] })
+  const found = async (query: string) => { const r = await readContact(d, ME, { query, ...ARGS }); return "contact" in r ? r.contact.name : r.matched }
+  for (const q of ["+1 210 555 0101", "2105550101", "0101", "zoe invented", "ZOË"]) assert.equal(await found(q), "Zoë Invented", q)
+  for (const q of ["(210) 555-0102", "1 210 555 0102", "Aná"]) assert.equal(await found(q), "Ana Plain", q)
+  assert.equal(await found("210555"), 2)
+  assert.equal(await found("210 555 0199"), 0)
+})
+
+test("remove_contact: open tasks on the client row a contact was read from are counted", async () => {
+  const p = await contact(new MemoryStore(), "Ada Example", { legacy_refs: [{ collection: "crm_clients", id: "c1" }] } as Partial<NewPerson>)
+  const task = (over: Partial<Task>) => ({ id: "t", status: "not_started", ...over }) as Task
+  const tasks = [task({ client_id: "c1" }), task({ client_id: "c1", status: "completed" }), task({ client_id: "c2" }), task({})]
+  assert.equal(openItemsOf(p, { tasks, clients: [], leads: [] }).tasks, 1)
+})
+
+test("add_contact: when a later step fails the reply still says the contact was added, with its id", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const down = async () => { throw new Error("down") }
+  const noCompany = Object.assign(Object.create(store) as MemoryStore, { createOrganization: down })
+  const r = await adding({ ...d, store: noCompany }, ME, { company: "Brand New Company" })
+  assert.ok(store.people.has(r.id))
+  assert.deepEqual([r.added, r.company], [true, null])
+  assert.match(r.notice!, /was added, but linking the company did not finish/)
+  const noTriage = Object.assign(Object.create(store) as MemoryStore, { recordTriage: down })
+  const t = await adding({ ...d, store: noTriage }, ME, { name: "Bo Other" })
+  assert.match(t.notice!, /was added, but still shows as waiting in the inbox/)
+  assert.deepEqual(ledger(db).map((x) => x.state), ["done", "done"])
+})
+
+test("update_contact: two roles at one company are one company; a website finds a same-named company with none on file", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  const p = await contact(store, "Ada Example", {}, { name: "Widget Works" })
+  const [link] = [...store.affs.values()]
+  await store.createAffiliation({ person_id: p.id, organization_id: link.organization_id, role: "client", active: true } as never)
+  await contact(store, "Bo Other", {}, { name: "Gadget House" })
+  const r = await updateContact(d, ME, { id: p.id, revision: (await whole(d, p.id)).contact.revision, company: "Gadget House", company_website: "gadgets.example", ...ARGS })
+  assert.match(r.notice!, /no website on file/)
+  const now = (await whole(d, p.id)).contact
+  assert.deepEqual([now.company, now.other_companies], ["Gadget House", undefined])
+  assert.equal([...store.orgs.values()].filter((o) => o.name === "Gadget House").length, 1)
+  // Another site is another company, and two with none on file are the founder's to tell apart.
+  await contact(store, "Cy Third", {}, { name: "Gizmo Co", domain: "gizmo.example" })
+  await updateContact(d, ME, { id: p.id, revision: now.revision, company: "Gizmo Co", company_website: "gizmo-two.example", ...ARGS })
+  assert.equal([...store.orgs.values()].filter((o) => o.name === "Gizmo Co").length, 2)
+  for (let i = 0; i < 2; i++) await store.createOrganization({ name: "Twin Co", visibility: "business", aliases: [], tags: [], legacy_refs: [] } as never)
+  await assert.rejects(updateContact(d, ME, { id: p.id, revision: (await whole(d, p.id)).contact.revision, company: "Twin Co", company_website: "twin.example", ...ARGS }), refusedWith("ambiguous-company"))
+})
+
+test("update_contact: what an older lead or client record still shows after an edit is said", async () => {
+  const store = new MemoryStore()
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"], phones: ["210-555-0101"], title: "Buyer" })
+  const old = { ...p, id: "lead:L1", read_only: true } as CorePerson
+  const d = contactDeps(store, new MemoryAgentDb(), {}, [{ people: [old], organizations: [], affiliations: [], activities: [] }])
+  const r = await updateContact(d, ME, { id: p.id, revision: (await whole(d, p.id)).contact.revision, phones: [], title: "", ...ARGS })
+  assert.match(r.notice!, /Still showing after this.*a phone, the title/)
+  assert.deepEqual([store.people.get(p.id)!.phones, store.people.get(p.id)!.title], [[], undefined])
+  // Nothing taken off, or nothing left behind: no notice.
+  const alone = await contact(store, "Bo Other", { phones: ["210-555-0102"] })
+  assert.equal((await updateContact(d, ME, { id: alone.id, revision: (await whole(d, alone.id)).contact.revision, phones: [], ...ARGS })).notice, undefined)
+})
+
+test("contact tools: no path deletes a contact", () => {
+  for (const f of ["lib/connector-434/contacts.ts", "lib/connector-434/contacts-server.ts"]) {
+    const code = readFileSync(f, "utf8").replace(/\/\*[\s\S]*?\*\//g, "").replace(/\/\/.*$/gm, "")
+    assert.ok(!/\.delete\(|deletePerson|removeLead|mergePeople|hardDelete/.test(code), f)
+  }
+  const port = readFileSync("lib/core-model/service.ts", "utf8").match(/export interface CoreStore \{[\s\S]*?\n\}/)![0]
+  assert.ok(!/\bdelete\w*\(/i.test(port), "the store these tools write through has no delete")
+})
+
+test("contact tools: the log and the ledger hold the record's id and the outcome, never a name, an email, a phone or a search", async () => {
+  const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
+  const p = await contact(store, "Ada Example", { emails: ["ada@widgets.example"], phones: ["210-555-0101"] })
+  const secret = /ada|example|widgets|555|@/i
+  const failing = (e: Error) => Object.assign(Object.create(store) as MemoryStore, { updatePerson: async () => { throw e } })
+  const { revision } = (await whole(d, p.id)).contact
+  const lines = await loggedBy(async () => {
+    await assert.rejects(updateContact({ ...d, store: failing(new Error("ada@widgets.example is wrong")) }, ME, { id: p.id, revision, title: "Director", ...ARGS }),
+      (e: unknown) => refusedWith("unfinished", /part of it may be done/)(e) && (e as WorkRefused).record === p.id && !secret.test((e as Error).message))
+    await assert.rejects(readContact(d, ME, { id: "ada@widgets.example", ...ARGS }), (e: unknown) => refusedWith("not-found")(e) && (e as WorkRefused).record === undefined && !secret.test((e as Error).message))
+  })
+  assert.ok(lines.length)
+  for (const l of lines) assert.ok(!secret.test(l), l)
+  await updateContact(d, ME, { id: p.id, revision, title: "Director", ...ARGS })
+  await adding(d, ME, { name: "Bo Example", email: "bo@widgets.example" })
+  await removeContact(d, ME, { id: p.id, action: "remove", ...ARGS })
+  const entries = ledger(db).map((t) => db.entries(t.id))
+  const kept = JSON.stringify([ledger(db), entries])
+  assert.ok(!/ada|bo ex|widgets|555|@/i.test(kept), kept)
+  assert.deepEqual(ledger(db).map((t) => t.state), ["failed", "done", "done", "done"])
+  for (const chain of entries) assert.deepEqual([verifyChain(chain).ok, chain[0].kind, chain[1].kind], [true, "task_created", "run_started"])
+  assert.deepEqual(entries.map((e) => e.at(-1)!.reasonCode), ["unfinished", "contact-edited", "contact-added", "contact-removed"])
+  // With no ledger record, the write does not go ahead at all.
+  const before = store.writes
+  const down = { ...d, db: { run: async () => { throw new Error("contention") } } } as unknown as ContactDeps
+  await loggedBy(() => assert.rejects(removeContact(down, ME, { id: p.id, action: "restore", ...ARGS }), refusedWith("busy")).then(() => undefined))
+  assert.equal(store.writes, before)
+
+  // The route logs a contact call by id and outcome only.
+  const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
+  assert.ok(route.includes("const contactLogged = (id: string, outcome: string) => ({ ...(loggableId(id) ? { id } : {}), outcome })"))
+  assert.ok(route.includes(`{ outcome: "searched", matched: r.matched }`))
 })
