@@ -31,7 +31,7 @@ import { POLI_SKILL } from "../agent/poli"
 import { skillToolName } from "./skills"
 import { READ_SKILL_FILE } from "./skill-files"
 import { BRAND_PROFILE_SKILL, BRAND_PROFILE_TOOL } from "./brand-profile"
-import { READ_RULE_SOURCE, RULE_SOURCE_TOOL, mayReadRuleSources } from "./rule-source"
+import { RULE_SOURCE_TOOL } from "./rule-source"
 
 export const CONNECTOR_434_SCOPE = "434:connect"
 /**
@@ -265,7 +265,7 @@ export interface SkillTool434 extends Tool434 {
  * Security Policy 1.10 §7.1: the founder, through a sign-in tied to him, may receive his own CRM records). The same
  * readers as the Ask panel's (lib/ask/server.ts liveAskData), as he may see them in the admin. Client-sealed material
  * stays in the admin. With them, the governing documents (lib/connector-434/rule-source.ts; TSK-134, founder,
- * 2026-12-18), which are offered through Claude only (mayReadRuleSources). Offered to the owner alone.
+ * 2026-12-18). Offered to the owner alone.
  */
 export const OWNER_READ_TOOLS: Tool434[] = [
   {
@@ -308,7 +308,7 @@ export function connectorToolsFor(caller: Caller434 | null, servable: { name: st
   const work = !caller.skills.includes(WORK_TOOLS_SKILL) ? []
     : opts.taskTools ? [...WORK_TOOLS.map((t) => (WORK_TOOLS_AT_FLOOR[t.name] ? { ...t, description: WORK_TOOLS_AT_FLOOR[t.name] } : t)), ...tasks]
     : WORK_TOOLS
-  const reads = caller.owner ? OWNER_READ_TOOLS.filter((t) => t.name !== READ_RULE_SOURCE || mayReadRuleSources(caller)) : []
+  const reads = caller.owner ? OWNER_READ_TOOLS : []
   const skills = servable
     .filter((s) => caller.skills.includes(s.name))
     .map((s): SkillTool434 => ({
