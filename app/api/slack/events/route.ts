@@ -1,7 +1,7 @@
 /**
- * Polí in Slack, on the 434 connector (Polí slice 4a; founder, 2026-12-05, "approved, 12-21"; cut-over 2026-12-21).
- * Slack's Events API posts here. Rules-only: fixed commands, no model call (decision D1). Replaces cos-crm-pilot's
- * `/api/slack/events` once the founder moves the Slack app's request URL (plan §7).
+ * Polí in Slack, on the 434 connector (Polí slice 4a; founder, 2026-12-05, "approved, 12-21"). Live since the
+ * cut-over of 2026-12-24, when the Slack app's request URL moved here from cos-crm-pilot's `/api/slack/events`.
+ * Slack's Events API posts here. Rules-only: fixed commands, no model call (decision D1).
  *
  * The fence (lib/slack/fence.ts): production, or a preview fully on the staging store; anything else is refused before
  * the body is read. Then lib/slack/handler.ts checks the signature, the timestamp and the workspace and answers 200
