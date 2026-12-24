@@ -37,7 +37,7 @@ test("read_brand_profile is offered only with the brand-content-production skill
   } }))
   // No exam: the owner is served the skill; nobody else is, so nobody else gets the profile tool.
   const forOwner = servableSkills(catalog, new Set(), true)
-  const owner = connectorToolsFor({ ...base, owner: true, skills: [BRAND_PROFILE_SKILL, "brand-book-share"] }, forOwner).map((t) => t.name)
+  const owner = connectorToolsFor({ ...base, owner: true, client: "claude", skills: [BRAND_PROFILE_SKILL, "brand-book-share"] }, forOwner).map((t) => t.name)
   assert.deepEqual(owner, [CONTEXT_TOOL.name, ...OWNER_READ_TOOLS.map((t) => t.name), skillToolName(BRAND_PROFILE_SKILL), skillToolName("brand-book-share"), "read_skill_file", READ_BRAND_PROFILE])
   const forOthers = servableSkills(catalog, new Set(["brand-book-share", BRAND_PROFILE_SKILL]))
   assert.ok(!connectorToolsFor({ ...base, skills: [BRAND_PROFILE_SKILL, "brand-book-share"] }, forOthers).some((t) => t.name === READ_BRAND_PROFILE))

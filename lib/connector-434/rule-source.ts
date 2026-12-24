@@ -5,7 +5,8 @@
  *
  * - Five documents, by key. There is no path argument: another document is a change to RULE_SOURCES, in the founder's
  *   lane, so the tool cannot grow into a general reader of the repository.
- * - The owner only, in the tool list (tools.ts OWNER_READ_TOOLS) and again here, before anything is read.
+ * - The owner only, and through Claude only (mayReadRuleSources), in the tool list (tools.ts connectorToolsFor) and again
+ *   here, before anything is read. Another assistant on the owner's sign-in is a change to RULE_SOURCE_CLIENTS.
  * - Read at `main`'s commit when it is called, through the read-only 434 Skill Reader App (lib/skills/source.ts).
  * - It fails closed: a file that cannot be read, or that carries no version line, is not served.
  * - The documents run to about 150,000 characters, more than an assistant takes in one result. So a call without a
@@ -29,6 +30,16 @@ export const RULE_SOURCES = {
 } as const
 export type RuleSourceKey = keyof typeof RULE_SOURCES
 export const RULE_SOURCE_KEYS = Object.keys(RULE_SOURCES) as [RuleSourceKey, ...RuleSourceKey[]]
+
+/**
+ * The assistants it answers, by the name of the Auth0 client their token proves (lib/owned-meta-oauth.ts), never by what a
+ * call says it is. Polí's scheduled runs are Claude's.
+ */
+export const RULE_SOURCE_CLIENTS: readonly string[] = ["claude"]
+
+/** Whether this caller may read the rule sources: the owner, through an assistant on RULE_SOURCE_CLIENTS. */
+export const mayReadRuleSources = (caller: Pick<Caller434, "owner" | "client">): boolean =>
+  caller.owner === true && typeof caller.client === "string" && RULE_SOURCE_CLIENTS.includes(caller.client)
 
 /** The `section` that asks for the whole document. */
 export const WHOLE_DOCUMENT = "all"
@@ -90,11 +101,12 @@ export interface RuleSourceAnswer {
   logged: Record<string, unknown>
 }
 
-export async function readRuleSource(caller: Pick<Caller434, "owner">, args: { doc: string; section?: string }, source: RuleSourceReader): Promise<RuleSourceAnswer> {
+export async function readRuleSource(caller: Pick<Caller434, "owner" | "client">, args: { doc: string; section?: string }, source: RuleSourceReader): Promise<RuleSourceAnswer> {
   const refuse = (code: string, error: string, logged: Record<string, unknown> = {}, body: Record<string, unknown> = {}): RuleSourceAnswer =>
     ({ ok: false, body: { error, code, ...body }, logged: { ...logged, refused: code } })
 
   if (caller.owner !== true) return refuse("not-owner", "Only the owner can read the rule sources through the connector.")
+  if (!mayReadRuleSources(caller)) return refuse("other-assistant", "The rule sources are not served to this assistant.")
   const doc = RULE_SOURCE_KEYS.find((k) => k === args.doc)
   if (!doc) return refuse("unknown-doc", `No such document. Use one of: ${RULE_SOURCE_KEYS.join(", ")}.`)
 

@@ -36,7 +36,7 @@ import { TASK_TOOLS, WORK_TOOLS_AT_FLOOR } from "../connector-434/tools"
 import { connectorCallerEmails, logCall } from "../connector-434/dispatch"
 import { HIDDEN_PERSON_LABEL, NextOwnerRefused, checkNextOwnerInput, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner } from "../next-owner"
 import { AskRefused, undoTaskEdit } from "../ask/edits"
-import { READ_RULE_SOURCE, RULE_SOURCES, RULE_SOURCE_KEYS, SECTION_MAX_CHARS, readRuleSource, type RuleSourceReader } from "../connector-434/rule-source"
+import { READ_RULE_SOURCE, RULE_SOURCES, RULE_SOURCE_CLIENTS, RULE_SOURCE_KEYS, SECTION_MAX_CHARS, mayReadRuleSources, readRuleSource, type RuleSourceReader } from "../connector-434/rule-source"
 
 const ISSUER = "https://434media.us.auth0.com/", AUDIENCE = "https://www.434media.com/api/434/mcp", CLIENT = "assistantClient01", SUB = "google-oauth2|1234567890"
 const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 2048 })
@@ -1465,6 +1465,7 @@ test("create_task stamps created_by: the caller, so a task they later put on the
 // ── read_rule_source (TSK-134; founder, 2026-12-18, option b). Every document below is invented. ─────────────────
 
 const RULE_COMMIT = "a".repeat(40)
+const RULE_CALLER = { owner: true, client: "claude" }
 const RULE_DOC = [
   "# Sample Standard", "", "**Version 4.2.1 — January 1, 2030**", "", "*Changed in 4.2.0: a sample note.*", "",
   "## 1. Kites", "", "Kites opening.", "", "### 1.1 Purpose", "", "Kite purpose.", "", "```", "# a comment, not a heading", "```", "", "Kite purpose, continued.", "", "### 1.2 String", "", "Kite string.", "",
@@ -1478,7 +1479,7 @@ const ruleReader = (text: string | Error = RULE_DOC) => {
   }
   return { reader, asked }
 }
-const readRule = (args: { doc: string; section?: string }, text: string | Error = RULE_DOC) => readRuleSource({ owner: true }, args, ruleReader(text).reader)
+const readRule = (args: { doc: string; section?: string }, text: string | Error = RULE_DOC) => readRuleSource(RULE_CALLER, args, ruleReader(text).reader)
 /** Everything the connector writes to its log while `fn` runs. */
 async function loggedBy(fn: () => Promise<void>) {
   const lines: string[] = [], kept = { info: console.info, error: console.error }
@@ -1497,13 +1498,13 @@ test("read_rule_source: five documents by key and nothing else, each at main's c
   })
   for (const doc of RULE_SOURCE_KEYS) {
     const { reader, asked } = ruleReader()
-    const r = await readRuleSource({ owner: true }, { doc, section: "1.2" }, reader)
+    const r = await readRuleSource(RULE_CALLER, { doc, section: "1.2" }, reader)
     assert.deepEqual(asked, ["main", `${RULE_COMMIT}:${RULE_SOURCES[doc]}`])
     assert.deepEqual(r.body, { doc, path: RULE_SOURCES[doc], commit: RULE_COMMIT, version: "4.2.1", sha256: sha256(RULE_DOC), section: "### 1.2 String", content: "### 1.2 String\n\nKite string.\n\n" })
   }
   for (const doc of ["", "pricing", "constructor", "Master", RULE_SOURCES.master, "../434-policy", "05 Run Logs/x.md"]) {
     const { reader, asked } = ruleReader()
-    const r = await readRuleSource({ owner: true }, { doc }, reader)
+    const r = await readRuleSource(RULE_CALLER, { doc }, reader)
     assert.deepEqual([r.ok, r.body.code, r.logged, asked], [false, "unknown-doc", { refused: "unknown-doc" }, []], doc)
   }
 })
@@ -1511,7 +1512,7 @@ test("read_rule_source: five documents by key and nothing else, each at main's c
 test("read_rule_source: listed for the owner alone, and refused to anyone else before anything is read", async () => {
   const staff = { email: "staff@434media.com", role: "crm_super_admin", skills: [COS, "admin-ask", "brand-content-production"] }
   const listed = (c: Parameters<typeof connectorToolsFor>[0]) => connectorToolsFor(c, [], { taskTools: true, founder: true }).filter((t) => t.name === READ_RULE_SOURCE)
-  assert.deepEqual(listed({ ...staff, owner: true }).map((t) => [t.readOnly, t.class]), [[true, "read"]])
+  assert.deepEqual(listed({ ...staff, ...RULE_CALLER }).map((t) => [t.readOnly, t.class]), [[true, "read"]])
   assert.deepEqual([...listed(staff), ...listed({ ...staff, owner: false }), ...listed(null)], [])
   assert.ok(!toolsFor({ ...staff, owner: true }).some((t) => t.name === READ_RULE_SOURCE), "not on the Ask panel")
   for (const caller of [{}, { owner: false }, { owner: "yes" as never }]) {
@@ -1519,6 +1520,19 @@ test("read_rule_source: listed for the owner alone, and refused to anyone else b
     const r = await readRuleSource(caller, { doc: "master", section: "all" }, reader)
     assert.deepEqual([r.ok, r.body.code, Object.keys(r.body), asked], [false, "not-owner", ["error", "code"], []])
   }
+  // On the owner's own sign-in, only through Claude: the name is the token's client, so no other value passes.
+  assert.deepEqual(RULE_SOURCE_CLIENTS, ["claude"])
+  assert.deepEqual([RULE_CALLER, { client: "claude" }, { owner: false, client: "claude" }].map(mayReadRuleSources), [true, false, false])
+  for (const client of ["chatgpt", "slack", "Claude", "claude ", "", undefined, ["claude"] as never]) {
+    const caller = { owner: true, client }
+    assert.deepEqual(listed({ ...staff, ...caller }), [], String(client))
+    const { reader, asked } = ruleReader()
+    const r = await readRuleSource(caller, { doc: "master", section: "all" }, reader)
+    assert.deepEqual([r.ok, r.body.code, Object.keys(r.body), r.logged, asked], [false, "other-assistant", ["error", "code"], { refused: "other-assistant" }, []], String(client))
+  }
+  // The owner's other reads stay as they were, for every assistant.
+  const reads = (client?: string) => connectorToolsFor({ ...staff, owner: true, client }, [], { taskTools: true, founder: true }).map((t) => t.name).filter((n) => n !== READ_RULE_SOURCE)
+  assert.deepEqual(reads("chatgpt"), reads("claude"))
   // The route hands the server's caller to it, takes the five keys only, and logs what it returns.
   const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
   assert.ok(route.includes("readRuleSource(p.caller, { doc, section }, { resolveCommit, readFileAt })"))
@@ -1530,7 +1544,7 @@ test("read_rule_source: an unreadable file or one with no version line is refuse
   await loggedBy(async () => {
     const gone = await readRule({ doc: "master", section: "all" }, new Error("404"))
     assert.deepEqual([gone.ok, gone.body.code, Object.keys(gone.body)], [false, "unreadable", ["error", "code"]])
-    const down = await readRuleSource({ owner: true }, { doc: "master" }, { resolveCommit: async () => { throw new Error("503") }, readFileAt: async () => RULE_DOC })
+    const down = await readRuleSource(RULE_CALLER, { doc: "master" }, { resolveCommit: async () => { throw new Error("503") }, readFileAt: async () => RULE_DOC })
     assert.deepEqual([down.ok, down.body.code], [false, "unreadable"])
   })
   // The version counts only as the line above the first section: not a change note, not a mention lower down.
