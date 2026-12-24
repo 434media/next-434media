@@ -293,7 +293,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
       execute: () => guard(() => deps.data.waiting()),
     }),
     find: tool({
-      description: "Find people, organizations, opportunities and tasks by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Each task and opportunity carries its reference. Only what the person asking may see.",
+      description: "Find people, organizations, opportunities and tasks by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Each task and opportunity carries its reference. Only what the person asking may see. A contact marked personal is never returned; it is looked up on /admin/people.",
       inputSchema: z.object({
         query: z.string().min(1).max(200),
         kinds: z.array(z.enum(FIND_KINDS)).optional().describe("which kinds of record to search; all when omitted"),

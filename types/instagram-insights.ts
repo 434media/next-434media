@@ -120,15 +120,15 @@ export interface InstagramInsightsResponse {
 }
 
 // Demographics Types
+export interface InstagramAudienceLists {
+  countries: Array<{ dimension: string; value: number }>
+  cities: Array<{ dimension: string; value: number }>
+  age_gender: Array<{ age: string; gender: string; value: number }>
+}
+
 export interface InstagramDemographics {
-  engaged_audience: {
-    countries: Array<{ dimension: string; value: number }>
-    cities: Array<{ dimension: string; value: number }>
-    age_gender: Array<{ age: string; gender: string; value: number }>
-  }
-  follower_demographics?: {
-    countries: Array<{ dimension: string; value: number }>
-  } | null
+  engaged_audience: InstagramAudienceLists
+  follower_demographics?: InstagramAudienceLists | null
 }
 
 // Online Followers (Best Time to Post)
