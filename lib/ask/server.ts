@@ -25,6 +25,7 @@ import type { ConfirmDeps } from "./confirm"
 import { askMonthlyCapUsd, askSpendOf } from "./limits"
 import { parseRef } from "../record-refs"
 import type { TaskViewer } from "../founder-rows"
+import { peopleMatching } from "./people-find"
 import { taskByRefFor, tasksMatching } from "./task-find"
 
 const LIMIT = 10
@@ -157,8 +158,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         const { getVisibleCoreView } = await import("../core-model/read")
         const view = await getVisibleCoreView(viewer)
         if (kinds.includes("people")) {
-          out.people = view.people.filter((p) => has(q, p.name, p.title, ...p.emails)).slice(0, LIMIT)
-            .map((p) => ({ id: p.id, name: p.name, title: p.title, email: p.emails[0], stage: p.lifecycle_stage, stored: !p.read_only }))
+          out.people = peopleMatching(view.people, q, viewer, LIMIT)
         }
         if (kinds.includes("organizations")) {
           out.organizations = view.organizations.filter((o) => has(q, o.name, o.domain, o.industry)).slice(0, LIMIT)

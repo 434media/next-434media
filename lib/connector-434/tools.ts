@@ -271,7 +271,7 @@ export const OWNER_READ_TOOLS: Tool434[] = [
   {
     name: "find",
     title: "Find in the CRM",
-    description: "The owner only. Find people, organizations, opportunities and tasks in the 434 CRM by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Returns ids, references and a few fields each, as the owner sees them in the admin. Read only.",
+    description: "The owner only. Find people, organizations, opportunities and tasks in the 434 CRM by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Returns ids, references and a few fields each, as the owner sees them in the admin. A contact he marked personal is never returned; he looks it up on /admin/people. Read only.",
     readOnly: true,
     class: "read",
   },

@@ -3,6 +3,7 @@
 import { useState } from "react"
 import { motion } from "motion/react"
 import { Globe, MapPin, Users, ChevronDown } from "lucide-react"
+import { audienceToShow } from "../../lib/instagram-demographics"
 import type { InstagramDemographics } from "../../types/instagram-insights"
 
 interface InstagramDemographicsProps {
@@ -52,19 +53,25 @@ export function InstagramDemographics({ demographics, isLoading }: InstagramDemo
     )
   }
 
-  if (!demographics) {
+  const audience = demographics && audienceToShow(demographics)
+
+  if (!audience) {
     return (
       <div className="bg-white rounded-md ring-1 ring-neutral-200/70 p-6 text-center">
         <div className="grid h-9 w-9 place-items-center rounded-md bg-neutral-100 text-neutral-700 mx-auto mb-3">
           <Globe className="w-5 h-5" />
         </div>
         <p className="text-neutral-500 text-sm">Demographics data not available</p>
-        <p className="text-neutral-400 text-xs mt-1">Requires 100+ followers</p>
+        <p className="text-neutral-400 text-xs mt-1">
+          {demographics
+            ? "Instagram sent no audience data. It needs at least 100 followers."
+            : "Could not read it from Instagram. Refresh to try again."}
+        </p>
       </div>
     )
   }
 
-  const { countries, cities, age_gender } = demographics.engaged_audience
+  const { countries, cities, age_gender } = audience.lists
 
   const tabs = [
     { id: "countries" as const, label: "Countries", icon: Globe, count: countries.length },
@@ -118,6 +125,11 @@ export function InstagramDemographics({ demographics, isLoading }: InstagramDemo
 
       {/* Content */}
       <div className="p-4">
+        {currentData.length === 0 && (
+          <p className="py-6 text-center text-xs text-neutral-500">
+            Instagram did not send this list.
+          </p>
+        )}
         <div className="space-y-1.5">
           {/* eslint-disable-next-line @typescript-eslint/no-explicit-any */}
           {displayData.map((item: any, index: number) => {
@@ -185,7 +197,8 @@ export function InstagramDemographics({ demographics, isLoading }: InstagramDemo
         {/* Summary */}
         <div className="mt-4 pt-4 border-t border-neutral-100 text-center">
           <p className="text-neutral-500 text-xs tabular-nums">
-            Engaged audience · last 90 days · Total: {totalValue.toLocaleString()}
+            {audience.source === "engaged" ? "Engaged audience · last 30 days" : "Followers · all time"} · Total listed:{" "}
+            {totalValue.toLocaleString()}
           </p>
         </div>
       </div>
