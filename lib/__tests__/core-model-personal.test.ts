@@ -18,6 +18,7 @@ import { join } from "node:path"
 import type { Activity, AddressBook, Person } from "../../types/core-model"
 import { agentMayUse, canHandlePersonal, canSee, canSetVisibility, effectiveVisibility } from "../core-model/visibility"
 import { filterViewFor } from "../core-model/view-filter"
+import { peopleMatching } from "../ask/people-find"
 import { canEmail, consentFromSource } from "../core-model/consent"
 import { stageMoveRefusal } from "../core-model/lifecycle"
 import { emptyAddressBook, mergeLatestEditWins, applyPersonEditToBook, personFieldsFromBook } from "../core-model/address-book"
@@ -87,6 +88,34 @@ test("visibility: agents read a personal contact only to suggest promotion to th
   // Acting for anyone else, not even the suggestion.
   assert.equal(agentMayUse(personal, "suggest_promotion", SUPER_ADMIN), false)
   assert.equal(agentMayUse({ relationship: "business", visibility: "business" }, "contact", STAFF), true)
+})
+
+test("visibility: the search an assistant uses never returns a personal contact, even to one asking for the founder", () => {
+  const person = (id: string, over: Partial<Person>) =>
+    ({ id, name: `Sam ${id}`, title: "Baker", emails: [`${id}@bakery.test`], lifecycle_stage: "contact", relationship: "business", visibility: "business", ...over }) as Person
+  const people = [
+    person("friend", { relationship: "personal", visibility: "private" }),
+    // One field wrong still hides the contact.
+    person("mislabeled", { relationship: "personal", visibility: "business" }),
+    person("client", { lifecycle_stage: "customer" }),
+    person("vip", { visibility: "restricted" }),
+  ]
+  // By name, title, whole email and part of one: every field the search reads.
+  for (const q of ["sam", "Baker", "bakery.test", "  SAM "]) {
+    assert.deepEqual(peopleMatching(people, q, FOUNDER, 10).map((p) => p.id), ["client", "vip"], q)
+    assert.deepEqual(peopleMatching(people, q, STAFF, 10).map((p) => p.id), ["client"], q)
+  }
+  for (const q of ["friend@bakery.test", "Sam friend", "mislabeled"]) assert.deepEqual(peopleMatching(people, q, FOUNDER, 10), [], q)
+  // A hidden contact never uses up a place in the list, so its absence cannot be counted.
+  assert.deepEqual(peopleMatching(people, "sam", FOUNDER, 2).map((p) => p.id), ["client", "vip"])
+  assert.deepEqual(peopleMatching(people, "client@", FOUNDER, 10), [{ id: "client", name: "Sam client", title: "Baker", email: "client@bakery.test", stage: "customer", stored: true }])
+})
+
+test("visibility: the Ask panel and the connector search people only through that search", () => {
+  const server = read("lib/ask/server.ts")
+  assert.match(server, /out\.people = peopleMatching\(view\.people, q, viewer, LIMIT\)/)
+  assert.equal(server.match(/view\.people/g)?.length, 1, "no other read of the people list in lib/ask/server.ts")
+  assert.match(read("app/api/434/mcp/route.ts"), /liveAskData\(session, await viewerOf\(session\)\)/)
 })
 
 test("visibility: the read filter removes private people with their links and activities, and private phone arrivals", async () => {
