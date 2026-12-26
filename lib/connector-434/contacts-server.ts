@@ -34,11 +34,11 @@ import { visibleTasks } from "../founder-rows"
 import type { CohortLike } from "../prospecting/cohort-match"
 import { REF_COUNTER_COLLECTION } from "../record-refs"
 import {
-  NOTHING, alikeRefusal, bookkeeperRefusal, companiesNamed, checkAddContact, checkReadContact, checkRemoveContact, checkUpdateContact, companyInLookup, companyTarget, contactEdit, contactRecord, contactRevision,
-  duplicateRefusal, duplicatesOf, findContact, isProtected, loggableId, lookupNote, mayUse, notFound, openItemsOf, protectedContacts, reachesProtected, removedNote, searchContacts,
-  type AddContactInput, type ContactAction, type ContactRecord, type ContactRow, type ContactViews, type FoundContact, type OpenItems, type ReadContactInput, type RemoveContactInput, type UpdateContactInput,
+  NOTHING, alikeRefusal, bookkeeperHeld, bookkeeperRefusal, bookkeeperStored, companiesNamed, checkAddContact, checkReadContact, checkRemoveContact, checkUpdateContact, companyInLookup, companyTarget, contactEdit, contactRecord, contactRevision,
+  duplicateRefusal, duplicatesOf, findContact, isBookkeeperTitle, isProtected, loggableId, lookupNote, mayUse, notFound, openItemsOf, protectedContacts, reachesProtected, removedNote, searchContacts,
+  type AddContactInput, type ContactAction, type ContactRecord, type ContactRow, type ContactViews, type FoundContact, type OpenItems, type ReadContactInput, type RemoveContactInput, type StoredContacts, type UpdateContactInput,
 } from "./contacts"
-import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, removesInLastHour, workAllowed, writesInLastHour } from "./work"
+import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, addInProgress, removesInLastHour, workAllowed, writesInLastHour } from "./work"
 import { gate, hourBefore, liveWorkDeps, notInSlack, versionGate, viewerOf, writeLimit, type WorkCaller, type WorkDeps } from "./work-server"
 
 const PEOPLE = "crm_people"
@@ -49,6 +49,8 @@ export interface ContactDeps extends WorkDeps {
   store: CoreStore
   /** The CRM and the Lookup as this viewer may see them; `fresh` drops every cached list first. */
   contactViews: (viewer: VisibilityViewer, opts: { fresh: boolean }) => Promise<ContactViews & { warnings: string[] }>
+  /** Every stored contact and link, read now and unfiltered. Only for the check before the first bookkeeper is added. */
+  storedContacts: () => Promise<StoredContacts>
   cohorts: () => Promise<CohortLike[]>
   /** What the open-item counts are made from. */
   openSources: () => Promise<{ tasks: Task[]; clients: ClientRecord[]; leads: Lead[] }>
@@ -60,6 +62,8 @@ function founderOnly(caller: WorkCaller): void {
   if (caller.actor !== "founder") throw new WorkRefused(`Only the founder's own sign-in reads or changes contacts here. ${NOTHING}`, "founder-only")
 }
 
+const unreadable = () => new WorkRefused(`Part of the CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
+
 /** A source whose failed read hides no contact, so a write may go on without it. */
 const HIDES_NO_CONTACT = /^(ICP cohorts|Google Contacts arrivals|Contact form states) could not be read$/
 
@@ -70,7 +74,7 @@ const HIDES_NO_CONTACT = /^(ICP cohorts|Google Contacts arrivals|Contact form st
 async function views(deps: ContactDeps, caller: WorkCaller, use: "read" | "search" | "write"): Promise<ContactViews & { partial: boolean }> {
   const { crm, lookup, warnings } = await deps.contactViews(viewerOf(caller), { fresh: use !== "search" })
   const partial = warnings.some((w) => !HIDES_NO_CONTACT.test(w))
-  if (partial && use === "write") throw new WorkRefused(`Part of the CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
+  if (partial && use === "write") throw unreadable()
   return { crm, lookup, partial }
 }
 
@@ -88,9 +92,9 @@ const changedSince = (id: string) => new WorkRefused(`That contact has changed s
 const usable = (person: Person, purpose: "read" | "edit", viewer: VisibilityViewer) => canSee(person, viewer) && mayUse(person, purpose, viewer)
 
 /** Refuses an email another contact holds in the store: it stays theirs after it is taken off their record. */
-async function emailFree(deps: ContactDeps, caller: WorkCaller, address: string, own?: string): Promise<void> {
+async function emailFree(deps: ContactDeps, caller: WorkCaller, address: string, { own, bookkeeper }: { own?: string; bookkeeper?: boolean } = {}): Promise<void> {
   const holder = await deps.store.findPersonByEmail(address)
-  if (holder && holder.id !== own) throw duplicateRefusal(usable(holder, "read", viewerOf(caller)) ? { person: holder, inLookup: isInLookup(holder) } : null)
+  if (holder && holder.id !== own) throw duplicateRefusal(usable(holder, "read", viewerOf(caller)) ? { person: holder, inLookup: isInLookup(holder) } : null, bookkeeper)
 }
 
 /** The stored record read once more, just before the write: the view took seconds to build. */
@@ -99,6 +103,16 @@ async function stillAsRead(deps: ContactDeps, caller: WorkCaller, { person, inLo
   const now = await deps.store.getPerson(person.id)
   if (!now || now.merged_into || !usable(now, "edit", viewerOf(caller))) throw notFound()
   if (now.updated_at !== person.updated_at || isInLookup(now) !== inLookup) throw changedSince(person.id)
+}
+
+/**
+ * The check for the bookkeeper's title once more, on the store itself, just before the first one is written: the view
+ * took seconds to build. It comes after the count, which lets one add of a bookkeeper through at a time.
+ */
+async function noBookkeeperYet(deps: ContactDeps): Promise<void> {
+  const stored = await deps.storedContacts().catch(() => null)
+  if (!stored) throw unreadable()
+  if (bookkeeperStored(stored)) throw bookkeeperHeld()
 }
 
 async function openItems(deps: ContactDeps, person: Person): Promise<OpenItems | null> {
@@ -114,8 +128,9 @@ async function openItems(deps: ContactDeps, person: Person): Promise<OpenItems |
 /**
  * One contact write with its ledger. The task is recorded first, in a transaction that counts this hour's ledger tasks:
  * every such transaction reads and writes COUNT_GUARD, so one that commits in between makes this one count again.
+ * `alone`: refused while another contact is being added, so of two first bookkeepers at once only one is written.
  */
-async function recorded<T extends { id: string }>(deps: ContactDeps, caller: WorkCaller, objective: string, about: string | undefined, reasonCode: string, write: () => Promise<T>): Promise<T> {
+async function recorded<T extends { id: string }>(deps: ContactDeps, caller: WorkCaller, objective: string, about: string | undefined, reasonCode: string, write: () => Promise<T>, { alone = false } = {}): Promise<T> {
   const now = deps.now()
   const taskId = `connector-contact-${deps.newId()}`
   const event = `${PEOPLE}:${about ?? "new"}`
@@ -126,6 +141,7 @@ async function recorded<T extends { id: string }>(deps: ContactDeps, caller: Wor
     await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
     const recent = await deps.recentTasks(hourBefore(now))
     if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
+    if (alone && addInProgress(recent, now)) throw new WorkRefused(`Another contact is being added right now. Try again in a minute. ${NOTHING}`, "busy")
     if (objective === REMOVE_CONTACT_OBJECTIVE && removesInLastHour(recent, caller.actor, now) >= REMOVES_PER_HOUR) {
       throw new WorkRefused(`${REMOVES_PER_HOUR} contacts were removed in the last hour, the limit. ${NOTHING} The founder can move more in the admin, or wait.`, "remove-limit", about)
     }
@@ -223,18 +239,23 @@ export async function readContact(deps: ContactDeps, caller: WorkCaller, input: 
 
 // ── add_contact ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** add_contact: one business contact, at the contact stage, source `manual`, which grants no consent. */
+/**
+ * add_contact: one business contact, at the contact stage, source `manual`, which grants no consent. The bookkeeper's
+ * only while nobody holds that title, personal contacts and the Lookup included.
+ */
 export async function addContact(deps: ContactDeps, caller: WorkCaller, input: AddContactInput): Promise<{ id: string; added: true; name: string; company: string | null; notice?: string }> {
   founderOnly(caller)
   const c = checkAddContact(input)
   await gate(deps, caller, c.skillVersion, { floor: "contacts" })
   const viewer = viewerOf(caller)
   const v = await views(deps, caller, "write")
-  if (reachesProtected(protectedContacts(v), { company: c.company, website: c.website, emails: c.email ? [c.email] : [] })) throw bookkeeperRefusal()
+  const held = protectedContacts(v), bookkeeper = isBookkeeperTitle(c.title)
+  if (bookkeeper && held.people.size) throw bookkeeperHeld()
+  if (reachesProtected(held, { company: c.company, website: c.website, emails: c.email ? [c.email] : [] })) throw bookkeeperRefusal()
 
   const same = duplicatesOf(v, c, viewer)
-  if (same.email) throw duplicateRefusal(same.email.usable ? same.email.found : null)
-  if (c.email) await emailFree(deps, caller, c.email)
+  if (same.email) throw duplicateRefusal(same.email.usable ? same.email.found : null, bookkeeper)
+  if (c.email) await emailFree(deps, caller, c.email, { bookkeeper })
   if (same.alike.length && !c.differentPerson) throw alikeRefusal(same.alike)
 
   // The company is decided before anything is written. With a site or a business address the arrival links it by that
@@ -245,6 +266,7 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
   const cohorts = await deps.cohorts()
 
   return recorded(deps, caller, ADD_CONTACT_OBJECTIVE, undefined, "contact-added", async () => {
+    if (bookkeeper) await noBookkeeperYet(deps)
     const at = deps.now()
     const { person, organization, activity, created } = await recordArrival(
       deps.store,
@@ -265,7 +287,7 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
       notices.push("The contact was added, but still shows as waiting in the inbox.")
     })
     // Someone else added that address in the same moment, so this joined their contact instead of making one.
-    if (!created) throw new WorkRefused(`Someone added a contact with that email at the same moment (id ${person.id}). Read it, then change it with update_contact.`, "duplicate", loggableId(person.id))
+    if (!created) throw new WorkRefused(`Someone added a contact with that email at the same moment (id ${person.id}). ${bookkeeper ? "The founder finishes it in the admin." : "Read it, then change it with update_contact."}`, "duplicate", loggableId(person.id))
     let company = organization?.name ?? null
     if (byName) {
       try {
@@ -273,15 +295,17 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
         company = v.crm.organizations.find((o) => o.id === byName.organization_id)?.name ?? c.company ?? null
       } catch (e) {
         failed("the company link did not finish", e)
-        notices.push("The contact was added, but linking the company did not finish. Read the contact, then set the company with update_contact.")
+        notices.push(`The contact was added, but linking the company did not finish. ${bookkeeper ? "The founder links it in the admin." : "Read the contact, then set the company with update_contact."}`)
       }
     }
     // The arrival links by web address, so a company known only by its name stays a second record.
     if (c.company && organization && companiesNamed(v, c.company).some((o) => !o.domain && o.id !== organization.id)) notices.push("The CRM also holds a company of that name with no website on file, so there are now two. Tell the founder.")
     const other = !!c.company && !!company && company.toLowerCase() !== c.company.toLowerCase()
     if (other) notices.push(`Linked to ${company}, the company the CRM holds for that name or web address.`)
+    // The guard goes by the company they are linked to, so the name he gave is not covered until the record carries it.
+    if (other && bookkeeper) notices.push(`Only ${company} is protected as the bookkeeper's company, not the name he gave. Tell the founder: he renames it in the admin.`)
     return { id: person.id, added: true as const, name: person.name, company, ...(notices.length ? { notice: notices.join(" ") } : {}) }
-  })
+  }, { alone: bookkeeper })
 }
 
 // ── update_contact ───────────────────────────────────────────────────────────────────────────────────────────────
@@ -325,7 +349,7 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
   for (const e of (c.emails ?? []).filter((x) => !person.emails.includes(x))) {
     const listed = duplicatesOf(v, { name: "", email: e }, viewer).email
     if (listed) throw duplicateRefusal(listed.usable ? listed.found : null)
-    await emailFree(deps, caller, e, person.id)
+    await emailFree(deps, caller, e, { own: person.id })
   }
   const { edit, fields } = contactEdit(v, person, c)
   if (!fields.length) return { id: person.id, changed: [], name: person.name, notice: "The contact already reads that way, so nothing was written." }
@@ -392,13 +416,19 @@ export async function removeContact(deps: ContactDeps, caller: WorkCaller, input
 
 /** The live stores. `publishedVersion` is the connector's served Chief of Staff version (app/api/434/mcp/route.ts). */
 export async function liveContactDeps(publishedVersion: () => Promise<string | null>): Promise<ContactDeps> {
-  const [work, { firestoreCoreStore }, { crmAndLookupFor }, { listIcpCohorts }, { getAllTasks, getClients }, { getLeads }] = await Promise.all([
-    liveWorkDeps(publishedVersion), import("../core-model/firestore-store"), import("../core-model/cleanup-server"), import("../firestore-icp-cohorts"), import("../firestore-crm"), import("../firestore-leads"),
+  const [work, { firestoreCoreStore }, { crmAndLookupFor }, { listIcpCohorts }, { getAllTasks, getClients }, { getLeads }, { invalidatePeople, listPeople }, { invalidateAffiliations, listAffiliations }] = await Promise.all([
+    liveWorkDeps(publishedVersion), import("../core-model/firestore-store"), import("../core-model/cleanup-server"), import("../firestore-icp-cohorts"), import("../firestore-crm"), import("../firestore-leads"), import("../firestore-people"), import("../firestore-affiliations"),
   ])
   return {
     ...work,
     store: firestoreCoreStore,
     contactViews: crmAndLookupFor,
+    storedContacts: async () => {
+      invalidatePeople()
+      invalidateAffiliations()
+      const [people, affiliations] = await Promise.all([listPeople(), listAffiliations()])
+      return { people, affiliations }
+    },
     cohorts: () => listIcpCohorts().catch(() => []),
     openSources: async () => {
       const [tasks, clients, leads] = await Promise.all([getAllTasks(), getClients({ strict: true }), getLeads()])

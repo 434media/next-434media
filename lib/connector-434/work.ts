@@ -679,6 +679,14 @@ export function removesInLastHour(tasks: { requestedBy?: unknown; objective?: un
   return writesInLastHour(tasks.filter((t) => t.objective === REMOVE_CONTACT_OBJECTIVE), actor, now)
 }
 
+/**
+ * Whether another contact is being added right now: a ledger task still `running` that was made in the last minute. The
+ * connector's calls end at 30 seconds, so an older one died and holds nobody up.
+ */
+export function addInProgress(tasks: { objective?: unknown; createdAt?: unknown; state?: unknown }[], now: string): boolean {
+  return tasks.some((t) => t.objective === ADD_CONTACT_OBJECTIVE && t.state === "running" && Date.parse(String(t.createdAt)) >= Date.parse(now) - 60_000)
+}
+
 /** Whether the switch lets a working tool run: not while Stop all is on, and not while the skill is `off`. */
 export function workAllowed(c: { stopped: boolean; skills: Record<string, string> }): WorkRefused | null {
   if (c.stopped) return new WorkRefused("The agents are stopped (Stop all on the Agents page). Nothing was written.", "stopped")
