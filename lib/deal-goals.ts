@@ -13,7 +13,8 @@ import type { User } from "./session-cookie"
  * `progress` is added only for a holder of the deals permission (lib/auth.ts canMakeDeals), and is worked out here, on the
  * server, from every win of the year: the whole percent of the goal won, and what the holder's own deals won, left out
  * when they won none. Nobody else's amount and no dollar total for the brand is sent. Everyone else is sent the goals
- * alone, as before: a failed roster read grants nothing. So is the founder, whose page adds up the deals it holds.
+ * alone, as before, a super admin or an owner without the grant included. So is the founder, whose page adds up the deals
+ * it holds.
  *
  * The deals are read `strict`: when they cannot be read this throws, rather than answer that nothing has been won.
  */

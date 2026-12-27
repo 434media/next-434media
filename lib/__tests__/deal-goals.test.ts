@@ -61,12 +61,14 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
 }
 const goalOf = (goals: BrandGoal[], brand = "434 Media") => goals.find((g) => g.brand === brand) as BrandGoal
 
-test("the permission is read as content's is: named on an active record, or an active super admin", () => {
+test("the permission is held by grant alone: named on an active record, whatever the role", () => {
   assert.equal(DEALS_PERMISSION, "deals")
   assert.equal(rosterCanMakeDeals({ role: "crm_only", isActive: true, permissions: ["deals"] }), true)
   assert.equal(rosterCanMakeDeals({ role: "crm_only", permissions: ["content", "deals"] }), true)
-  assert.equal(rosterCanMakeDeals({ role: "crm_super_admin", isActive: true }), true)
+  assert.equal(rosterCanMakeDeals({ role: "crm_super_admin", isActive: true, permissions: ["deals"] }), true)
   for (const data of [
+    { role: "crm_super_admin", isActive: true },
+    { role: "crm_super_admin", isActive: true, permissions: ["content"] },
     { role: "full_admin", isActive: true },
     { role: "full_admin", isActive: true, permissions: ["content"] },
     { role: "crm_only", isActive: false, permissions: ["deals"] },
@@ -88,10 +90,34 @@ test("a failed roster read, no record and no address grant nothing", () => quiet
     return collection(name)
   }
   assert.equal(await canMakeDeals(SELLER.email), false)
-  assert.equal(await canMakeDeals("owner@example.test"), true, "an owner by configuration, as for content")
   const goals = await goalsForViewer(SELLER, NOW)
   assert.equal(goalOf(goals).annualGoal, TARGET)
   assert.ok(goals.every((g) => !("progress" in g)), "the goals alone")
+}))
+
+test("a super admin and a configured owner are sent progress only when it is granted to them", () => quietly(async () => {
+  for (const who of [person("super", "crm_super_admin"), person("owner", "full_admin"), person("owner", "crm_super_admin")]) {
+    const label = `${who.email} as ${who.role}`
+    member(who, { permissions: ["content"] })
+    assert.equal(await canMakeDeals(who.email), false, label)
+    const without = await goalsForViewer(who, NOW)
+    assert.equal(goalOf(without).annualGoal, TARGET, label)
+    assert.ok(without.every((g) => !("progress" in g)), label)
+    member(who, { permissions: ["content", "deals"] })
+    assert.deepEqual(goalOf(await goalsForViewer(who, NOW)).progress, { percent_won: PERCENT }, label)
+  }
+  db.docs.delete("crm_team_members/Invented owner")
+  assert.equal(await canMakeDeals("owner@example.test"), false, "an owner with no roster record")
+}))
+
+test("two roster records for one address grant nothing, and neither does a deactivated one", () => quietly(async () => {
+  db.docs.set("crm_team_members/second", { email: SELLER.email, name: "Invented second", role: "crm_only", isActive: true, permissions: ["deals"] })
+  assert.equal(await canMakeDeals(SELLER.email), false)
+  assert.ok((await goalsForViewer(SELLER, NOW)).every((g) => !("progress" in g)), "the goals alone")
+  db.docs.delete("crm_team_members/second")
+  assert.equal(await canMakeDeals(SELLER.email), true, "one record again")
+  member(SELLER, { permissions: ["deals"], isActive: false })
+  assert.equal(await canMakeDeals(SELLER.email), false)
 }))
 
 test("a holder is sent the target, the whole percent won this year and their own wins, and nothing else", () => quietly(async () => {
