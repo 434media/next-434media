@@ -71,10 +71,10 @@ const PLAIN: Record<string, string> = {
   "core/people/[id] PATCH": EDIT,
   "crm GET": READ,
   "crm/assets GET": READ,
-  "crm/brand-goals GET": READ,
   "crm/builders GET": READ,
   "crm/clients GET": READ,
   "crm/clients POST": CREATE,
+  "crm/clients PUT": EDIT + "; a deal is not found for anyone it is not theirs, and what a save may change is clientSaveFor (lib/deal-amounts.ts, TSK-179)",
   "crm/clients/[id]/360 GET": READ,
   "crm/cohort-tasks GET": READ,
   "crm/cohort-tasks POST": CREATE,
@@ -155,7 +155,7 @@ const PLAIN: Record<string, string> = {
 /** Moved to requireFullAdmin by the F7 matrix: destructive, external (Mailchimp, migrations) and paid (Apollo, models). */
 const MOVED = [
   "analytics/annotations POST", "analytics/annotations DELETE", "analytics/goals POST", "analytics/goals/[id] PATCH",
-  "analytics/goals/[id] DELETE", "audiences/partner-list-members/[id] DELETE", "crm/assets DELETE", "crm/clients DELETE",
+  "analytics/goals/[id] DELETE", "audiences/partner-list-members/[id] DELETE", "crm/assets DELETE",
   "crm/content-posts DELETE", "crm/decks/[id] DELETE", "crm/pm-records DELETE", "crm/sales-reps DELETE", "crm/tags DELETE",
   "crm/tags POST", "crm/tasks/delete-team DELETE", "email-lists-firestore DELETE", "event-registrations DELETE",
   "events-aims/[id] DELETE", "events/[id] DELETE", "project-management DELETE", "sops DELETE",
@@ -172,6 +172,9 @@ const OWNERSHIP = [
   "crm/tasks PUT", "crm/tasks DELETE", "leads/[id] PATCH", "leads/[id] DELETE", "crm/cohort-tasks PATCH",
   "crm/cohort-tasks DELETE",
 ]
+
+/** A deal is the founder's or its creator's to delete, by sign-in address: never by role, name or assignment (TSK-179). */
+const DEAL_CREATOR = ["crm/clients DELETE"]
 
 function files(dir: string, name: RegExp): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -262,6 +265,17 @@ test("own-record handlers check ownership for anyone below full admin", () => {
   }
 })
 
+test("a deal's delete is the founder's or its creator's, a client's a full admin's, and neither goes by name or assignment", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const key of DEAL_CREATOR) {
+    const h = byKey.get(key)
+    assert.ok(h?.body, `${key}: not found`)
+    assert.match(h.body, /stored\.is_opportunity && !maySeeDeal\(viewer, stored\)/, key)
+    assert.match(h.body, /stored\.is_opportunity \? !mayGiveDeal\(viewer, stored\) : !\(await hasFullAdmin\(authResult\.session\)\)/, key)
+    assert.doesNotMatch(h.body, /ownsRecord\(|assigned_to/, key)
+  }
+})
+
 test("ownsRecord matches the caller by email or name, in any owner field, ignoring case", () => {
   const me = { email: "staffer@workspace.test", name: "Sam Staffer" }
   assert.equal(ownsRecord(me, "STAFFER@workspace.test"), true)
@@ -289,6 +303,8 @@ const FOUNDER_ONLY = [
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
   "core/cleanup GET", "core/cleanup/[runId]/add POST", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST",
   "core/cleanup/add-plan POST", "core/cleanup/plan POST",
+  // A brand's yearly goal is the company's (TSK-179).
+  "crm/brand-goals GET", "crm/brand-goals PATCH",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST",

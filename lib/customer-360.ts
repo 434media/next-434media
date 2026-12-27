@@ -1,4 +1,6 @@
 import { getDb } from "./firebase-admin"
+import { amountsScope, clientForViewer, dealsForViewer, type AmountsScope } from "./deal-amounts"
+import type { DealViewer } from "./deal-owners"
 import { getClientById, getOpportunitiesByClient } from "./firestore-crm"
 import type { ClientRecord, Opportunity } from "../types/crm-types"
 
@@ -59,6 +61,8 @@ export interface TimelineEntry {
 }
 
 export interface Customer360 {
+  /** Whose deals the counts and totals in `summary` are made from (lib/deal-amounts.ts). */
+  amounts_scope: AmountsScope
   client: ClientRecord
   emails: string[]
   summary: {
@@ -273,8 +277,14 @@ function buildTimeline(
 // MAIN ORCHESTRATOR
 // ============================================
 
-export async function getCustomer360(clientId: string): Promise<Customer360 | null> {
-  const client = await getClientById(clientId)
+/**
+ * Everything known about one client, as this person may see it: of the deals under it, their own alone, in the list, the
+ * timeline, the counts and the totals (lib/deal-owners.ts). Null when it is a deal that is not theirs, as when it does
+ * not exist.
+ */
+export async function getCustomer360(clientId: string, viewer: DealViewer): Promise<Customer360 | null> {
+  const stored = await getClientById(clientId)
+  const client = stored && clientForViewer(stored, viewer)
   if (!client) return null
 
   const emails = collectEmails(client)
@@ -284,7 +294,7 @@ export async function getCustomer360(clientId: string): Promise<Customer360 | nu
   }
 
   const [opportunities, mailchimpSubscribers, emailSignups, contactForms] = await Promise.all([
-    getOpportunitiesByClient(clientId).catch((err) => {
+    getOpportunitiesByClient(clientId).then((deals) => dealsForViewer(deals, viewer)).catch((err) => {
       warnings.push(`opportunities query failed: ${err instanceof Error ? err.message : err}`)
       return [] as Opportunity[]
     }),
@@ -321,6 +331,7 @@ export async function getCustomer360(clientId: string): Promise<Customer360 | nu
   const lastTouch = allDates.length > 0 ? allDates[0] : null
 
   return {
+    amounts_scope: amountsScope(viewer),
     client,
     emails,
     summary: {

@@ -13,6 +13,7 @@ import { randomUUID } from "node:crypto"
 import type { LanguageModel } from "ai"
 import { canAccessSection, type RosterRecord, type User } from "../auth"
 import { founderDecision, founderEmails } from "../founder-guard"
+import { dealViewerOf, maySeeDeal } from "../deal-owners"
 import { readAgentControls } from "../agent/controls"
 import { firestoreAgentDb } from "../agent/ledger-server"
 import { AGENT_TASKS_COLLECTION } from "../agent/ledger"
@@ -67,6 +68,8 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
 /** The admin's data as this person may see and change it. */
 export function liveAskData(session: User, viewer: Viewer, origin = "https://www.434media.com"): AskData {
   const crm = canAccessSection(session, "crm")
+  // A deal that is not this person's reads as one that does not exist, here and in a stage change (TSK-179).
+  const myDeal = (deal: object | null | undefined) => maySeeDeal(dealViewerOf(session), deal)
   // Who this person is for the founder's rows (TSK-113): read once a turn, when a task is first looked at. Fails closed:
   // when his rows cannot be told apart, the read throws and no task is returned.
   let taskViewer: Promise<TaskViewer> | null = null
@@ -143,7 +146,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         if (asRef.type === "OPP") {
           const { getOpportunityByRef } = await import("../firestore-crm")
           const c = await getOpportunityByRef(asRef.ref)
-          out.opportunities = c ? [{ id: c.id, ref: c.ref, name: c.title || c.company_name || c.name, company: c.company_name || c.name, stage: c.disposition ?? null, brand: c.brand, archived: c.is_archived || undefined, from_ref: c.from_ref }] : []
+          out.opportunities = c && myDeal(c) ? [{ id: c.id, ref: c.ref, name: c.title || c.company_name || c.name, company: c.company_name || c.name, stage: c.disposition ?? null, brand: c.brand, archived: c.is_archived || undefined, from_ref: c.from_ref }] : []
         } else if (asRef.type === "TSK") {
           const { getTaskByRef } = await import("../firestore-crm")
           // A founder's row is not there for anyone but its creator and his named next owner (lib/ask/task-find.ts).
@@ -166,7 +169,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
       }
       if (crm && kinds.includes("opportunities")) {
         const { getClients } = await import("../firestore-crm")
-        out.opportunities = (await getClients()).filter((c) => c.is_opportunity && !c.is_archived && has(q, c.name, c.company_name, c.title)).slice(0, LIMIT)
+        out.opportunities = (await getClients()).filter((c) => c.is_opportunity && !c.is_archived && myDeal(c) && has(q, c.name, c.company_name, c.title)).slice(0, LIMIT)
           .map((c) => ({ id: c.id, ref: c.ref, name: c.title || c.company_name || c.name, company: c.company_name || c.name, stage: c.disposition ?? null, brand: c.brand }))
       }
       if (crm && kinds.includes("tasks")) {
@@ -186,7 +189,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
       if (!crm || !parsed) return null
       if (parsed.type === "OPP") {
         const c = await (await import("../firestore-crm")).getOpportunityByRef(parsed.ref)
-        return c && c.is_opportunity ? { kind: "opportunity" as const, id: c.id } : null
+        return c && c.is_opportunity && myDeal(c) ? { kind: "opportunity" as const, id: c.id } : null
       }
       if (parsed.type === "TSK") {
         const t = taskByRefFor(await (await import("../firestore-crm")).getTaskByRef(parsed.ref), await tasksViewer())
@@ -218,7 +221,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
         // Read fresh, never from a list cache: the Confirm's hash is bound to this read.
         const snap = await getDb().collection("crm_clients").doc(id).get()
         const d = snap.data()
-        if (!snap.exists || !d || d.is_opportunity !== true) return null
+        if (!snap.exists || !d || d.is_opportunity !== true || !myDeal(d)) return null
         return { name: str(d.title) || str(d.company_name) || str(d.name) || id, from: typeof d.disposition === "string" ? d.disposition : null, revision: revisionOf(d.updated_at) }
       }
       const [{ getPerson }, { canSee }, { isInLookup }] = await Promise.all([
@@ -240,6 +243,7 @@ export function liveApply(session: User, viewer: Viewer): ConfirmDeps["apply"] {
     if (kind === "opportunity") {
       const [{ getClientById, updateClient }, { afterClientUpdate }] = await Promise.all([import("../firestore-crm"), import("../opportunity-won")])
       const before = await getClientById(id)
+      if (!maySeeDeal(dealViewerOf(session), before)) throw new AskRefused("That record was not found.", 404)
       const client = await updateClient(id, { disposition: to as never })
       afterClientUpdate(before, client)
       return

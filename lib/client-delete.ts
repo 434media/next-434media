@@ -11,9 +11,11 @@ export interface ClientDependents {
   opportunities: number
   leads: number
   coreRecords: number
+  /** Deals point at it that this person may not see (lib/deal-owners.ts): said without a kind or a number. */
+  hidden?: boolean
 }
 
-const LABELS: Array<[keyof ClientDependents, string, string]> = [
+const LABELS: Array<["tasks" | "opportunities" | "leads" | "coreRecords", string, string]> = [
   ["tasks", "task", "tasks"],
   ["opportunities", "opportunity", "opportunities"],
   ["leads", "converted lead", "converted leads"],
@@ -23,6 +25,7 @@ const LABELS: Array<[keyof ClientDependents, string, string]> = [
 /** Null when the client may be deleted; otherwise the reason, naming what still points at it. */
 export function clientDeleteRefusal(d: ClientDependents): string | null {
   const parts = LABELS.filter(([k]) => d[k] > 0).map(([k, one, many]) => `${d[k]} ${d[k] === 1 ? one : many}`)
+  if (d.hidden) parts.push("other records")
   if (parts.length === 0) return null
   return `This client can't be deleted while records still point at it: ${parts.join(", ")}. Move or close those first, or archive it (or set its status to inactive or churned) instead.`
 }

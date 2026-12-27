@@ -3,6 +3,7 @@ import type { NextRequest } from "next/server"
 import { requireAdmin, isCrmSuperAdmin } from "@/lib/auth"
 import { checkAuthProject, isPreview } from "@/lib/preview-auth"
 import { buildStagingSeed, writeStagingSeed, type SeedDb } from "@/lib/staging/seed"
+import { walkthroughAccount } from "@/lib/staging/walkthrough-accounts"
 import { buildWalkthroughSeed } from "@/lib/staging/walkthrough-seed"
 
 /**
@@ -46,6 +47,13 @@ async function assigneeFor(person: { email: string; name: string }): Promise<str
   return person.name?.trim() || person.email
 }
 
+/** The address the walkthrough's CRM-only account signs in with, from its roster record: its seeded deal is assigned to it. */
+async function crmAddress(): Promise<string | null> {
+  const { getDb } = await import("@/lib/firebase-admin")
+  const email = (await getDb().collection("crm_team_members").doc(walkthroughAccount("crm").rosterId!).get()).data()?.email
+  return typeof email === "string" ? email : null
+}
+
 export async function GET() {
   const refused = gate() ?? (await requireSuperAdmin())
   if (refused instanceof NextResponse) return refused
@@ -67,7 +75,7 @@ export async function POST(request: NextRequest) {
     const counts = await writeStagingSeed(
       getDb() as unknown as SeedDb,
       keylessProjectId(),
-      [...buildStagingSeed({ origin: request.nextUrl.origin, assignee: await assigneeFor(who) }), ...buildWalkthroughSeed()],
+      [...buildStagingSeed({ origin: request.nextUrl.origin, assignee: await assigneeFor(who) }), ...buildWalkthroughSeed({ crmAddress: await crmAddress() })],
     )
     console.log(`[staging-seed] wrote ${JSON.stringify(counts)}`)
     return NextResponse.json({ ok: true, project: keylessProjectId(), written: counts })

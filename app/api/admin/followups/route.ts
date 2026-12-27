@@ -3,6 +3,7 @@ import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getLeads } from "@/lib/firestore-leads"
 import { getClients } from "@/lib/firestore-crm"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
+import { dealViewerOf, maySeeDeal } from "@/lib/deal-owners"
 
 export const dynamic = "force-dynamic"
 
@@ -41,6 +42,7 @@ export async function GET() {
   }
   try {
     const [leads, clients] = await Promise.all([getLeads(), getClients().then(withoutLookupRows)])
+    const dealViewer = dealViewerOf(session)
     const today = new Date().toISOString().split("T")[0]
     const items: FollowupItem[] = []
 
@@ -79,6 +81,8 @@ export async function GET() {
 
     for (const c of clients) {
       if (!c.is_opportunity || c.is_archived || !c.next_followup_date) continue
+      // Each person's queue holds their own deals (TSK-179).
+      if (!maySeeDeal(dealViewer, c)) continue
       if (c.disposition === "closed_won" || c.disposition === "closed_lost") continue
       const b = bucketFor(c.next_followup_date, today)
       if (b)

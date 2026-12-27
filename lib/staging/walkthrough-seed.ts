@@ -41,7 +41,12 @@ export const WALK_PARTNER_LISTS = [
   { slug: "seed-sample-founders", name: "[Staging] Sample Founders Circle" },
 ] as const
 
-export function buildWalkthroughSeed(opts: { now?: Date } = {}): SeedDoc[] {
+/**
+ * `crmAddress`: the address the CRM-only account signs in with, read from the staging roster by whoever seeds (it is not
+ * written down here). A deal shows only to its creator and to the address it is assigned to (lib/deal-owners.ts), so
+ * without it the account's deal is assigned by name alone and shows to the founder only.
+ */
+export function buildWalkthroughSeed(opts: { now?: Date; crmAddress?: string | null } = {}): SeedDoc[] {
   const now = opts.now ?? new Date()
   const iso = now.toISOString()
   const day = (offset: number) => new Date(now.getTime() + offset * 86_400_000).toISOString().slice(0, 10)
@@ -98,7 +103,7 @@ export function buildWalkthroughSeed(opts: { now?: Date } = {}): SeedDoc[] {
   const opportunity = (id: string, fields: Record<string, unknown>) =>
     doc("crm_clients", id, { is_opportunity: true, status: "prospect", brand: "434 Media", contacts: [], tags: ["staging"], next_followup_date: day(7), ...fields })
   const opportunities: SeedDoc[] = [
-    opportunity("seed-walk-opp-discovery", { title: "[Staging] Spring launch film", company_name: "Example Brewing Co", disposition: "discovery", pitch_value: 12000, doc: "25", assigned_to: NAMES.crm }),
+    opportunity("seed-walk-opp-discovery", { title: "[Staging] Spring launch film", company_name: "Example Brewing Co", disposition: "discovery", pitch_value: 12000, doc: "25", assigned_to: NAMES.crm, ...(opts.crmAddress ? { assigned_to_key: opts.crmAddress } : {}) }),
     opportunity("seed-walk-opp-proposal", { title: "[Staging] Museum season campaign", company_name: "Sample Museum", disposition: "proposal", pitch_value: 18000, doc: "50", assigned_to: NAMES.full }),
     opportunity("seed-walk-opp-won", { title: "[Staging] Training day series", company_name: "Placeholder Athletics", disposition: "closed_won", pitch_value: 9000, doc: "100", assigned_to: NAMES.full }),
   ]

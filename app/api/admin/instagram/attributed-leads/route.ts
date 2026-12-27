@@ -3,6 +3,8 @@ import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getLeads } from "@/lib/firestore-leads"
 import { getClients } from "@/lib/firestore-crm"
 import { getEmailSignups } from "@/lib/firestore-email-signups"
+import { clientsForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf } from "@/lib/deal-owners"
 
 export const runtime = "nodejs"
 
@@ -123,9 +125,9 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    // Clients — `source` or `lead_source` text contains an IG marker
+    // Clients — `source` or `lead_source` text contains an IG marker. Of the deals among them, the reader's own (TSK-179).
     if (clientsResult.status === "fulfilled") {
-      for (const client of clientsResult.value) {
+      for (const client of clientsForViewer(clientsResult.value, dealViewerOf(session))) {
         if (!inRange(client.created_at, startMs, endMs)) continue
         const sourceMatch = matchesIgText(client.source) || matchesIgText(client.lead_source)
         if (sourceMatch) {

@@ -7,6 +7,8 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
+import { amountsScope, clientsForViewer, dealsForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf } from "@/lib/deal-owners"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
@@ -62,9 +64,12 @@ export async function GET() {
         console.error("[GET /api/admin/crm] read failed:", err)
         return [] as T[]
       })
-    const clients = await orEmpty(getClients({ fresh: true }))
+    // Everything below is made from this person's rows alone: their own deals and every client account, or all of it for
+    // the founder (lib/deal-owners.ts, TSK-179). So no count, total or rate tells of a deal that is not theirs.
+    const dealViewer = dealViewerOf(authResult.session)
+    const clients = clientsForViewer(await orEmpty(getClients({ fresh: true })), dealViewer)
     const [opportunities, salesReps, storedTasks] = await Promise.all([
-      orEmpty(getOpportunities()),
+      orEmpty(getOpportunities()).then((deals) => dealsForViewer(deals, dealViewer)),
       orEmpty(getSalesReps({ fresh: true })),
       orEmpty(getAllTasks()),
     ])
@@ -170,6 +175,7 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       stats,
+      amounts_scope: amountsScope(dealViewer),
       pipeline,
       recentActivity,
       counts: {

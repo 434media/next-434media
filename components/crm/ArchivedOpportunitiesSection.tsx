@@ -22,6 +22,8 @@ import type { Client } from "./types"
 
 interface ArchivedOpportunitiesSectionProps {
   archivedOpportunities: Client[]
+  /** The deals here are all of them: the founder's answer. Anyone else's are their own, and the line says so (lib/deal-amounts.ts). */
+  allDeals: boolean
   onRestoreOpportunity: (clientId: string) => void
   onOpportunityClick?: (client: Client) => void
   currentUserName?: string  // Default assignee filter to logged-in user
@@ -29,6 +31,7 @@ interface ArchivedOpportunitiesSectionProps {
 
 export function ArchivedOpportunitiesSection({
   archivedOpportunities,
+  allDeals,
   onRestoreOpportunity,
   onOpportunityClick,
   currentUserName
@@ -120,7 +123,7 @@ export function ArchivedOpportunitiesSection({
           <div className="text-left">
             <h3 className="text-sm font-medium text-neutral-900">Archived Opportunities</h3>
             <p className="text-xs text-neutral-500 tabular-nums">
-              {archivedOpportunities.length} archived · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost
+              {allDeals ? "" : "Your deals: "}{archivedOpportunities.length} archived · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost
             </p>
           </div>
         </div>

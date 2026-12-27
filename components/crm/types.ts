@@ -109,6 +109,8 @@ export interface Client {
   zip_code?: string
   lead_source?: string
   assigned_to?: string
+  /** Who created the record, by sign-in address. The server writes it; the page only reads it (lib/deal-owners.ts). */
+  created_by?: string
   lifetime_value?: number
   monthly_retainer?: number
   pitch_value?: number  // Value pitched to this client

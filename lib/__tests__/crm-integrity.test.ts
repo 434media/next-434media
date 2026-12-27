@@ -102,7 +102,7 @@ test("M12: a client that is not an opportunity spends no OPP number; a missing l
 
 test("M12: the convert route creates the client only through the transaction", () => {
   const route = src("app/api/admin/leads/[id]/convert/route.ts")
-  assert.match(route, /convertLeadToClient\(id, newClient\)/)
+  assert.match(route, /convertLeadToClient\(id, newClient, auth\.session\.email\)/)
   assert.doesNotMatch(route, /createClient\(|updateLead\(/, "no check-then-create outside the transaction")
   assert.match(route, /already_converted[\s\S]*?status: 409/)
   assert.match(body("lib/firestore-crm.ts", "export async function convertLeadToClient"), /convertLeadOnce\(firestoreRefStore\(db\)/)
@@ -121,7 +121,7 @@ test("M13: a client still referenced is refused, naming what points at it; an un
 
 test("M13: deleteClient checks every dependent before deleting, and the route answers 409 without cascading", () => {
   const del = body("lib/firestore-crm.ts", "export async function deleteClient")
-  assert.ok(del.indexOf("getClientDependents(id)") >= 0 && del.indexOf("getClientDependents(id)") < del.indexOf("deleteDocument("))
+  assert.ok(del.indexOf("getClientDependents(id, maySee)") >= 0 && del.indexOf("getClientDependents(id, maySee)") < del.indexOf("deleteDocument("))
   assert.match(del, /clientDeleteRefusal\(dependents\)\) return \{ deleted: false/)
   const deps = body("lib/firestore-crm.ts", "export async function getClientDependents")
   for (const needle of [

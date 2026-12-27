@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server"
 import { runCronJob } from "@/lib/cron-auth"
 import { getClients } from "@/lib/firestore-crm"
 import { getResend, DEFAULT_FROM, assertVerifiedSender } from "@/lib/resend"
+import { dealReaderAt, maySeeDeal } from "@/lib/deal-owners"
 import type { ClientRecord } from "@/types/crm-types"
 
 export const runtime = "nodejs"
@@ -17,11 +18,11 @@ function requireEnv(name: string): string {
   return v
 }
 
+// No amounts, in the email or in the run record (TSK-179).
 interface StaleOpp {
   id: string
   name: string
   company: string
-  value: number
   daysOverdue: number
   followUpDate: string
   disposition: string
@@ -43,21 +44,11 @@ function isStale(c: ClientRecord, today: string, now: Date): StaleOpp | null {
     id: c.id,
     name: c.title || c.company_name || "(untitled)",
     company: c.company_name || "",
-    value: typeof c.pitch_value === "number" ? c.pitch_value : Number(c.pitch_value) || 0,
     daysOverdue: daysBetween(c.next_followup_date, now),
     followUpDate: c.next_followup_date,
     disposition: c.disposition || "(no disposition)",
     assignedTo: c.assigned_to || "(unassigned)",
   }
-}
-
-function formatCurrency(n: number): string {
-  if (!n) return "—"
-  return new Intl.NumberFormat("en-US", {
-    style: "currency",
-    currency: "USD",
-    maximumFractionDigits: 0,
-  }).format(n)
 }
 
 function escapeHtml(s: string): string {
@@ -70,7 +61,6 @@ function escapeHtml(s: string): string {
 }
 
 function renderHtml(opps: StaleOpp[], baseUrl: string): string {
-  const totalValue = opps.reduce((sum, o) => sum + o.value, 0)
   const rows = opps
     .map((o) => {
       const url = `${baseUrl}/admin/opportunities?tab=pipeline&openOpportunity=${encodeURIComponent(o.id)}`
@@ -80,9 +70,6 @@ function renderHtml(opps: StaleOpp[], baseUrl: string): string {
           <td style="padding:10px 12px;border-bottom:1px solid #e5e5e5;font-size:13px;">
             <a href="${url}" style="color:#0a0a0a;text-decoration:none;font-weight:600;">${escapeHtml(o.company)}</a>
             <div style="color:#737373;font-size:12px;margin-top:2px;">${escapeHtml(o.name)}</div>
-          </td>
-          <td style="padding:10px 12px;border-bottom:1px solid #e5e5e5;font-size:13px;color:#171717;text-align:right;font-variant-numeric:tabular-nums;">
-            ${formatCurrency(o.value)}
           </td>
           <td style="padding:10px 12px;border-bottom:1px solid #e5e5e5;font-size:13px;color:${overdueColor};text-align:right;font-variant-numeric:tabular-nums;font-weight:600;">
             ${o.daysOverdue}d
@@ -105,13 +92,11 @@ function renderHtml(opps: StaleOpp[], baseUrl: string): string {
       <div style="padding:20px 24px;border-bottom:1px solid #e5e5e5;">
         <div style="font-size:11px;font-weight:600;color:#737373;letter-spacing:0.05em;text-transform:uppercase;">Weekly stale opportunity sweep</div>
         <h1 style="margin:6px 0 0;font-size:18px;font-weight:600;color:#0a0a0a;">${opps.length} opportunit${opps.length === 1 ? "y is" : "ies are"} overdue for follow-up</h1>
-        <div style="margin-top:6px;font-size:13px;color:#525252;">${formatCurrency(totalValue)} in stalled pipeline</div>
       </div>
       <table style="width:100%;border-collapse:collapse;">
         <thead>
           <tr style="background:#fafafa;">
             <th style="padding:8px 12px;text-align:left;font-size:11px;font-weight:600;color:#737373;letter-spacing:0.04em;text-transform:uppercase;border-bottom:1px solid #e5e5e5;">Opportunity</th>
-            <th style="padding:8px 12px;text-align:right;font-size:11px;font-weight:600;color:#737373;letter-spacing:0.04em;text-transform:uppercase;border-bottom:1px solid #e5e5e5;">Value</th>
             <th style="padding:8px 12px;text-align:right;font-size:11px;font-weight:600;color:#737373;letter-spacing:0.04em;text-transform:uppercase;border-bottom:1px solid #e5e5e5;">Overdue</th>
             <th style="padding:8px 12px;text-align:left;font-size:11px;font-weight:600;color:#737373;letter-spacing:0.04em;text-transform:uppercase;border-bottom:1px solid #e5e5e5;">Follow-up</th>
             <th style="padding:8px 12px;text-align:left;font-size:11px;font-weight:600;color:#737373;letter-spacing:0.04em;text-transform:uppercase;border-bottom:1px solid #e5e5e5;">Owner</th>
@@ -128,13 +113,11 @@ function renderHtml(opps: StaleOpp[], baseUrl: string): string {
 }
 
 function renderText(opps: StaleOpp[]): string {
-  const totalValue = opps.reduce((sum, o) => sum + o.value, 0)
   const lines = opps.map(
-    (o) => `  • ${o.company} — ${o.name} — ${formatCurrency(o.value)} — ${o.daysOverdue}d overdue (followup: ${o.followUpDate}, owner: ${o.assignedTo})`,
+    (o) => `  • ${o.company} — ${o.name} — ${o.daysOverdue}d overdue (followup: ${o.followUpDate}, owner: ${o.assignedTo})`,
   )
   return [
     `${opps.length} opportunit${opps.length === 1 ? "y is" : "ies are"} overdue for follow-up`,
-    `${formatCurrency(totalValue)} in stalled pipeline`,
     "",
     ...lines,
     "",
@@ -154,7 +137,10 @@ export async function GET(request: NextRequest) {
 
     const clients = await getClients()
     const stale: StaleOpp[] = []
+    // Every stale deal when the alert goes to the founder; to anyone else, only their own (lib/deal-owners.ts, TSK-179).
+    const reader = dealReaderAt(recipient)
     for (const c of clients) {
+      if (!maySeeDeal(reader, c)) continue
       const s = isStale(c, today, now)
       if (s) stale.push(s)
     }
@@ -169,12 +155,10 @@ export async function GET(request: NextRequest) {
       }
     }
 
-    const totalValue = stale.reduce((sum, o) => sum + o.value, 0)
-
     const { data, error } = await getResend().emails.send({
       from: sender,
       to: recipient,
-      subject: `${stale.length} stale opportunit${stale.length === 1 ? "y" : "ies"} — ${formatCurrency(totalValue)} stalled`,
+      subject: `${stale.length} stale opportunit${stale.length === 1 ? "y" : "ies"}`,
       html: renderHtml(stale, baseUrl),
       text: renderText(stale),
     })
@@ -188,7 +172,6 @@ export async function GET(request: NextRequest) {
       detail: {
         checked: clients.length,
         stale: stale.length,
-        totalValue,
         emailId: data?.id,
         recipient,
       },

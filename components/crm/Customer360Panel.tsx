@@ -181,6 +181,8 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
 
   const { client, summary, opportunities, mailchimpSubscribers, emailSignups, contactForms, timeline, warnings, emails } =
     data
+  // The founder's counts and totals cover every deal under this client; anyone else's cover their own, and say so.
+  const dealCount = (n: number) => (data.amounts_scope === "all" ? `${n} ${n === 1 ? "deal" : "deals"}` : `your deals: ${n}`)
 
   const igAccount = client.brand ? BRAND_TO_IG_ACCOUNT[client.brand] : null
   const ga4PropertyMap: Record<string, string> = {
@@ -257,14 +259,14 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
         <StatTile
           label="Open pipeline"
           value={fmtCurrency(summary.pipelineValue)}
-          sub={`${summary.opportunitiesOpen} ${summary.opportunitiesOpen === 1 ? "deal" : "deals"}`}
+          sub={dealCount(summary.opportunitiesOpen)}
           icon={Target}
           accent="sky"
         />
         <StatTile
           label="Won"
           value={fmtCurrency(summary.wonValue)}
-          sub={`${summary.opportunitiesWon} ${summary.opportunitiesWon === 1 ? "deal" : "deals"}`}
+          sub={dealCount(summary.opportunitiesWon)}
           icon={CheckCircle2}
           accent="emerald"
         />

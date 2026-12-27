@@ -40,7 +40,7 @@ export const NEXT_OWNER_CLIENTS = ["claude", "chatgpt", "slack", "admin"] as con
 /** Shown for a linked Person the viewer may not see, when no name may be shown either. */
 export const HIDDEN_PERSON_LABEL = "Someone outside 434"
 
-const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/
+export const SKILL_ID = /^[a-z0-9]+(-[a-z0-9]+)*$/
 const PERSON_ID = /^[A-Za-z0-9_-]{1,128}$/
 const LINKISH = /(https?:|www\.|:\/\/|\.[a-z]{2,}\/)/i
 

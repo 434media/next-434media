@@ -7,13 +7,13 @@ import { SettingsShell } from "@/components/crm/settings/SettingsShell"
 import type { CurrentUser } from "@/components/crm/types"
 
 export default function CrmSettingsPage() {
-  const [user, setUser] = useState<CurrentUser | null>(null)
+  const [user, setUser] = useState<(CurrentUser & { founder?: boolean }) | null>(null)
 
   useEffect(() => {
     fetch("/api/auth/session")
       .then((r) => r.json())
       .then((body) => {
-        if (body?.authenticated && body?.user) setUser(body.user as CurrentUser)
+        if (body?.authenticated && body?.user) setUser(body.user as CurrentUser & { founder?: boolean })
       })
       .catch(() => {})
   }, [])
@@ -21,7 +21,7 @@ export default function CrmSettingsPage() {
   return (
     <AdminRoleGuard allowedRoles={["crm_super_admin"]}>
       {user ? (
-        <SettingsShell currentUser={user} />
+        <SettingsShell currentUser={user} founder={user.founder === true} />
       ) : (
         <div className="flex items-center justify-center py-16 text-neutral-400">
           <Loader2 className="w-5 h-5 animate-spin mr-2" />

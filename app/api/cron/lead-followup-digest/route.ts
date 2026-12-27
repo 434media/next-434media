@@ -5,6 +5,7 @@ import { getClients } from "@/lib/firestore-crm"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
 import { getResend, DEFAULT_FROM, assertVerifiedSender } from "@/lib/resend"
 import { getDb } from "@/lib/firebase-admin"
+import { dealReaderAt, maySeeDeal } from "@/lib/deal-owners"
 import type { Lead } from "@/types/crm-types"
 import type { ClientRecord } from "@/types/crm-types"
 
@@ -132,6 +133,7 @@ export async function GET(request: NextRequest) {
       loadTeamEmailMap(),
     ])
 
+    let dealsLeftOut = 0
     // Bucket by assigned_to
     const buckets = new Map<string, FollowupItem[]>()
     const push = (rep: string, item: FollowupItem) => {
@@ -158,6 +160,12 @@ export async function GET(request: NextRequest) {
     for (const c of clients) {
       if (!clientDue(c, today)) continue
       const isOpp = !!c.is_opportunity
+      // A deal is mailed only to an address that may see it: its creator's, its assignee's or the founder's, never to
+      // whoever shares the assignee's name (lib/deal-owners.ts, TSK-179).
+      if (isOpp && !maySeeDeal(dealReaderAt(repEmailMap[c.assigned_to ?? ""]), c)) {
+        dealsLeftOut++
+        continue
+      }
       push(c.assigned_to ?? "unassigned", {
         kind: "client",
         id: c.id,
@@ -173,7 +181,7 @@ export async function GET(request: NextRequest) {
     if (buckets.size === 0) {
       return {
         message: "No follow-ups due today — skipped sends",
-        detail: { leadsChecked: leads.length, clientsChecked: clients.length },
+        detail: { leadsChecked: leads.length, clientsChecked: clients.length, dealsLeftOut },
       }
     }
 
@@ -183,7 +191,7 @@ export async function GET(request: NextRequest) {
 
     let sent = 0
     let skipped = 0
-    const detail: Record<string, unknown> = {}
+    const detail: Record<string, unknown> = { dealsLeftOut }
 
     for (const [rep, items] of buckets.entries()) {
       const recipientEmail = repEmailMap[rep]

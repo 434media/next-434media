@@ -111,6 +111,11 @@ export interface ClientRecord extends BaseRecord {
   // Financial
   lifetime_value?: number
   monthly_retainer?: number
+
+  /** Who created the record, as an owner key: today a sign-in address (lib/deal-owners.ts). The store stamps it; no save changes it. */
+  created_by?: string
+  /** On a deal, the owner key behind `assigned_to`: today a sign-in address, looked up by the store when the assignee is set. Never sent in. */
+  assigned_to_key?: string
   
   // Social
   instagram_handle?: string
@@ -166,6 +171,9 @@ export interface Opportunity extends BaseRecord {
   // Value
   value?: number
   currency?: string
+  /** Whose the deal is, as on ClientRecord. */
+  created_by?: string
+  assigned_to_key?: string
   
   // Timeline
   expected_close_date?: string

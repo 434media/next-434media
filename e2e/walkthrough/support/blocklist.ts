@@ -52,6 +52,7 @@ export const BLOCKED: readonly BlockRule[] = [
   { pattern: /^\/api\/admin\/crm\/tasks$/, methods: ["POST"], why: "creates a task; the To do journey only comments and tries a refused delete" },
   { pattern: /^\/api\/admin\/crm\/clients$/, methods: ["POST", "DELETE"], why: "creates or deletes a deal; the Opportunities journey only updates one" },
   { pattern: new RegExp(`^/api/admin/leads/${SEG}$`), methods: ["DELETE"], why: "deletes a lead; the Leads journey only updates its own" },
+  { pattern: /^\/api\/admin\/crm\/brand-goals$/, methods: "write", why: "sets the company's yearly goals: the founder's alone" },
   { pattern: /^\/api\/admin\/crm\/cohort-tasks$/, methods: ["POST", "DELETE"], why: "creates or deletes a cohort task; the Cohorts journey only moves one" },
   // Spends: Apollo, model credits, storage.
   { pattern: /^\/api\/admin\/prospecting\/(search|translate|reveal|approve)$/, methods: "write", why: "spends Apollo credits or calls a model" },

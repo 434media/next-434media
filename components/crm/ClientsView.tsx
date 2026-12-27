@@ -25,6 +25,8 @@ const STATUS_DOT: Record<string, string> = {
 
 interface ClientsViewProps {
   clients: Client[]
+  /** The deals here are all of them: the founder's answer. Anyone else's are their own, and a row says so (lib/deal-amounts.ts). */
+  allDeals: boolean
   searchQuery: string
   sourceFilter: string
   assigneeFilter: string
@@ -38,6 +40,7 @@ interface ClientsViewProps {
 
 export function ClientsView({
   clients,
+  allDeals,
   searchQuery,
   sourceFilter,
   assigneeFilter,
@@ -267,13 +270,13 @@ export function ClientsView({
                             {pipeline && pipeline.open > 0 && (
                               <span className="inline-flex items-center gap-1 text-sky-700">
                                 <Target className="w-3 h-3 shrink-0" />
-                                {pipeline.open} {pipeline.open === 1 ? "deal" : "deals"} · <span className="tabular-nums">{fmtCurrency(pipeline.openValue)}</span>
+                                {allDeals ? `${pipeline.open} ${pipeline.open === 1 ? "deal" : "deals"}` : `Your deals: ${pipeline.open}`} · <span className="tabular-nums">{fmtCurrency(pipeline.openValue)}</span>
                               </span>
                             )}
                             {pipeline && pipeline.open === 0 && pipeline.won > 0 && (
                               <span className="inline-flex items-center gap-1 text-emerald-700">
                                 <CheckCircle2 className="w-3 h-3 shrink-0" />
-                                {pipeline.won} won
+                                {allDeals ? "" : "Your deals: "}{pipeline.won} won
                               </span>
                             )}
                           </div>

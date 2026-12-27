@@ -1,10 +1,15 @@
 // A small in-memory Firestore, for rehearsing code that calls getDb() directly (the Cleanup batches). It holds only what
-// that code uses: documents, subcollections, `==` and `array-contains` queries, orderBy, limit, batches and transactions
+// that code uses: documents, subcollections, `==`, `>=`, `in` and `array-contains` queries, orderBy, limit, batches and transactions
 // (run one at a time, writes applied together or not at all). Writes are counted, and can be made to fail: one write, as
 // a refused call does, or every write from a point on, as when the server stops.
 
+import { FieldValue } from "firebase-admin/firestore"
+
 type Doc = Record<string, unknown>
 type Write = { kind: "set" | "merge" | "update" | "create" | "delete"; path: string; data?: Doc }
+
+/** As Firestore: a field written as FieldValue.delete() is gone, not kept as a value. */
+const withoutDeleted = (doc: Doc): Doc => Object.fromEntries(Object.entries(doc).filter(([, v]) => !(v instanceof FieldValue && v.isEqual(FieldValue.delete()))))
 
 const at = (doc: Doc, path: string): unknown => path.split(".").reduce<unknown>((v, k) => (v && typeof v === "object" ? (v as Doc)[k] : undefined), doc)
 
@@ -43,7 +48,7 @@ export class MemoryFirestore {
       const out = await fn({
         get: (ref: Ref) => ref.get(),
         getAll: (...refs: Ref[]) => Promise.all(refs.map((r) => r.get())),
-        set: push("set"),
+        set: (ref: Ref, data: Doc, o?: { merge?: boolean }) => push(o?.merge ? "merge" : "set")(ref, data),
         update: push("update"),
         create: push("create"),
         delete: push("delete"),
@@ -71,7 +76,7 @@ export class MemoryFirestore {
       if (w.kind === "create" && cur) throw Object.assign(new Error("ALREADY_EXISTS"), { code: 6 })
       if (w.kind === "update" && !cur) throw Object.assign(new Error("NOT_FOUND"), { code: 5 })
       if (w.kind === "delete") next.delete(w.path)
-      else next.set(w.path, structuredClone({ ...(w.kind === "update" || w.kind === "merge" ? cur : {}), ...w.data }))
+      else next.set(w.path, structuredClone(withoutDeleted({ ...(w.kind === "update" || w.kind === "merge" ? cur : {}), ...w.data })))
     }
     this.docs = next
   }
@@ -127,6 +132,8 @@ class Query {
   }
   where(field: string, op: string, value: unknown) {
     if (op === "==") return this.with((rows) => rows.filter(([, d]) => at(d, field) === value))
+    if (op === ">=") return this.with((rows) => rows.filter(([, d]) => at(d, field) !== undefined && String(at(d, field)) >= String(value)))
+    if (op === "in") return this.with((rows) => rows.filter(([, d]) => (value as unknown[]).includes(at(d, field))))
     if (op === "array-contains") return this.with((rows) => rows.filter(([, d]) => ((at(d, field) as unknown[]) ?? []).includes(value)))
     throw new Error(`memory-firestore: no ${op}`)
   }
@@ -153,6 +160,8 @@ export function installMemoryFirestore(load: NodeJS.Require): { reset: (from?: M
   const box = { db: new MemoryFirestore(), named: new Map<string, MemoryFirestore>() }
   const id = load.resolve("../firebase-admin")
   const exports = {
+    // Without it, code that loads the module with a dynamic import (lib/ask/server.ts) sees only a default export.
+    __esModule: true,
     ...(load(id) as object),
     getDb: () => box.db,
     getNamedDb: (name: string) => {

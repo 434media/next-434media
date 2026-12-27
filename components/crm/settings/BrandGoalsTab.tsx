@@ -10,7 +10,7 @@ import type { BrandGoal } from "../types"
  * descriptions are a fixed contract (seeded in components/crm/types); only the
  * target is editable here, stored as a per-brand override and surfaced live on
  * the Dashboard pacing strip, the Pipeline brand cards, and the Opportunities
- * kanban goal tracker. Super-admin only.
+ * kanban goal tracker. The founder's alone (TSK-179).
  */
 export function BrandGoalsTab() {
   const [goals, setGoals] = useState<BrandGoal[]>([])
