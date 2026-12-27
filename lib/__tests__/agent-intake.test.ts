@@ -14,7 +14,7 @@ import { INTAKE_SKILL, intakeEligible, queueIntake, renderIntakeRequest, runInta
 import { parseControls, type AgentControls } from "../agent/controls"
 import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS } from "../agent/send-email"
 import { checkBudget, createTask, step } from "../agent/ledger-server"
-import { LedgerRefused, budgetRoot, childLineage, engineRunOf, newTask, verifyChain, type AgentTask } from "../agent/ledger"
+import { LedgerRefused, ROUTING_OUTCOMES, budgetRoot, childLineage, engineRunOf, newTask, verifyChain, type AgentTask } from "../agent/ledger"
 import { approvalStatus, type SendApproval } from "../send-approval"
 import { ENGINE_RETENTION_MS, ENGINE_WAIT_CAP_MS, sweepAgentTasks, type EngineRunStatus } from "../agent/sweep"
 import { MemoryAgentDb } from "./helpers/agent-db"
@@ -337,6 +337,57 @@ test("a run that never submits drafts nothing, and a skill naming a send tool ge
     const out = await runIntake(id, deps)
     assert.deepEqual([out.ok, (out as { code: string }).code], [false, "run-refused"])
     assert.equal(calls.length, 0)
+  }
+})
+
+// TSK-172: a flagged hand-over always says why. Without the line the founder would see a flagged draft and no reason.
+const { founder_flag: _line, ...NO_LINE } = SUBMIT
+const FLAG_LINE = "Invented Co asks for an invented exception; decide whether to allow it."
+type Routed = SendApproval & { routing: { outcome: string; flag?: string } }
+
+test("a flag outcome with no line, or a blank one, is refused with what to do, and the corrected second call is accepted", async () => {
+  for (const [name, first] of [
+    ["missing", { ...NO_LINE, outcome: "flag" }],
+    ["empty", { ...NO_LINE, outcome: "flag", founder_flag: "" }],
+    ["whitespace", { ...NO_LINE, outcome: "flag", founder_flag: " \n\t " }],
+  ] as const) {
+    const { db, deps, calls } = await intakeSetup({ steps: [
+      { tool: "submit_intake", input: first },
+      { tool: "submit_intake", input: { ...NO_LINE, outcome: "flag", founder_flag: FLAG_LINE } },
+      { text: "Submitted for review." },
+    ] })
+    const id = await queued(db)
+    assert.deepEqual(await runIntake(id, deps), { ok: true, approvalId: `ap-${id}`, outcome: "flag" }, name)
+    assert.deepEqual(db.get<Routed>(SEND_APPROVALS_COLLECTION, `ap-${id}`)!.routing, { outcome: "flag", flag: FLAG_LINE }, name)
+    // What the model read back after each call: the refusal naming the field, then the acceptance.
+    const told = (n: number) => JSON.stringify((calls[n] as { prompt: { role: string }[] }).prompt.filter((m) => m.role === "tool").at(-1))
+    assert.match(told(1), /"ok":false.*submit_intake again with founder_flag/, name)
+    assert.match(told(2), /"ok":true/, name)
+  }
+})
+
+test("a flag outcome that never gets its line ends as no-output and queues nothing", async () => {
+  for (const steps of [
+    [{ tool: "submit_intake", input: { ...NO_LINE, outcome: "flag" } }, { text: "Done." }],
+    // The same call every time, until the run's step cap ends it.
+    [{ tool: "submit_intake", input: { ...NO_LINE, outcome: "flag" } }],
+  ]) {
+    const { db, deps } = await intakeSetup({ steps })
+    const id = await queued(db)
+    const out = await runIntake(id, deps)
+    assert.deepEqual([out.ok, (out as { code?: string }).code], [false, "no-output"])
+    assert.equal(db.col(SEND_APPROVALS_COLLECTION).size, 0)
+    assert.equal(db.task(id)!.state, "failed")
+    assert.equal(db.entries(id).at(-1)!.kind, "run_refused")
+  }
+})
+
+test("every outcome other than flag is still accepted with no line", async () => {
+  for (const outcome of ROUTING_OUTCOMES.filter((o) => o !== "flag")) {
+    const { db, deps } = await intakeSetup({ steps: [{ tool: "submit_intake", input: { ...NO_LINE, outcome } }, { text: "Submitted for review." }] })
+    const id = await queued(db)
+    assert.deepEqual(await runIntake(id, deps), { ok: true, approvalId: `ap-${id}`, outcome })
+    assert.deepEqual(db.get<Routed>(SEND_APPROVALS_COLLECTION, `ap-${id}`)!.routing, { outcome })
   }
 })
 
