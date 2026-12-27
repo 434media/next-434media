@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin, isCrmSuperAdmin } from "@/lib/auth"
+import { goalsForViewer } from "@/lib/deal-goals"
 import { getEffectiveBrandGoals, setBrandGoalTarget } from "@/lib/firestore-brand-goals"
 import type { Brand } from "@/components/crm/types"
 
@@ -22,14 +23,15 @@ async function requireSuperAdmin() {
   return auth
 }
 
-// GET /api/admin/crm/brand-goals — effective brand goals (seed + target overrides).
+// GET /api/admin/crm/brand-goals — effective brand goals (seed + target overrides). A holder of the deals permission is
+// also sent each goal's progress this year (lib/deal-goals.ts, TSK-179); anyone else gets the goals alone.
 export async function GET() {
   const auth = await requireAdmin()
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
   try {
-    const goals = await getEffectiveBrandGoals()
+    const goals = await goalsForViewer(auth.session)
     return NextResponse.json({ success: true, goals })
   } catch (err) {
     console.error("[GET /brand-goals]", err)

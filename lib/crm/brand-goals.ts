@@ -1,4 +1,5 @@
-// What counts towards a brand's yearly goal. Pure, so it is tested (lib/__tests__/brand-goals.test.ts).
+// What counts towards a brand's yearly goal. Pure, so it is tested (lib/__tests__/brand-goals.test.ts). The founder's page
+// adds up the deals it holds with these; anyone else's progress is worked out on the server (lib/deal-goals.ts).
 //
 // A goal is a yearly target, so only this year's wins count towards it. Both goal cards (the Pipeline tab's bar and the
 // Dashboard's) used to add up every win ever recorded. A win is dated by when it was archived, else by its last update:
@@ -40,6 +41,11 @@ export function isWinThisYear(deal: GoalDeal, now: Date = new Date()): boolean {
   if (!deal.is_opportunity || deal.disposition !== "closed_won") return false
   const year = centralYear(deal.archived_at) ?? centralYear(deal.updated_at)
   return year !== null && year === centralYear(now)
+}
+
+/** How much of a goal is won, in percent: 100 once it is reached. */
+export function goalPercent(won: number, annualGoal: number): number {
+  return Math.min(100, (won / annualGoal) * 100)
 }
 
 /** What a goal's brands have won this year. */

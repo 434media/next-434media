@@ -82,7 +82,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       ? body.isOpportunity
       : lead.status === "engaged"
 
-  const newClient: Omit<ClientRecord, "id" | "created_at" | "updated_at"> = {
+  const newClient: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by"> = {
     name: lead.name || lead.email,
     company_name: lead.company || undefined,
     title: undefined,
@@ -107,7 +107,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   // tab gets the 409 below instead of a second client or OPP number.
   let converted: Awaited<ReturnType<typeof convertLeadToClient>>
   try {
-    converted = await convertLeadToClient(id, newClient)
+    converted = await convertLeadToClient(id, newClient, auth.session.email)
   } catch (err) {
     console.error(`[POST /api/admin/leads/${id}/convert] conversion error:`, err)
     return NextResponse.json(

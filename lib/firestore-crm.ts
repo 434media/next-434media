@@ -27,6 +27,7 @@ import { assignRefIfMissing, createWithRef, firestoreRefStore, parseRef, type Re
 import { numberOnUpdate } from "./record-refs-backfill"
 import { convertLeadOnce, type ConvertOutcome } from "./lead-convert"
 import { clientDeleteRefusal, type ClientDependents } from "./client-delete"
+import { dealCreatorStamp, withoutCreator } from "./deal-amounts"
 import { readTaskMigrationFlag } from "./task-migration-flag"
 
 // Re-export collection names
@@ -400,6 +401,8 @@ function normalizeClientData(rawData: Record<string, unknown>): ClientRecord {
     archived_at: (rawData.archived_at || undefined) as string | undefined,
     // Tags
     tags: (rawData.tags || []) as string[],
+    // Who created it (lib/deal-amounts.ts)
+    created_by: typeof rawData.created_by === "string" && rawData.created_by.trim() ? rawData.created_by.trim() : undefined,
     // Timestamps
     created_at: (rawData.created_at || new Date().toISOString()) as string,
     updated_at: (rawData.updated_at || new Date().toISOString()) as string,
@@ -417,11 +420,13 @@ export async function getClientById(id: string): Promise<ClientRecord | null> {
 }
 
 // An opportunity gets an OPP reference when it is created. A client is never given one. `ref` and `from_ref` are the
-// store's to write: a caller cannot set or change them.
+// store's to write: a caller cannot set or change them. Neither can it set `created_by`: `createdBy` is the session's
+// sign-in address, and it decides who besides the founder sees the deal's amounts (lib/deal-amounts.ts).
 export async function createClient(
-  data: Omit<ClientRecord, "id" | "created_at" | "updated_at">
+  data: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by">,
+  createdBy: string | null
 ): Promise<ClientRecord> {
-  const rest = stripRefFields(data)
+  const rest = { ...stripClientSystemFields(data), ...dealCreatorStamp(createdBy) }
   return data.is_opportunity
     ? createDocumentWithRef<ClientRecord>(CLIENTS_COLLECTION, "OPP", rest)
     : createDocument<ClientRecord>(CLIENTS_COLLECTION, rest)
@@ -431,7 +436,7 @@ export async function updateClient(
   id: string,
   updates: Partial<ClientRecord>
 ): Promise<ClientRecord> {
-  const rest = stripRefFields(updates)
+  const rest = stripClientSystemFields(updates)
   // A record that this update makes a live opportunity gets its OPP reference: one that has just become an
   // opportunity, or a closed or archived one reopened (lib/record-refs-backfill.ts numberOnUpdate, the founder's rule
   // of 2026-11-19). An open opportunity that merely lacks a reference is left to the backfill.
@@ -455,11 +460,12 @@ export async function getOpportunityByRef(input: string): Promise<ClientRecord |
 
 /**
  * Converts a lead to a client once, in one transaction (lib/lead-convert.ts, M12). Returns the outcome and, when a
- * client was written, the stored client.
+ * client was written, the stored client. `createdBy` is who converted it, as in createClient.
  */
 export async function convertLeadToClient(
   leadId: string,
-  data: Omit<ClientRecord, "id" | "created_at" | "updated_at">,
+  data: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by">,
+  createdBy: string | null,
 ): Promise<{ outcome: ConvertOutcome; client: ClientRecord | null }> {
   const db = getDb()
   const now = admin.firestore.FieldValue.serverTimestamp()
@@ -467,7 +473,7 @@ export async function convertLeadToClient(
     leadsCollection: CRM_COLLECTIONS.LEADS,
     clientsCollection: CLIENTS_COLLECTION,
     leadId,
-    client: { ...(stripRefFields(data) as Record<string, unknown>), created_at: now, updated_at: now },
+    client: { ...(stripClientSystemFields(data) as Record<string, unknown>), ...dealCreatorStamp(createdBy), created_at: now, updated_at: now },
     convertedAt: new Date().toISOString(),
     now,
   })
@@ -715,6 +721,7 @@ function clientOpportunityToOpportunity(c: ClientRecord): Opportunity {
     client_name: c.company_name || c.name,
     stage,
     value: c.pitch_value ?? 0,
+    created_by: c.created_by,
   }
 }
 
@@ -1705,6 +1712,11 @@ async function numberReopenedTask(collection: string, id: string, before: Record
 /** `ref` and `from_ref` are the store's to write: a caller cannot set or change them on a task or an opportunity. */
 function stripRefFields<T extends object>(data: T): T {
   return Object.fromEntries(Object.entries(data).filter(([k]) => k !== "ref" && k !== "from_ref")) as T
+}
+
+/** A client or deal write without the fields only the store writes: its references and its creator (lib/deal-amounts.ts). */
+function stripClientSystemFields<T extends object>(data: T): T {
+  return withoutCreator(stripRefFields(data))
 }
 
 /** The task a reference names (`TSK-142`), or null. Before the unified-tasks migration it looks in each legacy collection. */

@@ -10,8 +10,9 @@ import { useBrandGoals } from "@/hooks/useBrandGoals"
 interface PipelineViewProps {
   pipeline: PipelineColumn[]
   clients?: Client[]
-  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
-  showAmounts: boolean
+  /** Every deal here carries its amounts: the founder's answer (lib/deal-amounts.ts). Only then are a brand's totals drawn.
+      A deal's own amount is drawn wherever it was sent, and nothing stands in for one that was not. */
+  allAmounts: boolean
   onRefresh: () => void
   onClientClick?: (client: Client) => void
   onDragEnd?: (clientId: string, newStage: string) => void
@@ -27,7 +28,7 @@ function BrandGoalCard({
   onToggle,
   clients,
   pipeline,
-  showAmounts,
+  allAmounts,
   onClientClick,
   onDragEnd,
 }: {
@@ -39,7 +40,7 @@ function BrandGoalCard({
   onToggle: () => void
   clients: Client[]
   pipeline: PipelineColumn[]
-  showAmounts: boolean
+  allAmounts: boolean
   onClientClick?: (client: Client) => void
   onDragEnd?: (clientId: string, newStage: string) => void
 }) {
@@ -118,13 +119,13 @@ function BrandGoalCard({
 
         <div className="flex items-center gap-5">
           {/* Goal Progress */}
-          {showAmounts && <div className="text-right hidden sm:block">
+          {allAmounts && <div className="text-right hidden sm:block">
             <p className="text-[11px] uppercase tracking-[0.18em] text-neutral-400">Goal</p>
             <p className="text-base font-semibold tabular-nums text-neutral-900">{formatCurrency(goal, true)}</p>
           </div>}
 
           {/* Progress */}
-          {showAmounts && <div className="hidden md:flex flex-col items-end gap-1 w-32">
+          {allAmounts && <div className="hidden md:flex flex-col items-end gap-1 w-32">
             <div className="flex items-center justify-between w-full text-xs">
               <span className="text-neutral-500 tabular-nums">{Math.round(progressPercent)}%</span>
               <span className="text-neutral-900 font-medium tabular-nums">{formatCurrency(wonRevenue, true)}</span>
@@ -165,7 +166,7 @@ function BrandGoalCard({
                   <p className="text-[10px] uppercase tracking-[0.18em] text-neutral-400">Total Clients</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums text-neutral-900">{brandClients.length}</p>
                 </div>
-                {showAmounts && <><div className="p-3 rounded-md ring-1 ring-neutral-200/70">
+                {allAmounts && <><div className="p-3 rounded-md ring-1 ring-neutral-200/70">
                   <p className="text-[10px] uppercase tracking-[0.18em] text-neutral-400">Total Pitched</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums text-neutral-900">{formatCurrency(totalPitched, true)}</p>
                 </div>
@@ -286,7 +287,7 @@ function DropColumn({
   )
 }
 
-export function PipelineView({ pipeline, clients = [], showAmounts, onRefresh, onClientClick, onDragEnd }: PipelineViewProps) {
+export function PipelineView({ pipeline, clients = [], allAmounts, onRefresh, onClientClick, onDragEnd }: PipelineViewProps) {
   const [expandedBrand, setExpandedBrand] = useState<Brand | null>(null)
   const { goals: brandGoals } = useBrandGoals()
 
@@ -325,7 +326,7 @@ export function PipelineView({ pipeline, clients = [], showAmounts, onRefresh, o
             onToggle={() => handleToggleBrand(brandGoal.brand)}
             clients={clients}
             pipeline={pipeline}
-            showAmounts={showAmounts}
+            allAmounts={allAmounts}
             onClientClick={onClientClick}
             onDragEnd={onDragEnd}
           />

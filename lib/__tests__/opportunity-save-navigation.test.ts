@@ -55,7 +55,7 @@ function mockModule(path: string, exports: unknown) {
 let params = new URLSearchParams()
 const replacements: string[] = []
 const router = { replace: (url: string) => { replacements.push(url) }, push: (url: string) => { replacements.push(url) } }
-let drawer!: { open: boolean; formData: OpportunityFormData; onSave: () => Promise<unknown>; onClose: () => void; onFormChange: (f: OpportunityFormData) => void }
+let drawer!: { open: boolean; amountSent: boolean; formData: OpportunityFormData; onSave: () => Promise<unknown>; onClose: () => void; onFormChange: (f: OpportunityFormData) => void }
 let toast: Toast | null = null
 const nothing = () => null
 mockModule("next/navigation", { useSearchParams: () => params, useRouter: () => router, usePathname: () => "/admin/opportunities" })
@@ -259,5 +259,32 @@ test("a RESOURCE_EXHAUSTED read shows the quota warning; another failure says da
     assert.ok(other.warning && !/quota/i.test(other.warning), "a non-quota failure is not called a quota error")
   } finally {
     console.error = quiet
+  }
+})
+
+test("the deal form offers the amount for the deal that carries one, not for the page as a whole (TSK-179)", async () => {
+  const listed = (list: Record<string, unknown>[]) => {
+    globalThis.fetch = async (input) => {
+      const url = String(input)
+      if (url.startsWith("/api/admin/crm/clients")) return response({ clients: list, amounts_scope: "own" })
+      if (url === "/api/auth/session") return response({ user: { email: "me@example.com", name: "Me" } })
+      if (url === "/api/admin/team-members") return response({ success: true, data: [] })
+      if (url === "/api/admin/crm") return response({ stats: {}, pipeline: [] })
+      if (url.startsWith("/api/admin/crm/tasks")) return response({ tasks: [] })
+      return response({})
+    }
+  }
+  // The server sends a deal's amount, 0 included, to whoever created it, and leaves the field out of anyone else's.
+  const mine = { ...deal("proposal"), id: "deal-mine", pitch_value: 0 }
+  const theirs = { ...deal("proposal"), id: "deal-theirs" }
+  for (const [id, sent] of [["deal-mine", true], ["deal-theirs", false]] as const) {
+    listed([mine, theirs])
+    params = new URLSearchParams(`tab=pipeline&openOpportunity=${id}`)
+    const root = await mount()
+    assert.equal(drawer.open, true, id)
+    assert.equal(drawer.formData.existing_company_id, id)
+    assert.equal(drawer.amountSent, sent, id)
+    await act(async () => root.unmount())
+    roots.splice(roots.indexOf(root), 1)
   }
 })

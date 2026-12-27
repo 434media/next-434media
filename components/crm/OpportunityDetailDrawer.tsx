@@ -73,8 +73,8 @@ interface OpportunityDetailDrawerProps {
   open: boolean
   isEditing?: boolean  // true when editing existing opportunity, false when creating new
   isSaving: boolean
-  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
-  showAmounts: boolean
+  /** The server sent this deal's amount: to the founder and whoever created it (lib/deal-amounts.ts). */
+  amountSent: boolean
   existingClients: Client[]
   formData: OpportunityFormData
   onFormChange: (data: OpportunityFormData) => void
@@ -98,7 +98,7 @@ export function OpportunityDetailDrawer({
   open,
   isEditing = false,
   isSaving,
-  showAmounts,
+  amountSent,
   existingClients,
   formData,
   onFormChange,
@@ -361,7 +361,7 @@ export function OpportunityDetailDrawer({
   // ones that just went dormant) — it's recoverable, so no need to gate it to
   // closed deals.
   const showArchive = isEditing && !!onArchive
-  const showPitchValue = showAmounts || !isEditing
+  const showPitchValue = amountSent || !isEditing
   const showDelete = isEditing && !!onDelete
 
   return (
@@ -815,8 +815,8 @@ export function OpportunityDetailDrawer({
                 </div>
               </div>
 
-              {/* Pitch Value & Follow-up Date. Whoever creates a deal may type its amount; afterwards only someone who
-                  sees amounts gets the field, since the server never sent the stored one to anyone else. */}
+              {/* Pitch Value & Follow-up Date. Whoever creates a deal types its amount and keeps the field afterwards, as
+                  the founder does; anyone else gets no field, since the server never sent them the stored amount. */}
               <div className={`grid grid-cols-1 gap-3 ${showPitchValue ? "sm:grid-cols-2" : ""}`}>
                 {showPitchValue && (
                   <div>

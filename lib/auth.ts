@@ -377,26 +377,53 @@ export function rosterIsSuperAdmin(data: RosterRecord): boolean {
   return data.isActive !== false && data.role === 'crm_super_admin'
 }
 
-/** The content permission from a roster record: an active super admin, or an active member holding "content". */
-export function rosterCanRunContent(data: RosterRecord): boolean {
+/** A permission from a roster record: an active super admin, or an active member whose `permissions` name it. */
+function rosterHolds(data: RosterRecord, permission: string): boolean {
   if (data.isActive === false) return false
   if (data.role === 'crm_super_admin') return true
-  return Array.isArray(data.permissions) && data.permissions.includes(CONTENT_PERMISSION)
+  return Array.isArray(data.permissions) && data.permissions.includes(permission)
 }
-export async function canRunContent(email?: string | null): Promise<boolean> {
+
+/** Whether an address holds a permission. Read from Firestore on every call; a failed lookup grants nothing but the owners'. */
+async function holdsPermission(email: string | null | undefined, permission: string, caller: string): Promise<boolean> {
   if (!email) return false
   const lower = email.toLowerCase()
   if (isOwnerEmail(lower)) return true
   try {
-    // One read answers both: a super-admin by role (as isCrmSuperAdmin), or an active member holding "content".
+    // One read answers both: a super-admin by role (as isCrmSuperAdmin), or an active member holding the permission.
     const { getDb } = await import('./firebase-admin')
     const snap = await getDb().collection('crm_team_members').where('email', '==', lower).limit(1).get()
     if (snap.empty) return false
-    return rosterCanRunContent(snap.docs[0].data() as RosterRecord)
+    return rosterHolds(snap.docs[0].data() as RosterRecord, permission)
   } catch (error) {
-    console.error('[auth] canRunContent Firestore lookup failed:', error)
+    console.error(`[auth] ${caller} Firestore lookup failed:`, error)
     return false
   }
+}
+
+/** The content permission from a roster record: an active super admin, or an active member holding "content". */
+export function rosterCanRunContent(data: RosterRecord): boolean {
+  return rosterHolds(data, CONTENT_PERMISSION)
+}
+export async function canRunContent(email?: string | null): Promise<boolean> {
+  return holdsPermission(email, CONTENT_PERMISSION, 'canRunContent')
+}
+
+/**
+ * The deals permission (TSK-179; founder, 2026-12-27: staff allowed to make deals should "understand how close they were
+ * to an overall goal"). A team member whose `crm_team_members.permissions` includes "deals" is sent each brand's yearly
+ * goal, the whole percent of it won this year, and what their own deals won (lib/deal-goals.ts). It shows nobody else's
+ * amounts and changes nothing about who may create or edit a deal. Read exactly as the content permission is: a super
+ * admin holds it always, and a failed lookup grants nothing beyond the owners.
+ */
+export const DEALS_PERMISSION = 'deals'
+
+/** The deals permission from a roster record: an active super admin, or an active member holding "deals". */
+export function rosterCanMakeDeals(data: RosterRecord): boolean {
+  return rosterHolds(data, DEALS_PERMISSION)
+}
+export async function canMakeDeals(email?: string | null): Promise<boolean> {
+  return holdsPermission(email, DEALS_PERMISSION, 'canMakeDeals')
 }
 
 /**

@@ -164,6 +164,9 @@ export interface BrandGoal {
   description: string
   // Optional: array of brands that share this goal (for combined tracking)
   includedBrands?: Brand[]
+  /** Sent to holders of the deals permission only (lib/deal-goals.ts): the whole percent of the goal won this year, and
+      what the reader's own deals won, left out when they won none. */
+  progress?: { percent_won: number; own_won?: number }
 }
 
 // Helper to check if a brand belongs to the 434 Media group (parent company).

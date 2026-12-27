@@ -101,8 +101,10 @@ What a person does here: Move deals through stages; Edit a deal and its owner.
 | Action | Kind | Decided by |
 |---|---|---|
 | Read and move opportunities; edit the owner; type a new deal's value | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
-| See or change what a deal is worth; the brand goals | founder | lib/deal-amounts.ts: the founder only |
-| Delete an opportunity, a client or a tag | delete | requireFullAdmin: full admins and super admins |
+| See or change what a deal is worth | edit | lib/deal-amounts.ts: the founder, or whoever created the deal; a total counts a person's own deals |
+| See each brand's yearly goal and the percent won | read | lib/deal-goals.ts: the founder, or the deals permission (canMakeDeals) |
+| Delete an opportunity | delete | hasFullAdmin, or whoever created the deal (isDealCreator, lib/deal-amounts.ts) |
+| Delete a client or a tag | delete | requireFullAdmin: full admins and super admins |
 
 ### Funnel KPIs
 

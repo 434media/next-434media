@@ -1,6 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
-import { dealForViewer, dealsForViewer, pipelineForViewer } from "@/lib/deal-amounts"
+import { amountsScope, dealForViewer, dealsForViewer, pipelineForViewer } from "@/lib/deal-amounts"
 import {
   getOpportunities,
   getOpportunityById,
@@ -29,8 +29,8 @@ async function requireAdmin() {
   return { session }
 }
 
-// GET - Fetch opportunities with optional filters. Only the founder receives the values and the columns' totals
-// (lib/deal-amounts.ts, TSK-179).
+// GET - Fetch opportunities with optional filters. A deal's value reaches the founder and whoever created it, and a
+// column's total for anyone but the founder is made from their own deals alone (lib/deal-amounts.ts, TSK-179).
 export async function GET(request: NextRequest) {
   try {
     const authResult = await requireAdmin()
@@ -63,7 +63,7 @@ export async function GET(request: NextRequest) {
     // Get pipeline view
     if (view === "pipeline") {
       const pipeline = await getPipelineView()
-      return NextResponse.json({ success: true, pipeline: pipelineForViewer(pipeline, session) })
+      return NextResponse.json({ success: true, pipeline: pipelineForViewer(pipeline, session), amounts_scope: amountsScope(session) })
     }
 
     // Get opportunities by stage

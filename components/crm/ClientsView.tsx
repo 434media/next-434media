@@ -25,8 +25,9 @@ const STATUS_DOT: Record<string, string> = {
 
 interface ClientsViewProps {
   clients: Client[]
-  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
-  showAmounts: boolean
+  /** Every deal here carries its amounts: the founder's answer. In anyone else's only the deals they created do, so a total
+      made here is theirs alone and says so (lib/deal-amounts.ts). A deal without its amount shows nothing in its place. */
+  allAmounts: boolean
   searchQuery: string
   sourceFilter: string
   assigneeFilter: string
@@ -40,7 +41,7 @@ interface ClientsViewProps {
 
 export function ClientsView({
   clients,
-  showAmounts,
+  allAmounts,
   searchQuery,
   sourceFilter,
   assigneeFilter,
@@ -271,7 +272,9 @@ export function ClientsView({
                               <span className="inline-flex items-center gap-1 text-sky-700">
                                 <Target className="w-3 h-3 shrink-0" />
                                 {pipeline.open} {pipeline.open === 1 ? "deal" : "deals"}
-                                {showAmounts && <> · <span className="tabular-nums">{fmtCurrency(pipeline.openValue)}</span></>}
+                                {allAmounts
+                                  ? <> · <span className="tabular-nums">{fmtCurrency(pipeline.openValue)}</span></>
+                                  : pipeline.openValue > 0 && <> · your deals <span className="tabular-nums">{fmtCurrency(pipeline.openValue)}</span></>}
                               </span>
                             )}
                             {pipeline && pipeline.open === 0 && pipeline.won > 0 && (

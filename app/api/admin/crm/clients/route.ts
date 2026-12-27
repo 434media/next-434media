@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
+import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
 import {
   getClients,
   getClientById,
@@ -8,7 +8,7 @@ import {
   deleteClient,
   getClientsByStatus,
 } from "@/lib/firestore-crm"
-import { canSeeDealAmounts, dealForViewer, dealsForViewer, dealUpdatesFrom } from "@/lib/deal-amounts"
+import { amountsScope, dealForViewer, dealsForViewer, dealUpdatesFrom, isDealCreator } from "@/lib/deal-amounts"
 import { afterClientUpdate } from "@/lib/opportunity-won"
 import { clientDeleteRefusal } from "@/lib/client-delete"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
@@ -28,8 +28,9 @@ async function requireAdmin() {
   return { session }
 }
 
-// Every answer below passes its deals through lib/deal-amounts.ts: only the founder receives what a deal is worth
-// (TSK-179). `amounts_visible` tells the page which case it is in, so it can leave the amounts out of its layout.
+// Every answer below passes its deals through lib/deal-amounts.ts: a deal's amounts reach the founder and whoever created
+// it, and are left out for everyone else (TSK-179). `amounts_scope` tells the page whether the amounts it was sent cover
+// "all" deals or only the reader's "own", so it can label a total it makes from them.
 
 // GET - Fetch all clients or filter by status
 export async function GET(request: NextRequest) {
@@ -43,7 +44,7 @@ export async function GET(request: NextRequest) {
     }
 
     const { session } = authResult
-    const amounts_visible = canSeeDealAmounts(session, null)
+    const amounts_scope = amountsScope(session)
     const { searchParams } = new URL(request.url)
     const status = searchParams.get("status")
     const id = searchParams.get("id")
@@ -57,13 +58,13 @@ export async function GET(request: NextRequest) {
           { status: 404 }
         )
       }
-      return NextResponse.json({ success: true, client: dealForViewer(client, session), amounts_visible })
+      return NextResponse.json({ success: true, client: dealForViewer(client, session), amounts_scope })
     }
 
     // Get clients by status filter
     if (status && status !== "all") {
       const clients = await getClientsByStatus(status)
-      return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_visible })
+      return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_scope })
     }
 
     // Get all clients. ?fresh=1 skips the 30s list cache: that cache lives in
@@ -73,7 +74,7 @@ export async function GET(request: NextRequest) {
     const fresh = searchParams.get("fresh") === "1"
     // Contacts moved to the Lookup are left out (TSK-117); ?id= still opens one.
     const clients = await withoutLookupRows(await getClients(fresh ? { fresh: true } : undefined))
-    return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_visible })
+    return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_scope })
   } catch (error) {
     console.error("Error fetching clients:", error)
     return NextResponse.json(
@@ -136,9 +137,9 @@ export async function POST(request: NextRequest) {
       doc: body.doc || undefined,
       web_links: body.web_links || [],
       docs: body.docs || [],
-    })
+    }, authResult.session.email)
 
-    // Whoever creates a deal may type its amounts, and they are stored; the answer leaves them out like any other.
+    // Whoever creates a deal is its creator on record: they may type its amounts and see them, here and afterwards.
     return NextResponse.json({ success: true, client: dealForViewer(client, authResult.session) }, { status: 201 })
   } catch (error) {
     console.error("Error creating client:", error)
@@ -175,9 +176,9 @@ export async function PUT(request: NextRequest) {
     // transition (not on subsequent re-saves of an already-won opportunity).
     const before = await getClientById(id)
 
-    // Only someone who sees a deal's amounts can change them (TSK-179; it was "full admins", security log ADM-5). The
-    // form sends the whole record, and for everyone else it never received the amounts, so what it sends for them is
-    // left out and the rest saves: the stored amounts are neither changed nor blanked.
+    // Only someone who sees a deal's amounts can change them: the founder and its creator (TSK-179; it was "full admins",
+    // security log ADM-5). The form sends the whole record, and for everyone else it never received the amounts, so what
+    // it sends for them is left out and the rest saves: the stored amounts are neither changed nor blanked.
     const updates = dealUpdatesFrom(sent, authResult.session, before)
 
     const client = await updateClient(id, updates)
@@ -196,10 +197,11 @@ export async function PUT(request: NextRequest) {
   }
 }
 
-// DELETE - Delete a client
+// DELETE - Delete a client or a deal. Full admins delete either; whoever created a deal may delete that deal (founder,
+// 2026-12-27, as with tasks). Being assigned a deal, or sharing its creator's name, is not enough.
 export async function DELETE(request: NextRequest) {
   try {
-    const authResult = await requireFullAdmin()
+    const authResult = await requireAdmin()
     if ("error" in authResult) {
       return NextResponse.json(
         { error: authResult.error },
@@ -215,6 +217,16 @@ export async function DELETE(request: NextRequest) {
         { error: "Client ID is required" },
         { status: 400 }
       )
+    }
+
+    if (!(await hasFullAdmin(authResult.session))) {
+      const deal = await getClientById(id)
+      if (!deal?.is_opportunity || !isDealCreator(authResult.session, deal)) {
+        return NextResponse.json(
+          { error: "Only a full admin, or the person who created a deal, can delete it." },
+          { status: 403 }
+        )
+      }
     }
 
     // Refused while tasks, opportunities, a converted lead or core-model records still point at the client (M13):

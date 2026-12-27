@@ -149,7 +149,7 @@ function SalesCRMPageInner() {
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [pipeline, setPipeline] = useState<PipelineColumn[]>([])
   const [clients, setClients] = useState<Client[]>([])
-  const [showAmounts, setShowAmounts] = useState(false)
+  const [allAmounts, setAllAmounts] = useState(false)
   const [tasks, setTasks] = useState<Task[]>([])
   // View state
   const [viewMode, setViewMode] = useState<ViewMode>("dashboard")
@@ -270,8 +270,9 @@ function SalesCRMPageInner() {
       if (!response.ok) throw new Error("Failed to fetch clients")
       const data = await response.json()
       const allClients = data.clients || []
-      // Whether this person's answer carries the deals' amounts (lib/deal-amounts.ts). Hidden until the server says so.
-      setShowAmounts(data.amounts_visible === true)
+      // Whether the amounts in this answer cover every deal or only the reader's own (lib/deal-amounts.ts): what a total
+      // made from them is labeled. Their own until the server says otherwise.
+      setAllAmounts(data.amounts_scope === "all")
       
       const ARCHIVE_AFTER_DAYS = 60
       const archiveThreshold = new Date()
@@ -888,7 +889,7 @@ function SalesCRMPageInner() {
             pipeline={pipeline}
             clients={clients}
             tasks={tasks}
-            showAmounts={showAmounts}
+            allAmounts={allAmounts}
             onViewChange={setViewMode}
             onShowClientForm={() => setShowClientForm(true)}
             onClientClick={handleEditClient}
@@ -908,7 +909,7 @@ function SalesCRMPageInner() {
           <OpportunitiesKanbanView 
             clients={clients}
             tasks={tasks}
-            showAmounts={showAmounts}
+            allAmounts={allAmounts}
             assigneeFilter={opportunityAssigneeFilter}
             onAssigneeFilterChange={setOpportunityAssigneeFilter}
             onRefresh={() => {
@@ -954,7 +955,7 @@ function SalesCRMPageInner() {
         {viewMode === "clients" && (
           <ClientsView
             clients={clients}
-            showAmounts={showAmounts}
+            allAmounts={allAmounts}
             searchQuery={searchQuery}
             sourceFilter={clientSourceFilter}
             assigneeFilter={clientAssigneeFilter}
@@ -991,6 +992,7 @@ function SalesCRMPageInner() {
                 }))
             : []
         }
+        allAmounts={allAmounts}
         onFormChange={setClientForm}
         onSave={handleSaveClient}
         onClose={() => closeClientDrawer()}
@@ -1003,7 +1005,7 @@ function SalesCRMPageInner() {
       <OpportunityDetailDrawer
         open={showOpportunityForm}
         isSaving={isSavingOpportunity}
-        showAmounts={showAmounts}
+        amountSent={clients.find((c) => c.id === opportunityForm.existing_company_id)?.pitch_value !== undefined}
         existingClients={clients}
         formData={opportunityForm}
         isEditing={isEditingOpportunity}

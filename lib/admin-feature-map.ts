@@ -150,8 +150,10 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     publicApi: [],
     actions: [
       { action: "Read and move opportunities; edit the owner; type a new deal's value", gate: ALL, kind: "edit" },
-      { action: "See or change what a deal is worth; the brand goals", gate: "lib/deal-amounts.ts: the founder only", kind: "founder" },
-      { action: "Delete an opportunity, a client or a tag", gate: FULL, kind: "delete" },
+      { action: "See or change what a deal is worth", gate: "lib/deal-amounts.ts: the founder, or whoever created the deal; a total counts a person's own deals", kind: "edit" },
+      { action: "See each brand's yearly goal and the percent won", gate: "lib/deal-goals.ts: the founder, or the deals permission (canMakeDeals)", kind: "read" },
+      { action: "Delete an opportunity", gate: "hasFullAdmin, or whoever created the deal (isDealCreator, lib/deal-amounts.ts)", kind: "delete" },
+      { action: "Delete a client or a tag", gate: FULL, kind: "delete" },
     ],
     userTasks: ["Move deals through stages", "Edit a deal and its owner"],
     journey: { id: "opportunities" },

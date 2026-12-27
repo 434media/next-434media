@@ -71,11 +71,11 @@ const PLAIN: Record<string, string> = {
   "core/people/[id] PATCH": EDIT,
   "crm GET": READ,
   "crm/assets GET": READ,
-  "crm/brand-goals GET": READ,
+  "crm/brand-goals GET": READ + "; the goals' progress goes to the deals permission alone (lib/deal-goals.ts, TSK-179)",
   "crm/builders GET": READ,
   "crm/clients GET": READ,
   "crm/clients POST": CREATE,
-  "crm/clients PUT": EDIT + "; the deal's amounts are left out of anyone else's save (lib/deal-amounts.ts, TSK-179)",
+  "crm/clients PUT": EDIT + "; a deal's amounts are left out of a save by anyone but the founder and its creator (lib/deal-amounts.ts, TSK-179)",
   "crm/clients/[id]/360 GET": READ,
   "crm/cohort-tasks GET": READ,
   "crm/cohort-tasks POST": CREATE,
@@ -156,7 +156,7 @@ const PLAIN: Record<string, string> = {
 /** Moved to requireFullAdmin by the F7 matrix: destructive, external (Mailchimp, migrations) and paid (Apollo, models). */
 const MOVED = [
   "analytics/annotations POST", "analytics/annotations DELETE", "analytics/goals POST", "analytics/goals/[id] PATCH",
-  "analytics/goals/[id] DELETE", "audiences/partner-list-members/[id] DELETE", "crm/assets DELETE", "crm/clients DELETE",
+  "analytics/goals/[id] DELETE", "audiences/partner-list-members/[id] DELETE", "crm/assets DELETE",
   "crm/content-posts DELETE", "crm/decks/[id] DELETE", "crm/pm-records DELETE", "crm/sales-reps DELETE", "crm/tags DELETE",
   "crm/tags POST", "crm/tasks/delete-team DELETE", "email-lists-firestore DELETE", "event-registrations DELETE",
   "events-aims/[id] DELETE", "events/[id] DELETE", "project-management DELETE", "sops DELETE",
@@ -173,6 +173,9 @@ const OWNERSHIP = [
   "crm/tasks PUT", "crm/tasks DELETE", "leads/[id] PATCH", "leads/[id] DELETE", "crm/cohort-tasks PATCH",
   "crm/cohort-tasks DELETE",
 ]
+
+/** Full admins, and below them whoever created the deal, by sign-in address: never by name or assignment (TSK-179). */
+const DEAL_CREATOR = ["crm/clients DELETE"]
 
 function files(dir: string, name: RegExp): string[] {
   return readdirSync(dir).flatMap((n) => {
@@ -260,6 +263,17 @@ test("own-record handlers check ownership for anyone below full admin", () => {
     assert.ok(h?.body, `${key}: not found`)
     assert.match(h.body, /hasFullAdmin\(/, key)
     assert.match(h.body, /ownsRecord\(/, key)
+  }
+})
+
+test("a deal's delete is a full admin's or its creator's, and never goes by name or assignment", () => {
+  const byKey = new Map(ALL.map((h) => [h.key, h]))
+  for (const key of DEAL_CREATOR) {
+    const h = byKey.get(key)
+    assert.ok(h?.body, `${key}: not found`)
+    assert.match(h.body, /if \(!\(await hasFullAdmin\(authResult\.session\)\)\)/, key)
+    assert.match(h.body, /!deal\?\.is_opportunity \|\| !isDealCreator\(authResult\.session, deal\)/, key)
+    assert.doesNotMatch(h.body, /ownsRecord\(|assigned_to/, key)
   }
 })
 

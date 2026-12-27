@@ -22,8 +22,9 @@ import type { Client } from "./types"
 
 interface ArchivedOpportunitiesSectionProps {
   archivedOpportunities: Client[]
-  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
-  showAmounts: boolean
+  /** Every deal here carries its amounts: the founder's answer. In anyone else's only the deals they created do, so a total
+      made here is theirs alone and says so (lib/deal-amounts.ts). A deal without its amount shows nothing in its place. */
+  allAmounts: boolean
   onRestoreOpportunity: (clientId: string) => void
   onOpportunityClick?: (client: Client) => void
   currentUserName?: string  // Default assignee filter to logged-in user
@@ -31,7 +32,7 @@ interface ArchivedOpportunitiesSectionProps {
 
 export function ArchivedOpportunitiesSection({
   archivedOpportunities,
-  showAmounts,
+  allAmounts,
   onRestoreOpportunity,
   onOpportunityClick,
   currentUserName
@@ -105,6 +106,13 @@ export function ArchivedOpportunitiesSection({
     .filter(o => o.disposition === "closed_lost")
     .reduce((sum, o) => sum + (o.pitch_value || 0), 0)
 
+  // The founder's line counts every archived deal. Anyone else's adds up only the ones they created, which are the only
+  // ones whose amounts they were sent, and leaves out an outcome they have none in.
+  const totals = [
+    ...(allAmounts || wonRevenue > 0 ? [`${formatCurrency(wonRevenue, true)} won`] : []),
+    ...(allAmounts || lostRevenue > 0 ? [`${formatCurrency(lostRevenue, true)} lost`] : []),
+  ].join(" · ")
+
   if (archivedOpportunities.length === 0) {
     return null
   }
@@ -124,7 +132,7 @@ export function ArchivedOpportunitiesSection({
             <h3 className="text-sm font-medium text-neutral-900">Archived Opportunities</h3>
             <p className="text-xs text-neutral-500 tabular-nums">
               {archivedOpportunities.length} archived
-              {showAmounts && <> · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost</>}
+              {totals && <> · {allAmounts ? "" : "your deals: "}{totals}</>}
             </p>
           </div>
         </div>

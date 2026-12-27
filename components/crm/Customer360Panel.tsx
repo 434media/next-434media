@@ -187,6 +187,10 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
   const { client, summary, opportunities, mailchimpSubscribers, emailSignups, contactForms, timeline, warnings, emails } =
     data
 
+  // The founder's totals cover every deal. Anyone else's cover the deals they created, so the tile says so.
+  const dealCount = (deals: number, total: number | undefined) =>
+    data.amounts_scope === "own" && total !== undefined ? `your deals, of ${deals}` : `${deals} ${deals === 1 ? "deal" : "deals"}`
+
   const igAccount = client.brand ? BRAND_TO_IG_ACCOUNT[client.brand] : null
   const ga4PropertyMap: Record<string, string> = {
     "TXMX Boxing": "492867424",
@@ -262,14 +266,14 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
         <StatTile
           label="Open pipeline"
           value={summary.pipelineValue === undefined ? undefined : fmtCurrency(summary.pipelineValue)}
-          sub={`${summary.opportunitiesOpen} ${summary.opportunitiesOpen === 1 ? "deal" : "deals"}`}
+          sub={dealCount(summary.opportunitiesOpen, summary.pipelineValue)}
           icon={Target}
           accent="sky"
         />
         <StatTile
           label="Won"
           value={summary.wonValue === undefined ? undefined : fmtCurrency(summary.wonValue)}
-          sub={`${summary.opportunitiesWon} ${summary.opportunitiesWon === 1 ? "deal" : "deals"}`}
+          sub={dealCount(summary.opportunitiesWon, summary.wonValue)}
           icon={CheckCircle2}
           accent="emerald"
         />
@@ -353,7 +357,7 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
                   </div>
                   <div className="text-neutral-500">{o.stage}</div>
                 </div>
-                {/* Left out of the answer for anyone but the founder (lib/deal-amounts.ts): "—" means no amount recorded. */}
+                {/* Sent to the founder and whoever created the deal (lib/deal-amounts.ts): "—" means no amount recorded. */}
                 {o.value !== undefined && (
                   <div className="shrink-0 text-right font-semibold text-neutral-800">
                     {o.value ? fmtCurrency(o.value) : "—"}

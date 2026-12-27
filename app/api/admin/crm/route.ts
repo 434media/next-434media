@@ -7,7 +7,7 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
-import { dealForViewer, pipelineForViewer, totalsForViewer } from "@/lib/deal-amounts"
+import { amountsScope, dealForViewer, pipelineForViewer, totalForViewer } from "@/lib/deal-amounts"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
@@ -48,7 +48,8 @@ export async function GET() {
       )
     }
 
-    // Only the founder receives what a deal is worth, and the totals made from it (lib/deal-amounts.ts, TSK-179).
+    // A deal's amounts reach the founder and whoever created it, and a total for anyone but the founder is made from
+    // their own deals alone (lib/deal-amounts.ts, TSK-179).
     const { session } = authResult
 
     // Fetch all data ONCE. Read crm_clients FRESH (bypassing the 30s cache) so the
@@ -100,10 +101,7 @@ export async function GET() {
     const pipelineOpportunities = opportunities.filter(
       (o) => !archivedIds.has(o.id) && o.stage !== "closed_won" && o.stage !== "closed_lost"
     )
-    const pipelineValue = pipelineOpportunities.reduce(
-      (sum, o) => sum + (o.value || 0),
-      0
-    )
+    const pipelineValue = totalForViewer(pipelineOpportunities, session, (o) => o.value)
 
     // Closed won — all-time, from the live source (crm_clients opportunities with
     // stage=closed_won). The crm_clients opps don't carry a reliable close date, so
@@ -114,10 +112,7 @@ export async function GET() {
     const closedWonOpportunities = opportunities.filter(
       (o) => o.stage === "closed_won"
     )
-    const closedWonValue = closedWonOpportunities.reduce(
-      (sum, o) => sum + (o.value || 0),
-      0
-    )
+    const closedWonValue = totalForViewer(closedWonOpportunities, session, (o) => o.value)
 
     // Today's tasks
     const today = new Date().toISOString().split("T")[0]
@@ -153,11 +148,7 @@ export async function GET() {
     // Build pipeline view from opportunities we already have (no additional reads)
     const pipeline = PIPELINE_STAGES.map(({ stage, label, color }) => {
       const stageOpportunities = opportunities.filter((o) => o.stage === stage && !archivedIds.has(o.id))
-      const totalValue = stageOpportunities.reduce(
-        (sum, o) => sum + (o.value || 0),
-        0
-      )
-      return { stage, label, color, opportunities: stageOpportunities, totalValue }
+      return { stage, label, color, opportunities: stageOpportunities }
     })
 
     // Get recent activity (last 10 updated items)
@@ -173,7 +164,8 @@ export async function GET() {
 
     return NextResponse.json({
       success: true,
-      stats: totalsForViewer(stats, session),
+      stats,
+      amounts_scope: amountsScope(session),
       pipeline: pipelineForViewer(pipeline, session),
       recentActivity,
       counts: {
