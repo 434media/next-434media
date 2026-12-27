@@ -1,4 +1,6 @@
 import { getDb } from "./firebase-admin"
+import { canSeeDealAmounts, dealForViewer, dealsForViewer, totalsForViewer } from "./deal-amounts"
+import type { User } from "./session-cookie"
 import { getClientById, getOpportunitiesByClient } from "./firestore-crm"
 import type { ClientRecord, Opportunity } from "../types/crm-types"
 
@@ -65,8 +67,9 @@ export interface Customer360 {
     opportunitiesOpen: number
     opportunitiesWon: number
     opportunitiesLost: number
-    pipelineValue: number
-    wonValue: number
+    /** The founder's alone, like every deal's amount (lib/deal-amounts.ts): absent for anyone else. */
+    pipelineValue?: number
+    wonValue?: number
     emailSignupCount: number
     contactFormCount: number
     mailchimpSubscriptions: number
@@ -187,8 +190,10 @@ function buildTimeline(
   emailSignups: EmailSignupJoin[],
   contactForms: ContactFormJoin[],
   mailchimpSubscribers: MailchimpSubscriberJoin[],
+  session: User | null,
 ): TimelineEntry[] {
   const entries: TimelineEntry[] = []
+  const amount = (o: Opportunity) => (o.value && canSeeDealAmounts(session, o) ? `$${o.value.toLocaleString()}` : undefined)
 
   if (client.created_at) {
     entries.push({
@@ -205,7 +210,7 @@ function buildTimeline(
         kind: "opportunity_created",
         at: o.created_at,
         title: `Opportunity created — ${o.stage}`,
-        detail: o.value ? `$${o.value.toLocaleString()}` : undefined,
+        detail: amount(o),
         meta: { opportunityId: o.id, stage: o.stage },
       })
     }
@@ -214,7 +219,7 @@ function buildTimeline(
         kind: "opportunity_won",
         at: o.actual_close_date,
         title: "Deal won",
-        detail: o.value ? `$${o.value.toLocaleString()}` : undefined,
+        detail: amount(o),
         meta: { opportunityId: o.id, won_reason: o.won_reason },
       })
     }
@@ -273,7 +278,8 @@ function buildTimeline(
 // MAIN ORCHESTRATOR
 // ============================================
 
-export async function getCustomer360(clientId: string): Promise<Customer360 | null> {
+/** Everything known about one client, as the person in `session` may see it: the deals' amounts are the founder's. */
+export async function getCustomer360(clientId: string, session: User | null): Promise<Customer360 | null> {
   const client = await getClientById(clientId)
   if (!client) return null
 
@@ -302,7 +308,7 @@ export async function getCustomer360(clientId: string): Promise<Customer360 | nu
     }),
   ])
 
-  const timeline = buildTimeline(client, opportunities, emailSignups, contactForms, mailchimpSubscribers)
+  const timeline = buildTimeline(client, opportunities, emailSignups, contactForms, mailchimpSubscribers, session)
 
   const opportunitiesOpen = opportunities.filter(
     (o) => o.stage !== "closed_won" && o.stage !== "closed_lost",
@@ -321,9 +327,9 @@ export async function getCustomer360(clientId: string): Promise<Customer360 | nu
   const lastTouch = allDates.length > 0 ? allDates[0] : null
 
   return {
-    client,
+    client: dealForViewer(client, session),
     emails,
-    summary: {
+    summary: totalsForViewer({
       opportunitiesOpen,
       opportunitiesWon,
       opportunitiesLost,
@@ -334,8 +340,8 @@ export async function getCustomer360(clientId: string): Promise<Customer360 | nu
       mailchimpSubscriptions: mailchimpSubscribers.length,
       firstSeen,
       lastTouch,
-    },
-    opportunities,
+    }, session),
+    opportunities: dealsForViewer(opportunities, session),
     mailchimpSubscribers,
     emailSignups,
     contactForms,

@@ -82,7 +82,8 @@ function StatTile({
   accent = "neutral",
 }: {
   label: string
-  value: string | number
+  /** Left out when the figure is hidden from this person: the tile then shows its `sub` count alone. */
+  value?: string | number
   sub?: string
   icon: typeof Mail
   accent?: "neutral" | "sky" | "emerald"
@@ -95,8 +96,12 @@ function StatTile({
         <Icon className="w-3.5 h-3.5 text-neutral-400" />
         <span>{label}</span>
       </div>
-      <div className="mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums">{value}</div>
-      {sub && <div className="text-[11px] text-neutral-400 mt-0.5">{sub}</div>}
+      {value !== undefined && <div className="mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums">{value}</div>}
+      {sub && (
+        <div className={value !== undefined ? "text-[11px] text-neutral-400 mt-0.5" : "mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums"}>
+          {sub}
+        </div>
+      )}
     </div>
   )
 }
@@ -256,14 +261,14 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <StatTile
           label="Open pipeline"
-          value={fmtCurrency(summary.pipelineValue)}
+          value={summary.pipelineValue === undefined ? undefined : fmtCurrency(summary.pipelineValue)}
           sub={`${summary.opportunitiesOpen} ${summary.opportunitiesOpen === 1 ? "deal" : "deals"}`}
           icon={Target}
           accent="sky"
         />
         <StatTile
           label="Won"
-          value={fmtCurrency(summary.wonValue)}
+          value={summary.wonValue === undefined ? undefined : fmtCurrency(summary.wonValue)}
           sub={`${summary.opportunitiesWon} ${summary.opportunitiesWon === 1 ? "deal" : "deals"}`}
           icon={CheckCircle2}
           accent="emerald"
@@ -348,9 +353,12 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
                   </div>
                   <div className="text-neutral-500">{o.stage}</div>
                 </div>
-                <div className="shrink-0 text-right font-semibold text-neutral-800">
-                  {o.value ? fmtCurrency(o.value) : "—"}
-                </div>
+                {/* Left out of the answer for anyone but the founder (lib/deal-amounts.ts): "—" means no amount recorded. */}
+                {o.value !== undefined && (
+                  <div className="shrink-0 text-right font-semibold text-neutral-800">
+                    {o.value ? fmtCurrency(o.value) : "—"}
+                  </div>
+                )}
               </div>
             ))}
           </div>

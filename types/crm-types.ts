@@ -1249,9 +1249,10 @@ export interface CRMDashboardStats {
   totalClients: number
   activeClients: number
   totalOpportunities: number
-  pipelineValue: number
+  /** The founder's alone (lib/deal-amounts.ts): absent from anyone else's answer, as `totalValue` is below. */
+  pipelineValue?: number
   closedWonCount: number
-  closedWonValue: number
+  closedWonValue?: number
   tasksToday: number
   tasksOverdue: number
   conversionRate: number
@@ -1263,5 +1264,5 @@ export interface PipelineColumn {
   label: string
   color: string
   opportunities: Opportunity[]
-  totalValue: number
+  totalValue?: number
 }

@@ -14,9 +14,9 @@ export interface DashboardStats {
   totalClients: number
   activeClients: number
   totalOpportunities: number
-  pipelineValue: number
+  pipelineValue?: number
   closedWonCount: number
-  closedWonValue: number
+  closedWonValue?: number
   closedLostRevenue: number
   tasksToday: number
   tasksOverdue: number
@@ -41,7 +41,7 @@ export interface PipelineColumn {
   label: string
   color: string
   opportunities: Opportunity[]
-  totalValue: number
+  totalValue?: number
 }
 
 export interface Opportunity {

@@ -27,13 +27,13 @@ import { Dropdown } from "./Dropdown"
 import { HowItWorks } from "@/components/admin/HowItWorks"
 import { useBrandGoals } from "@/hooks/useBrandGoals"
 import { useTeamMembers } from "@/hooks/useTeamMembers"
+import { matchesBrandGoal, wonThisYear } from "@/lib/crm/brand-goals"
 import type {
   Client,
   Task,
   Disposition,
   DOC,
-  Brand,
-  BrandGoal
+  Brand
 } from "./types"
 
 // Type for kanban items (can be client or task)
@@ -65,6 +65,8 @@ interface StackedKanbanItem {
 interface OpportunitiesKanbanViewProps {
   clients: Client[]
   tasks: Task[]
+  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
+  showAmounts: boolean
   assigneeFilter?: string
   onAssigneeFilterChange?: (assignee: string) => void
   onRefresh?: () => void
@@ -80,18 +82,8 @@ interface OpportunitiesKanbanViewProps {
   currentUserName?: string  // Current logged-in user's name for default filters
 }
 
-// Helper to check if a brand matches a goal (supports combined brands like 434 Media + Digital Canvas)
-function matchesBrandGoal(itemBrand: Brand | undefined, goal: BrandGoal): boolean {
-  if (!itemBrand) return false
-  // If goal has includedBrands, check if item's brand is in that array
-  if (goal.includedBrands && goal.includedBrands.length > 0) {
-    return goal.includedBrands.includes(itemBrand)
-  }
-  // Otherwise do exact match
-  return itemBrand === goal.brand
-}
-
-// Platform Goals Summary Card
+// Platform Goals Summary Card: this year's wins against each brand's yearly goal. Every figure on it is made from deal
+// amounts, the percentages too, so the page renders it for the founder only.
 function PlatformGoalsSummary({
   clients,
   isExpanded,
@@ -120,10 +112,7 @@ function PlatformGoalsSummary({
         <div className="flex items-center gap-4">
           <div className="hidden sm:flex items-center gap-5">
             {brandGoals.map((goal) => {
-              const brandClients = clients.filter(c => matchesBrandGoal(c.brand, goal) && c.is_opportunity)
-              const wonRevenue = brandClients
-                .filter(c => c.disposition === "closed_won")
-                .reduce((sum, c) => sum + (c.pitch_value || 0), 0)
+              const wonRevenue = wonThisYear(clients, goal)
               const progress = Math.min(100, (wonRevenue / goal.annualGoal) * 100)
 
               return (
@@ -163,9 +152,7 @@ function PlatformGoalsSummary({
                 // Phase 2 — opportunities are client records only (no task cards).
                 const totalItems = brandClients.length
 
-                const wonRevenue = brandClients
-                  .filter(c => c.disposition === "closed_won")
-                  .reduce((sum, c) => sum + (c.pitch_value || 0), 0)
+                const wonRevenue = wonThisYear(clients, goal)
                 const pipelineValue = brandClients
                   .filter(c => c.disposition !== "closed_won" && c.disposition !== "closed_lost")
                   .reduce((sum, c) => sum + (c.pitch_value || 0), 0)
@@ -204,7 +191,7 @@ function PlatformGoalsSummary({
                         <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(goal.annualGoal, true)}</span>
                       </div>
                       <div className="flex justify-between text-xs">
-                        <span className="text-neutral-500">Won</span>
+                        <span className="text-neutral-500">Won this year</span>
                         <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(wonRevenue, true)}</span>
                       </div>
                       <div className="flex justify-between text-xs">
@@ -580,6 +567,7 @@ function KanbanColumn({
 export function OpportunitiesKanbanView({
   clients,
   tasks,
+  showAmounts,
   assigneeFilter = "all",
   onAssigneeFilterChange,
   onRefresh,
@@ -858,17 +846,21 @@ export function OpportunitiesKanbanView({
         steps={[
           { title: "Columns are deal stages", detail: "Deals in Proposal move on to Closed Won or Closed Lost." },
           { title: "Drag to update", detail: "Drag a card between columns to change its disposition." },
-          { title: "DOC & goals", detail: "A card's DOC % is your depth of conviction; the goals bar tracks pacing to target." },
+          showAmounts
+            ? { title: "DOC & goals", detail: "A card's DOC % is your depth of conviction; the goals bar tracks this year's wins against target." }
+            : { title: "DOC", detail: "A card's DOC % is your depth of conviction." },
         ]}
       />
 
       {/* Platform Goals Section */}
-      <PlatformGoalsSummary 
-        key={`goals-${clients.filter(c => c.disposition === "closed_won").length}-${clients.reduce((sum, c) => sum + (c.pitch_value || 0), 0)}`}
-        clients={clients}
-        isExpanded={showGoals}
-        onToggle={() => setShowGoals(!showGoals)}
-      />
+      {showAmounts && (
+        <PlatformGoalsSummary
+          key={`goals-${clients.filter(c => c.disposition === "closed_won").length}-${clients.reduce((sum, c) => sum + (c.pitch_value || 0), 0)}`}
+          clients={clients}
+          isExpanded={showGoals}
+          onToggle={() => setShowGoals(!showGoals)}
+        />
+      )}
 
       {/* Kanban Board */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4 pb-4 overflow-x-visible">
@@ -914,6 +906,7 @@ export function OpportunitiesKanbanView({
       {onRestoreOpportunity && (
         <ArchivedOpportunitiesSection
           archivedOpportunities={archivedOpportunities}
+          showAmounts={showAmounts}
           onRestoreOpportunity={onRestoreOpportunity}
           onOpportunityClick={onOpportunityClick}
           currentUserName={currentUserName}

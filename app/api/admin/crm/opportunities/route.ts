@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
+import { dealForViewer, dealsForViewer, pipelineForViewer } from "@/lib/deal-amounts"
 import {
   getOpportunities,
   getOpportunityById,
@@ -28,7 +29,8 @@ async function requireAdmin() {
   return { session }
 }
 
-// GET - Fetch opportunities with optional filters
+// GET - Fetch opportunities with optional filters. Only the founder receives the values and the columns' totals
+// (lib/deal-amounts.ts, TSK-179).
 export async function GET(request: NextRequest) {
   try {
     const authResult = await requireAdmin()
@@ -39,6 +41,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
+    const { session } = authResult
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")
     const stage = searchParams.get("stage") as OpportunityStage | null
@@ -54,30 +57,30 @@ export async function GET(request: NextRequest) {
           { status: 404 }
         )
       }
-      return NextResponse.json({ success: true, opportunity })
+      return NextResponse.json({ success: true, opportunity: dealForViewer(opportunity, session) })
     }
 
     // Get pipeline view
     if (view === "pipeline") {
       const pipeline = await getPipelineView()
-      return NextResponse.json({ success: true, pipeline })
+      return NextResponse.json({ success: true, pipeline: pipelineForViewer(pipeline, session) })
     }
 
     // Get opportunities by stage
     if (stage) {
       const opportunities = await getOpportunitiesByStage(stage)
-      return NextResponse.json({ success: true, opportunities })
+      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
     }
 
     // Get opportunities by client
     if (clientId) {
       const opportunities = await getOpportunitiesByClient(clientId)
-      return NextResponse.json({ success: true, opportunities })
+      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
     }
 
     // Get all opportunities
     const opportunities = await getOpportunities()
-    return NextResponse.json({ success: true, opportunities })
+    return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
   } catch (error) {
     console.error("Error fetching opportunities:", error)
     return NextResponse.json(

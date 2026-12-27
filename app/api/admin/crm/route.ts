@@ -7,6 +7,7 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
+import { dealForViewer, pipelineForViewer, totalsForViewer } from "@/lib/deal-amounts"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
@@ -46,6 +47,9 @@ export async function GET() {
         { status: authResult.status }
       )
     }
+
+    // Only the founder receives what a deal is worth, and the totals made from it (lib/deal-amounts.ts, TSK-179).
+    const { session } = authResult
 
     // Fetch all data ONCE. Read crm_clients FRESH (bypassing the 30s cache) so the
     // dashboard reflects the latest writes immediately. The fresh read warms the
@@ -158,8 +162,8 @@ export async function GET() {
 
     // Get recent activity (last 10 updated items)
     const allItems = [
-      ...clients.map(c => ({ ...c, type: "client" as const })),
-      ...opportunities.map(o => ({ ...o, type: "opportunity" as const })),
+      ...clients.map(c => ({ ...dealForViewer(c, session), type: "client" as const })),
+      ...opportunities.map(o => ({ ...dealForViewer(o, session), type: "opportunity" as const })),
       ...allTasks.map(t => ({ ...t, type: "task" as const })),
     ]
     
@@ -169,8 +173,8 @@ export async function GET() {
 
     return NextResponse.json({
       success: true,
-      stats,
-      pipeline,
+      stats: totalsForViewer(stats, session),
+      pipeline: pipelineForViewer(pipeline, session),
       recentActivity,
       counts: {
         clients: clients.length,

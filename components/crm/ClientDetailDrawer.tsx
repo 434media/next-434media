@@ -56,7 +56,7 @@ interface ClientDetailDrawerProps {
   formData: ClientFormData
   /** This client's opportunities (scoped + with stage/value) — powers the
       pipeline strip and the Customer 360 jump. */
-  opportunities: { id: string; name: string; stage: string; value: number }[]
+  opportunities: { id: string; name: string; stage: string; value?: number }[]
   onFormChange: (data: ClientFormData) => void
   onSave: () => void
   onClose: () => void

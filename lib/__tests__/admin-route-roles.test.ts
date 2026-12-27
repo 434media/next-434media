@@ -75,6 +75,7 @@ const PLAIN: Record<string, string> = {
   "crm/builders GET": READ,
   "crm/clients GET": READ,
   "crm/clients POST": CREATE,
+  "crm/clients PUT": EDIT + "; the deal's amounts are left out of anyone else's save (lib/deal-amounts.ts, TSK-179)",
   "crm/clients/[id]/360 GET": READ,
   "crm/cohort-tasks GET": READ,
   "crm/cohort-tasks POST": CREATE,

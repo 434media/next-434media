@@ -132,6 +132,14 @@
 /lib/__tests__/ask-panel.test.ts             @434media/founder
 # TSK-115: who may close a security-check row (the security check, or the founder in the drawer; no agent path).
 /lib/__tests__/security-row-close.test.ts    @434media/founder
+# TSK-179: who may see what a deal is worth, the routes that answer with deals, and their tests.
+/lib/deal-amounts.ts                         @434media/founder
+/lib/customer-360.ts                         @434media/founder
+/app/api/admin/crm/clients/                  @434media/founder
+/app/api/admin/crm/opportunities/            @434media/founder
+/app/api/admin/leads/*/convert/              @434media/founder
+/app/api/analytics/route.ts                  @434media/founder
+/lib/__tests__/deal-amounts.test.ts          @434media/founder
 # To do hand-off fix: permission checks at paths the map did not cover (who may reassign a task, write its system fields,
 # edit or delete a comment, or point a row at a private Person).
 /app/api/admin/crm/tasks/route.ts            @434media/founder

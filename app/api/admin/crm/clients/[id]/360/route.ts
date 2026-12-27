@@ -22,7 +22,7 @@ export async function GET(
   }
 
   try {
-    const data = await getCustomer360(id)
+    const data = await getCustomer360(id, session)
     if (!data) {
       return NextResponse.json({ error: "Client not found" }, { status: 404 })
     }

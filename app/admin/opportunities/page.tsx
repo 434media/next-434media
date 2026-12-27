@@ -149,6 +149,7 @@ function SalesCRMPageInner() {
   const [stats, setStats] = useState<DashboardStats | null>(null)
   const [pipeline, setPipeline] = useState<PipelineColumn[]>([])
   const [clients, setClients] = useState<Client[]>([])
+  const [showAmounts, setShowAmounts] = useState(false)
   const [tasks, setTasks] = useState<Task[]>([])
   // View state
   const [viewMode, setViewMode] = useState<ViewMode>("dashboard")
@@ -269,6 +270,8 @@ function SalesCRMPageInner() {
       if (!response.ok) throw new Error("Failed to fetch clients")
       const data = await response.json()
       const allClients = data.clients || []
+      // Whether this person's answer carries the deals' amounts (lib/deal-amounts.ts). Hidden until the server says so.
+      setShowAmounts(data.amounts_visible === true)
       
       const ARCHIVE_AFTER_DAYS = 60
       const archiveThreshold = new Date()
@@ -885,6 +888,7 @@ function SalesCRMPageInner() {
             pipeline={pipeline}
             clients={clients}
             tasks={tasks}
+            showAmounts={showAmounts}
             onViewChange={setViewMode}
             onShowClientForm={() => setShowClientForm(true)}
             onClientClick={handleEditClient}
@@ -904,6 +908,7 @@ function SalesCRMPageInner() {
           <OpportunitiesKanbanView 
             clients={clients}
             tasks={tasks}
+            showAmounts={showAmounts}
             assigneeFilter={opportunityAssigneeFilter}
             onAssigneeFilterChange={setOpportunityAssigneeFilter}
             onRefresh={() => {
@@ -949,6 +954,7 @@ function SalesCRMPageInner() {
         {viewMode === "clients" && (
           <ClientsView
             clients={clients}
+            showAmounts={showAmounts}
             searchQuery={searchQuery}
             sourceFilter={clientSourceFilter}
             assigneeFilter={clientAssigneeFilter}
@@ -981,7 +987,7 @@ function SalesCRMPageInner() {
                   id: c.id,
                   name: c.title || c.company_name || c.name || "Opportunity",
                   stage: c.disposition || "discovery",
-                  value: c.pitch_value || 0,
+                  value: c.pitch_value,
                 }))
             : []
         }
@@ -997,6 +1003,7 @@ function SalesCRMPageInner() {
       <OpportunityDetailDrawer
         open={showOpportunityForm}
         isSaving={isSavingOpportunity}
+        showAmounts={showAmounts}
         existingClients={clients}
         formData={opportunityForm}
         isEditing={isEditingOpportunity}

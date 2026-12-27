@@ -149,10 +149,11 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     api: ["crm/opportunities", "crm/clients", "crm/tags"],
     publicApi: [],
     actions: [
-      { action: "Read and move opportunities; edit value and owner", gate: ALL, kind: "edit" },
+      { action: "Read and move opportunities; edit the owner; type a new deal's value", gate: ALL, kind: "edit" },
+      { action: "See or change what a deal is worth; the brand goals", gate: "lib/deal-amounts.ts: the founder only", kind: "founder" },
       { action: "Delete an opportunity, a client or a tag", gate: FULL, kind: "delete" },
     ],
-    userTasks: ["Move deals through stages", "Edit value and owner"],
+    userTasks: ["Move deals through stages", "Edit a deal and its owner"],
     journey: { id: "opportunities" },
   },
   {

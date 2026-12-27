@@ -49,10 +49,6 @@ export async function GET(request: NextRequest) {
     const wonDeals = opportunities.filter(
       (o) => o.stage === "closed_won" && o.actual_close_date && o.actual_close_date >= since,
     )
-    const wonValue = wonDeals.reduce((sum, o) => sum + (o.value ?? 0), 0)
-    const openPipelineValue = opportunities
-      .filter((o) => o.stage !== "closed_won" && o.stage !== "closed_lost")
-      .reduce((sum, o) => sum + (o.value ?? 0), 0)
 
     const ga4Totals = ga4.reduce(
       (acc, snap) => {
@@ -93,6 +89,8 @@ export async function GET(request: NextRequest) {
       { followers: 0, recentPosts: 0 },
     )
 
+    // Counts only, never what the deals are worth: the stored digest and the cron run record are not the founder's alone
+    // (lib/deal-amounts.ts, TSK-179).
     const digest = {
       weekId,
       since,
@@ -102,8 +100,6 @@ export async function GET(request: NextRequest) {
         newClientsThisWeek: newClients.length,
         movedDealsThisWeek: movedDeals.length,
         wonDealsThisWeek: wonDeals.length,
-        wonValueThisWeek: wonValue,
-        openPipelineValue,
       },
       web: ga4Totals,
       email: {
@@ -117,7 +113,7 @@ export async function GET(request: NextRequest) {
     await db.collection(DIGESTS_COLLECTION).doc(weekId).set(digest)
 
     return {
-      message: `Weekly digest written: ${newClients.length} new clients, ${wonDeals.length} deals won ($${wonValue.toLocaleString()}), ${ga4Totals.users} web users`,
+      message: `Weekly digest written: ${newClients.length} new clients, ${wonDeals.length} deals won, ${ga4Totals.users} web users`,
       detail: digest,
     }
   })

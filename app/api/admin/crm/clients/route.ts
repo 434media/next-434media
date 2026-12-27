@@ -1,5 +1,5 @@
 import { type NextRequest, NextResponse } from "next/server"
-import { getSession, hasFullAdmin, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
+import { getSession, isAuthorizedAdmin, requireFullAdmin } from "@/lib/auth"
 import {
   getClients,
   getClientById,
@@ -8,6 +8,7 @@ import {
   deleteClient,
   getClientsByStatus,
 } from "@/lib/firestore-crm"
+import { canSeeDealAmounts, dealForViewer, dealsForViewer, dealUpdatesFrom } from "@/lib/deal-amounts"
 import { afterClientUpdate } from "@/lib/opportunity-won"
 import { clientDeleteRefusal } from "@/lib/client-delete"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
@@ -27,6 +28,9 @@ async function requireAdmin() {
   return { session }
 }
 
+// Every answer below passes its deals through lib/deal-amounts.ts: only the founder receives what a deal is worth
+// (TSK-179). `amounts_visible` tells the page which case it is in, so it can leave the amounts out of its layout.
+
 // GET - Fetch all clients or filter by status
 export async function GET(request: NextRequest) {
   try {
@@ -38,6 +42,8 @@ export async function GET(request: NextRequest) {
       )
     }
 
+    const { session } = authResult
+    const amounts_visible = canSeeDealAmounts(session, null)
     const { searchParams } = new URL(request.url)
     const status = searchParams.get("status")
     const id = searchParams.get("id")
@@ -51,13 +57,13 @@ export async function GET(request: NextRequest) {
           { status: 404 }
         )
       }
-      return NextResponse.json({ success: true, client })
+      return NextResponse.json({ success: true, client: dealForViewer(client, session), amounts_visible })
     }
 
     // Get clients by status filter
     if (status && status !== "all") {
       const clients = await getClientsByStatus(status)
-      return NextResponse.json({ success: true, clients })
+      return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_visible })
     }
 
     // Get all clients. ?fresh=1 skips the 30s list cache: that cache lives in
@@ -67,7 +73,7 @@ export async function GET(request: NextRequest) {
     const fresh = searchParams.get("fresh") === "1"
     // Contacts moved to the Lookup are left out (TSK-117); ?id= still opens one.
     const clients = await withoutLookupRows(await getClients(fresh ? { fresh: true } : undefined))
-    return NextResponse.json({ success: true, clients })
+    return NextResponse.json({ success: true, clients: dealsForViewer(clients, session), amounts_visible })
   } catch (error) {
     console.error("Error fetching clients:", error)
     return NextResponse.json(
@@ -132,7 +138,8 @@ export async function POST(request: NextRequest) {
       docs: body.docs || [],
     })
 
-    return NextResponse.json({ success: true, client }, { status: 201 })
+    // Whoever creates a deal may type its amounts, and they are stored; the answer leaves them out like any other.
+    return NextResponse.json({ success: true, client: dealForViewer(client, authResult.session) }, { status: 201 })
   } catch (error) {
     console.error("Error creating client:", error)
     return NextResponse.json(
@@ -162,18 +169,16 @@ export async function PUT(request: NextRequest) {
       )
     }
 
-    const { id, ...updates } = body
+    const { id, ...sent } = body
 
     // Capture pre-update state so we only fire the won event on the actual
     // transition (not on subsequent re-saves of an already-won opportunity).
     const before = await getClientById(id)
 
-    // Role matrix (security log ADM-5): only full admins change an opportunity's pitch value. The drawer sends the whole
-    // record on save, so an unchanged value passes.
-    const pitchChanged = "pitch_value" in updates && Number(updates.pitch_value || 0) !== Number(before?.pitch_value || 0)
-    if (pitchChanged && !(await hasFullAdmin(authResult.session))) {
-      return NextResponse.json({ error: "Forbidden: only a full admin can change the pitch value" }, { status: 403 })
-    }
+    // Only someone who sees a deal's amounts can change them (TSK-179; it was "full admins", security log ADM-5). The
+    // form sends the whole record, and for everyone else it never received the amounts, so what it sends for them is
+    // left out and the rest saves: the stored amounts are neither changed nor blanked.
+    const updates = dealUpdatesFrom(sent, authResult.session, before)
 
     const client = await updateClient(id, updates)
 
@@ -181,7 +186,7 @@ export async function PUT(request: NextRequest) {
     // the whole system, tying revenue back to the original acquisition source. Shared with the Ask panel's Confirm.
     afterClientUpdate(before, client)
 
-    return NextResponse.json({ success: true, client })
+    return NextResponse.json({ success: true, client: dealForViewer(client, authResult.session) })
   } catch (error) {
     console.error("Error updating client:", error)
     return NextResponse.json(

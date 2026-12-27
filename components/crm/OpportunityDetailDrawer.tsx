@@ -73,6 +73,8 @@ interface OpportunityDetailDrawerProps {
   open: boolean
   isEditing?: boolean  // true when editing existing opportunity, false when creating new
   isSaving: boolean
+  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
+  showAmounts: boolean
   existingClients: Client[]
   formData: OpportunityFormData
   onFormChange: (data: OpportunityFormData) => void
@@ -96,6 +98,7 @@ export function OpportunityDetailDrawer({
   open,
   isEditing = false,
   isSaving,
+  showAmounts,
   existingClients,
   formData,
   onFormChange,
@@ -358,6 +361,7 @@ export function OpportunityDetailDrawer({
   // ones that just went dormant) — it's recoverable, so no need to gate it to
   // closed deals.
   const showArchive = isEditing && !!onArchive
+  const showPitchValue = showAmounts || !isEditing
   const showDelete = isEditing && !!onDelete
 
   return (
@@ -811,23 +815,26 @@ export function OpportunityDetailDrawer({
                 </div>
               </div>
 
-              {/* Pitch Value & Follow-up Date */}
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-sm font-medium text-neutral-700 mb-1.5">
-                    <span className="flex items-center gap-1.5">
-                      <DollarSign className="w-4 h-4 text-neutral-400" />
-                      Pitch Value
-                    </span>
-                  </label>
-                  <input
-                    type="number"
-                    value={formData.pitch_value}
-                    onChange={(e) => onFormChange({ ...formData, pitch_value: e.target.value })}
-                    className="w-full px-3 py-2 rounded-md bg-white border border-neutral-200/70 text-sm text-neutral-900 focus:outline-none focus:border-neutral-400"
-                    placeholder="e.g., 50000"
-                  />
-                </div>
+              {/* Pitch Value & Follow-up Date. Whoever creates a deal may type its amount; afterwards only someone who
+                  sees amounts gets the field, since the server never sent the stored one to anyone else. */}
+              <div className={`grid grid-cols-1 gap-3 ${showPitchValue ? "sm:grid-cols-2" : ""}`}>
+                {showPitchValue && (
+                  <div>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                      <span className="flex items-center gap-1.5">
+                        <DollarSign className="w-4 h-4 text-neutral-400" />
+                        Pitch Value
+                      </span>
+                    </label>
+                    <input
+                      type="number"
+                      value={formData.pitch_value}
+                      onChange={(e) => onFormChange({ ...formData, pitch_value: e.target.value })}
+                      className="w-full px-3 py-2 rounded-md bg-white border border-neutral-200/70 text-sm text-neutral-900 focus:outline-none focus:border-neutral-400"
+                      placeholder="e.g., 50000"
+                    />
+                  </div>
+                )}
                 <div>
                   <label className="block text-sm font-medium text-neutral-700 mb-1.5">
                     <span className="flex items-center gap-1.5">

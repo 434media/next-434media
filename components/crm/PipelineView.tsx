@@ -10,6 +10,8 @@ import { useBrandGoals } from "@/hooks/useBrandGoals"
 interface PipelineViewProps {
   pipeline: PipelineColumn[]
   clients?: Client[]
+  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
+  showAmounts: boolean
   onRefresh: () => void
   onClientClick?: (client: Client) => void
   onDragEnd?: (clientId: string, newStage: string) => void
@@ -25,6 +27,7 @@ function BrandGoalCard({
   onToggle,
   clients,
   pipeline,
+  showAmounts,
   onClientClick,
   onDragEnd,
 }: {
@@ -36,6 +39,7 @@ function BrandGoalCard({
   onToggle: () => void
   clients: Client[]
   pipeline: PipelineColumn[]
+  showAmounts: boolean
   onClientClick?: (client: Client) => void
   onDragEnd?: (clientId: string, newStage: string) => void
 }) {
@@ -114,13 +118,13 @@ function BrandGoalCard({
 
         <div className="flex items-center gap-5">
           {/* Goal Progress */}
-          <div className="text-right hidden sm:block">
+          {showAmounts && <div className="text-right hidden sm:block">
             <p className="text-[11px] uppercase tracking-[0.18em] text-neutral-400">Goal</p>
             <p className="text-base font-semibold tabular-nums text-neutral-900">{formatCurrency(goal, true)}</p>
-          </div>
+          </div>}
 
           {/* Progress */}
-          <div className="hidden md:flex flex-col items-end gap-1 w-32">
+          {showAmounts && <div className="hidden md:flex flex-col items-end gap-1 w-32">
             <div className="flex items-center justify-between w-full text-xs">
               <span className="text-neutral-500 tabular-nums">{Math.round(progressPercent)}%</span>
               <span className="text-neutral-900 font-medium tabular-nums">{formatCurrency(wonRevenue, true)}</span>
@@ -131,7 +135,7 @@ function BrandGoalCard({
                 style={{ width: `${progressPercent}%` }}
               />
             </div>
-          </div>
+          </div>}
 
           {/* Expand/Collapse */}
           <div className="grid h-9 w-9 place-items-center rounded-md text-neutral-500">
@@ -161,7 +165,7 @@ function BrandGoalCard({
                   <p className="text-[10px] uppercase tracking-[0.18em] text-neutral-400">Total Clients</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums text-neutral-900">{brandClients.length}</p>
                 </div>
-                <div className="p-3 rounded-md ring-1 ring-neutral-200/70">
+                {showAmounts && <><div className="p-3 rounded-md ring-1 ring-neutral-200/70">
                   <p className="text-[10px] uppercase tracking-[0.18em] text-neutral-400">Total Pitched</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums text-neutral-900">{formatCurrency(totalPitched, true)}</p>
                 </div>
@@ -172,7 +176,7 @@ function BrandGoalCard({
                 <div className="p-3 rounded-md ring-1 ring-neutral-200/70">
                   <p className="text-[10px] uppercase tracking-[0.18em] text-neutral-400">Remaining</p>
                   <p className="mt-1 text-lg font-semibold tabular-nums text-neutral-900">{formatCurrency(Math.max(0, goal - wonRevenue), true)}</p>
-                </div>
+                </div></>}
               </div>
 
               {/* Kanban Columns */}
@@ -264,7 +268,7 @@ function DropColumn({
                 <GripVertical className="w-4 h-4 text-neutral-300 opacity-0 group-hover:opacity-100 transition-opacity shrink-0 mt-0.5" />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-medium text-neutral-900 truncate">{client.company_name || client.name}</p>
-                  {client.pitch_value && (
+                  {!!client.pitch_value && (
                     <p className="text-xs text-neutral-900 font-medium tabular-nums mt-1">{formatCurrency(client.pitch_value, true)}</p>
                   )}
                   {client.next_followup_date && (
@@ -282,7 +286,7 @@ function DropColumn({
   )
 }
 
-export function PipelineView({ pipeline, clients = [], onRefresh, onClientClick, onDragEnd }: PipelineViewProps) {
+export function PipelineView({ pipeline, clients = [], showAmounts, onRefresh, onClientClick, onDragEnd }: PipelineViewProps) {
   const [expandedBrand, setExpandedBrand] = useState<Brand | null>(null)
   const { goals: brandGoals } = useBrandGoals()
 
@@ -321,6 +325,7 @@ export function PipelineView({ pipeline, clients = [], onRefresh, onClientClick,
             onToggle={() => handleToggleBrand(brandGoal.brand)}
             clients={clients}
             pipeline={pipeline}
+            showAmounts={showAmounts}
             onClientClick={onClientClick}
             onDragEnd={onDragEnd}
           />

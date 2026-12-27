@@ -226,7 +226,7 @@ async function downloadAnalyticsCSV(
       for (const c of conversions as Array<{
         eventName: string
         conversions: number
-        totalRevenue: number
+        totalRevenue?: number
         conversionRate: number
       }>) {
         csv +=

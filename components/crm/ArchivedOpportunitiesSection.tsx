@@ -22,6 +22,8 @@ import type { Client } from "./types"
 
 interface ArchivedOpportunitiesSectionProps {
   archivedOpportunities: Client[]
+  /** The server sent the deals' amounts: the founder only (lib/deal-amounts.ts). Hidden, nothing stands in their place. */
+  showAmounts: boolean
   onRestoreOpportunity: (clientId: string) => void
   onOpportunityClick?: (client: Client) => void
   currentUserName?: string  // Default assignee filter to logged-in user
@@ -29,6 +31,7 @@ interface ArchivedOpportunitiesSectionProps {
 
 export function ArchivedOpportunitiesSection({
   archivedOpportunities,
+  showAmounts,
   onRestoreOpportunity,
   onOpportunityClick,
   currentUserName
@@ -120,7 +123,8 @@ export function ArchivedOpportunitiesSection({
           <div className="text-left">
             <h3 className="text-sm font-medium text-neutral-900">Archived Opportunities</h3>
             <p className="text-xs text-neutral-500 tabular-nums">
-              {archivedOpportunities.length} archived · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost
+              {archivedOpportunities.length} archived
+              {showAmounts && <> · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost</>}
             </p>
           </div>
         </div>
@@ -266,7 +270,7 @@ export function ArchivedOpportunitiesSection({
                                     {opportunity.brand}
                                   </span>
                                 )}
-                                {opportunity.pitch_value && opportunity.pitch_value > 0 && (
+                                {!!opportunity.pitch_value && opportunity.pitch_value > 0 && (
                                   <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-neutral-700">
                                     <DollarSign className="w-3 h-3 text-neutral-400" />
                                     {formatCurrency(opportunity.pitch_value, true)}

@@ -96,11 +96,12 @@ What a person does here: Work the scored queue; Research a lead; Draft outreach;
 
 ### Opportunities
 
-What a person does here: Move deals through stages; Edit value and owner.
+What a person does here: Move deals through stages; Edit a deal and its owner.
 
 | Action | Kind | Decided by |
 |---|---|---|
-| Read and move opportunities; edit value and owner | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
+| Read and move opportunities; edit the owner; type a new deal's value | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
+| See or change what a deal is worth; the brand goals | founder | lib/deal-amounts.ts: the founder only |
 | Delete an opportunity, a client or a tag | delete | requireFullAdmin: full admins and super admins |
 
 ### Funnel KPIs

@@ -2,6 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getLeadById, appendLeadActivity } from "@/lib/firestore-leads"
 import { convertLeadToClient } from "@/lib/firestore-crm"
+import { dealForViewer } from "@/lib/deal-amounts"
 import { trackLeadConverted } from "@/lib/ga4-events"
 import type { ClientContact, ClientRecord, ClientStatus } from "@/types/crm-types"
 
@@ -149,5 +150,5 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     /* swallowed — analytics must not fail conversion */
   })
 
-  return NextResponse.json({ success: true, client: createdClient, lead: updatedLead })
+  return NextResponse.json({ success: true, client: dealForViewer(createdClient, auth.session), lead: updatedLead })
 }

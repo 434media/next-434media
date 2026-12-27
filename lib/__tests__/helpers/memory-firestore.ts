@@ -1,5 +1,5 @@
 // A small in-memory Firestore, for rehearsing code that calls getDb() directly (the Cleanup batches). It holds only what
-// that code uses: documents, subcollections, `==` and `array-contains` queries, orderBy, limit, batches and transactions
+// that code uses: documents, subcollections, `==`, `>=`, `in` and `array-contains` queries, orderBy, limit, batches and transactions
 // (run one at a time, writes applied together or not at all). Writes are counted, and can be made to fail: one write, as
 // a refused call does, or every write from a point on, as when the server stops.
 
@@ -127,6 +127,8 @@ class Query {
   }
   where(field: string, op: string, value: unknown) {
     if (op === "==") return this.with((rows) => rows.filter(([, d]) => at(d, field) === value))
+    if (op === ">=") return this.with((rows) => rows.filter(([, d]) => at(d, field) !== undefined && String(at(d, field)) >= String(value)))
+    if (op === "in") return this.with((rows) => rows.filter(([, d]) => (value as unknown[]).includes(at(d, field))))
     if (op === "array-contains") return this.with((rows) => rows.filter(([, d]) => ((at(d, field) as unknown[]) ?? []).includes(value)))
     throw new Error(`memory-firestore: no ${op}`)
   }
@@ -153,6 +155,8 @@ export function installMemoryFirestore(load: NodeJS.Require): { reset: (from?: M
   const box = { db: new MemoryFirestore(), named: new Map<string, MemoryFirestore>() }
   const id = load.resolve("../firebase-admin")
   const exports = {
+    // Without it, code that loads the module with a dynamic import (lib/ask/server.ts) sees only a default export.
+    __esModule: true,
     ...(load(id) as object),
     getDb: () => box.db,
     getNamedDb: (name: string) => {
