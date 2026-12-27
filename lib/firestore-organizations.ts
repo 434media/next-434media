@@ -3,7 +3,7 @@ import { CRM_COLLECTIONS } from "../types/crm-types"
 import type { IcpFitBreakdown, IcpGrade } from "../types/crm-types"
 import type { CompanyLookupMark, CoreRole, LegacyRef, LookupMark, Organization } from "../types/core-model"
 import { CORE_ROLES } from "../types/core-model"
-import { normalizeVisibility } from "./core-model/visibility"
+import { storedCompanyVisibility } from "./core-model/visibility"
 import { normalizeDomain, organizationNameKey } from "./core-model/identity"
 import { normalizeArchivedMark, normalizeRestoredBy } from "./core-model/lookup-mark"
 import { DuplicateError, lookupMarkRefusal, restoredByPatch, type LookupMarkOptions, type NewOrganization } from "./core-model/service"
@@ -43,7 +43,7 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Organizatio
     capabilities: str(raw.capabilities),
     rates: str(raw.rates),
     company_lookup: normalizeLookupMark(raw.company_lookup),
-    visibility: normalizeVisibility(raw.visibility),
+    visibility: storedCompanyVisibility(raw.visibility),
     legacy_refs: Array.isArray(raw.legacy_refs) ? (raw.legacy_refs as LegacyRef[]) : [],
     supersedes: Array.isArray(raw.supersedes) ? asStringArray(raw.supersedes) : undefined,
     saved_by_run: str(raw.saved_by_run),

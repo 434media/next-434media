@@ -32,17 +32,24 @@ import { stageMoveRefusal } from "./lifecycle"
 import { isInLookup } from "./lookup-mark"
 import { rolesForDomain } from "./own-company"
 import { scoreOrganization } from "./score"
-import { CoreRuleError, DuplicateError, editPerson, type CoreStore, type NewOrganization, type NewPerson } from "./service"
-import { canHandlePersonal, canSee, canSetVisibility, effectiveVisibility, type VisibilityViewer } from "./visibility"
+import {
+  CoreRuleError,
+  DuplicateError,
+  editPerson,
+  logEdit,
+  openPrivateCompanies,
+  type Change,
+  type CoreStore,
+  type EditedBy,
+  type NewOrganization,
+  type NewPerson,
+} from "./service"
+import { canHandlePersonal, canSee, canSetVisibility, companyIsPrivate, effectiveVisibility, type VisibilityViewer } from "./visibility"
 
-export interface EditContext {
+/** Who is editing (`actor` is also the `added_by` of what the edit makes), and what they may see. */
+export interface EditContext extends EditedBy {
   viewer: VisibilityViewer
-  /** Who is editing, for the Activity and `added_by`. */
-  actor: string
-  /** The assistant that carried out a person's request (TSK-116's connector edit), named on every history entry. */
-  assistant?: string
   cohorts: CohortLike[]
-  now?: () => string
 }
 
 /** One link the Person should have after the edit: an existing Organization, or a new one to create. */
@@ -88,35 +95,6 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 export function readTimePersonOf(a: Pick<Affiliation, "id" | "read_only">): string | null {
   if (!a.read_only || !a.id.startsWith("aff:")) return null
   return a.id.slice(4).split("|")[0] || null
-}
-
-type Change = { field: string; before: unknown; after: unknown; winner: "crm" }
-
-async function logEdit(
-  store: CoreStore,
-  ctx: EditContext,
-  target: { person?: Person; organization?: Organization },
-  changes: Change[],
-  summary: string,
-) {
-  if (changes.length === 0) return
-  const at = (ctx.now ?? (() => new Date().toISOString()))()
-  const record = target.person ?? target.organization
-  const activity = await store.createActivity({
-    type: "record_edit",
-    source: "manual",
-    occurred_at: at,
-    contact: target.person ? { name: target.person.name, email: target.person.emails[0] } : { company: target.organization?.name },
-    person_id: target.person?.id,
-    organization_id: target.organization?.id,
-    summary: ctx.assistant ? `${summary} (by an assistant: ${ctx.assistant})` : summary,
-    // Firestore refuses `undefined`; a missing value is kept as null.
-    change: changes.map((c) => ({ ...c, before: c.before ?? null, after: c.after ?? null })),
-    visibility: record ? effectiveVisibility(record) : "business",
-    created_by: ctx.actor,
-  })
-  // An edit is not an arrival: triaged at once, so it never reaches the inbox.
-  await store.recordTriage({ id: activity.id, decision: "save", by: ctx.actor, at, person_id: target.person?.id })
 }
 
 function notFound(): never {
@@ -277,57 +255,25 @@ export async function editPersonRecord(store: CoreStore, view: CoreView, id: str
     person = await editPerson(store, person.id, patch, { founder, byPerson: true })
   }
 
-  const linkedBefore = currentLinks.map((l) => l.organization_id)
-  let linkedTo = linkedBefore
+  // A company opens on a change, never on a save: the form sends every link and the relationship each time. A link just
+  // made opens its company; a Person just made business opens the companies they already had.
+  const linkedBefore = new Set(currentLinks.map((l) => l.organization_id))
+  const wasBusiness = effectiveVisibility(current) === "business"
+  const changed = (orgId: string) => !wasBusiness || !linkedBefore.has(orgId)
+  let linkedTo = [...linkedBefore]
   if (wantsLinks) {
-    const applied = await applyLinks(store, view, current, person, edit.links ?? [], ctx)
+    const opens = (orgId: string) => founder && effectiveVisibility(person) === "business" && changed(orgId)
+    const applied = await applyLinks(store, view, current, person, edit.links ?? [], ctx, opens)
     changes.push(...applied.changes)
     linkedTo = applied.linkedTo
   }
 
   await logEdit(store, ctx, { person }, changes, `Edited: ${changes.map((c) => c.field).join(", ") || "no change"}`)
-  // A company opens on a change, never on a save: the form sends every link and the relationship each time. A link just
-  // made opens its company; a Person just made business opens the companies they already had.
-  const wasBusiness = effectiveVisibility(current) === "business"
-  await openPrivateCompanies(store, view, person.id, wasBusiness ? linkedTo.filter((id) => !linkedBefore.includes(id)) : linkedTo, ctx)
+  // Those the view already shows as open need no second look; the stored records decide the rest.
+  const known = new Map(view.organizations.map((o) => [o.id, o]))
+  const mayBePrivate = linkedTo.filter((orgId) => changed(orgId) && companyIsPrivate(known.get(orgId)))
+  await openPrivateCompanies(store, person.id, mayBePrivate, { ...ctx, founder })
   return person
-}
-
-/**
- * A company's visibility follows its people. One known only through a personal contact is private; once the founder links
- * a business contact to it, or makes a contact already linked to it business, staff see it (TSK-167), as they do when a
- * business arrival names it (`ensureOrganization`, ./service.ts). Its personal contacts stay his alone (./view-filter.ts).
- *
- * Fails closed: only the founder's own edit opens a company, because only he can see that it is there, and only a contact
- * every staff member sees opens it; a restricted one does not. The stored records decide, because the view may be up to 30
- * seconds old. Nothing here makes a company private again, so its log entry names no one: a contact made personal or
- * restricted later must not stay named on a company staff can read. The Person's own entry says what was linked.
- */
-async function openPrivateCompanies(store: CoreStore, view: CoreView, personId: string, linkedTo: string[], ctx: EditContext): Promise<void> {
-  if (!canHandlePersonal(ctx.viewer)) return
-  const known = new Map(view.organizations.map((o) => [o.id, o.visibility]))
-  const maybe = Array.from(new Set(linkedTo)).filter((id) => (known.get(id) ?? "private") === "private")
-  if (maybe.length === 0) return
-  const person = await store.getPerson(personId)
-  if (!person || person.merged_into || isInLookup(person) || effectiveVisibility(person) !== "business") return
-  for (const id of maybe) {
-    const org = await store.getOrganization(id)
-    if (!org || org.visibility !== "private" || isInLookup(org)) continue
-    let opened: Organization
-    try {
-      opened = await store.updateOrganization(org.id, { visibility: "business" })
-    } catch (err) {
-      console.error("[core edit] a private company did not open:", err instanceof Error ? err.message : err)
-      throw new CoreRuleError(`The contact was saved, but ${org.name} is still visible only to you. Remove the link and add it again.`, 502)
-    }
-    await logEdit(
-      store,
-      ctx,
-      { organization: opened },
-      [{ field: "visibility", before: "private", after: "business", winner: "crm" }],
-      "Visible to staff: a business contact was linked",
-    )
-  }
 }
 
 /**
@@ -336,6 +282,9 @@ async function openPrivateCompanies(store: CoreStore, view: CoreView, personId: 
  * ones kept are stored. When a link to a client row's Organization ends and that Organization's domain came from this
  * Person's email, the Organization is saved without the domain, so it does not swallow the company the Person moved to.
  * Returns what changed, and the Organizations the Person is linked to now.
+ *
+ * What changed is read by everyone who sees the Person, so it never names a company that stays private (TSK-168): only one
+ * this edit opens (`opens`), or on a Person the founder alone sees. The link itself, ended or not, keeps which it was.
  */
 async function applyLinks(
   store: CoreStore,
@@ -344,8 +293,13 @@ async function applyLinks(
   person: Person,
   wanted: LinkEdit[],
   ctx: EditContext,
+  opens: (orgId: string) => boolean,
 ): Promise<{ changes: Change[]; linkedTo: string[] }> {
   const orgById = new Map(view.organizations.map((o) => [o.id, o]))
+  const nameOf = (orgId: string, opening = false) => {
+    const org = orgById.get(orgId)
+    return org && (opening || !companyIsPrivate(org) || effectiveVisibility(person) === "private") ? org.name : "a company"
+  }
   const at = (ctx.now ?? (() => new Date().toISOString()))()
   const personDomains = new Set(person.emails.map(domainFromEmail).filter(Boolean))
 
@@ -396,15 +350,18 @@ async function applyLinks(
           ...(isOwnDomain(domain) ? {} : scoreOrganization({ name }, ctx.cohorts, at)),
         })
         orgId = created.id
+        orgById.set(created.id, created)
         orgChanges.push({ field: "organization_created", before: null, after: `${name}${domain ? ` (${domain})` : ""}`, winner: "crm" })
       } catch (err) {
         // The domain already belongs to an Organization: link to that one. One in the Lookup (TSK-117) is refused: the
         // link would point at a company no CRM view shows, while the save said it worked.
         if (!(err instanceof DuplicateError)) throw err
-        if (isInLookup(await store.getOrganization(err.existingId))) {
+        const existing = await store.getOrganization(err.existingId)
+        if (isInLookup(existing)) {
           throw new CoreRuleError("That website belongs to a company in the Lookup. Restore it in the Lookup tab first.", 409, "in_lookup")
         }
         orgId = err.existingId
+        if (existing) orgById.set(existing.id, existing)
       }
     }
     if (!orgId) throw new CoreRuleError("Each link needs an organization.")
@@ -425,7 +382,7 @@ async function applyLinks(
     const rt = readTimePersonOf(a)
     if (rt) readTime.add(rt)
     else await store.updateAffiliation(a.id, { active: false })
-    changes.push({ field: "link_ended", before: `${orgById.get(a.organization_id)?.name ?? a.organization_id} (${a.role})`, after: null, winner: "crm" })
+    changes.push({ field: "link_ended", before: `${nameOf(a.organization_id)} (${a.role})`, after: null, winner: "crm" })
   }
   // Create or update what is wanted.
   for (const t of targets) {
@@ -444,7 +401,7 @@ async function applyLinks(
     const found = await store.findAffiliation(person.id, t.organization_id, t.role)
     if (found) await store.updateAffiliation(found.id, { active: true, title: t.title })
     else await store.createAffiliation({ person_id: person.id, organization_id: t.organization_id, role: t.role, title: t.title, active: true })
-    if (!existing) changes.push({ field: "link_added", before: null, after: `${orgById.get(t.organization_id)?.name ?? t.organization_id} (${t.role})`, winner: "crm" })
+    if (!existing) changes.push({ field: "link_added", before: null, after: `${nameOf(t.organization_id, opens(t.organization_id))} (${t.role})`, winner: "crm" })
   }
   // A stored Person still showing links read from old records: supersede those read-time records, so only its stored
   // links show. Their old ids are kept.

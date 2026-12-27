@@ -1798,6 +1798,16 @@ test("contact tools: the bookkeeper's contact, and anyone at that company, is re
 const BEA = { name: "Bea Counter", title: "Bookkeeper", email: "bea@tidyledgers.example", company: "Tidy Ledgers" }
 const HELD = /only while the CRM and the Lookup hold none, and there is one\. The founder adds or changes it in the admin\. Nothing was written\.$/
 
+test("add_contact: the founder's add still opens the private company their website or address names (TSK-168)", async () => {
+  for (const over of [{ email: "ada@quiet.example" }, { email: "ada@example.net", company_website: "quiet.example" }]) {
+    const store = new MemoryStore()
+    const quiet = await store.createOrganization({ name: "Quiet Example Co", domain: "quiet.example", roles: [], visibility: "private", legacy_refs: [] })
+    const r = await adding(contactDeps(store), ME, { name: "New Person", company: "Quiet Example Co", ...over })
+    assert.equal(store.orgs.get(quiet.id)?.visibility, "business", JSON.stringify(over))
+    assert.equal(r.company, "Quiet Example Co")
+  }
+})
+
 test("add_contact: the first bookkeeper's contact is added, and the guard protects it and that company at once", async () => {
   const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
   // Someone at a record of that company with no website on file: the add makes a second record, linked by address.

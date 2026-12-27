@@ -3,6 +3,7 @@ import { requireAdmin } from "@/lib/auth"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { recordArrival } from "@/lib/core-model/service"
 import { normalizeEmail } from "@/lib/core-model/identity"
+import { canHandlePersonal } from "@/lib/core-model/visibility"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { ACTIVITY_TYPES, CORE_SOURCES, type ActivityEmail, type ActivityType, type CoreSource } from "@/types/core-model"
@@ -38,6 +39,7 @@ export async function POST(request: NextRequest) {
   // The body is kept whole: no length cap on the text itself.
   const text = typeof body.body === "string" ? body.body : undefined
   try {
+    const founder = canHandlePersonal(await viewerOf(auth.session))
     const result = await recordArrival(
       firestoreCoreStore,
       {
@@ -50,7 +52,9 @@ export async function POST(request: NextRequest) {
         email: envelope,
         created_by: auth.session.email,
         // Only the founder may log against a private (personal) Person; for anyone else the address is "on file".
-        allowPrivate: (await viewerOf(auth.session)).founder === true,
+        allowPrivate: founder,
+        // Only the founder's own note opens a private company; a staff member cannot see that it is there.
+        opensCompany: founder,
       },
       await listIcpCohorts(),
     )

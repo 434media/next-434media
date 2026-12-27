@@ -11,7 +11,7 @@
  *   6. personal stays private, and every edit is logged as a triaged Activity carrying the record's visibility;
  *   7. the founder's case: a client contact moved from the client's Organization to a new one on his own domain;
  *   8. a private company opens to staff when the founder links a business contact to it, and its personal contacts stay
- *      hidden (TSK-167).
+ *      hidden (TSK-167); a contact's history that others can read never names one that is still private (TSK-168).
  *
  * Run: tsx --test lib/__tests__/core-model-edit.test.ts
  */
@@ -387,7 +387,8 @@ test("private company: when the write that opens it fails, the founder is told, 
   store.updateOrganization = async () => {
     throw new Error("unavailable")
   }
-  await rejects(editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, link(bakery.id), ctx(FOUNDER)), 502)
+  // The message names no company: an assistant acting for him may be the one that reads it.
+  await assert.rejects(editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, link(bakery.id), ctx(FOUNDER)), (e: Error & { status?: number }) => e.status === 502 && !e.message.includes(bakery.name))
   assert.equal(store.orgs.get(bakery.id)?.visibility, "private")
   assert.ok(![...store.activities.values()].some((a) => a.summary?.startsWith("Visible to staff")), "nothing says it opened")
   store.updateOrganization = real
@@ -404,7 +405,57 @@ test("private company: staff and full admins cannot open one, by its id or its w
     await editPersonRecord(store, viewOf(store, [], viewer), pat.id, { links: [{ create: { name: "Bakery", domain: "bakery.test" }, role: "client" }] }, ctx(viewer))
     assert.equal(store.orgs.get(bakery.id)?.visibility, "private")
     assert.deepEqual(seenBy(store, viewer).orgs, [])
+    const shown = JSON.stringify(viewOf(store, [], viewer))
+    for (const secret of [bakery.name, bakery.id]) assert.ok(!shown.includes(secret), `${secret} is shown after they typed its website`)
   }
+})
+
+/** What this viewer reads in the record_edit entries on one contact. */
+const historyOf = (store: MemoryStore, viewer: Viewer, personId: string) =>
+  viewOf(store, [], viewer).activities.filter((a) => a.person_id === personId && a.type === "record_edit")
+
+test("private company: ending its link on a contact others can see does not name it in the contact's history", async () => {
+  for (const [over, reader] of [[{}, STAFF], [{ visibility: "restricted" }, FULL_ADMIN]] as Array<[Partial<Person>, Viewer]>) {
+    const store = new MemoryStore()
+    const { pat, bakery } = await privateCompany(store, over)
+    const other = await store.createOrganization({ name: "Other Co", domain: "other.test", roles: [], visibility: "business", legacy_refs: [] })
+    // A link made before the founder's link opened a company: Pat is business and the company is still private.
+    for (const id of [bakery.id, other.id]) await store.createAffiliation({ person_id: pat.id, organization_id: id, role: "client", active: true })
+    await editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, { links: [] }, ctx(FOUNDER))
+
+    const [entry] = historyOf(store, reader, pat.id)
+    assert.deepEqual(entry.change?.map((c) => [c.field, c.before]).sort(), [["link_ended", "Other Co (client)"], ["link_ended", "a company (client)"]])
+    const shown = JSON.stringify(viewOf(store, [], reader))
+    for (const secret of [bakery.name, bakery.id, "bakery.test"]) assert.ok(!shown.includes(secret), `${secret} is shown (${JSON.stringify(over)})`)
+    // The ended link itself is kept, so the founder can still tell which company it was.
+    assert.ok([...store.affs.values()].some((a) => a.organization_id === bakery.id && a.person_id === pat.id && a.active === false))
+  }
+})
+
+test("private company: a link that leaves it private does not name it either: a restricted contact, or a new role", async () => {
+  const store = new MemoryStore()
+  const { pat, bakery } = await privateCompany(store, { visibility: "restricted" })
+  await editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, link(bakery.id), ctx(FOUNDER))
+  assert.equal(store.orgs.get(bakery.id)?.visibility, "private")
+  assert.ok(historyOf(store, FULL_ADMIN, pat.id).length > 0)
+  assert.ok(!JSON.stringify(viewOf(store, [], FULL_ADMIN)).includes(bakery.name), "a full admin reads it on the restricted contact")
+
+  const second = new MemoryStore()
+  const b = await privateCompany(second)
+  await second.createAffiliation({ person_id: b.pat.id, organization_id: b.bakery.id, role: "client", active: true })
+  await editPersonRecord(second, viewOf(second, [], FOUNDER), b.pat.id, { links: [{ organization_id: b.bakery.id, role: "works_at" }] }, ctx(FOUNDER))
+  assert.equal(second.orgs.get(b.bakery.id)?.visibility, "private", "a new role is not a new link")
+  assert.ok(historyOf(second, STAFF, b.pat.id).length > 0)
+  assert.ok(!JSON.stringify(viewOf(second, [], STAFF)).includes(b.bakery.name), "staff read it on the business contact")
+})
+
+test("private company: it is still named where only the founder reads, and once it opens", async () => {
+  const store = new MemoryStore()
+  const { friend, pat, bakery } = await privateCompany(store)
+  await editPersonRecord(store, viewOf(store, [], FOUNDER), friend.id, { links: [] }, ctx(FOUNDER))
+  assert.ok(JSON.stringify(historyOf(store, FOUNDER, friend.id)).includes(`${bakery.name} (works_at)`), "a personal contact's own history")
+  await editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, link(bakery.id), ctx(FOUNDER))
+  assert.deepEqual(historyOf(store, STAFF, pat.id)[0].change?.map((c) => c.after), [`${bakery.name} (client)`])
 })
 
 test("links: a new company whose website belongs to a company in the Lookup is refused, and nothing is linked", async () => {

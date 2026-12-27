@@ -527,6 +527,8 @@ export interface TriageUndo {
   arrival_relationship: Relationship
   /** The decision put the Person in the Lookup (a phone contact marked Personal): the undo brings them back. */
   moved_to_lookup?: boolean
+  /** The private companies the decision opened to staff, by making a contact linked to them business: the undo closes them. */
+  companies_opened?: string[]
 }
 
 export interface MergeRecord {

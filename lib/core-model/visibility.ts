@@ -54,6 +54,23 @@ export function canSee(record: { visibility?: unknown; relationship?: unknown },
   return viewer.founder === true || isFullAdmin(viewer)
 }
 
+/**
+ * Whether a company is known only through the founder's personal contacts, so no one else is told of it (TSK-167,
+ * TSK-168). Fails closed, unlike normalizeVisibility: one that is missing, or whose visibility cannot be read, is private.
+ */
+export function companyIsPrivate(organization: { visibility?: unknown } | null | undefined): boolean {
+  const v = organization?.visibility
+  return !VISIBILITIES.includes(v as Visibility) || v === "private"
+}
+
+/**
+ * A company's visibility as stored. None stored is `business`, the default every record has; a value that is there but
+ * cannot be read is `private`, so a mistake in it can only hide the company, never show it.
+ */
+export function storedCompanyVisibility(value: unknown): Visibility {
+  return value !== undefined && companyIsPrivate({ visibility: value }) ? "private" : normalizeVisibility(value)
+}
+
 /** Whether a viewer may set `visibility` to this value (and change it away from what it was). */
 export function canSetVisibility(viewer: VisibilityViewer, to: Visibility = "restricted"): boolean {
   if (to === "private") return viewer.founder === true

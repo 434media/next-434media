@@ -220,6 +220,8 @@ async function importOne(deps: SyncDeps, m: MappedContact, ctx: RunCtx): Promise
         stage: "contact",
         relationship,
         allowPrivate: true,
+        // His own address book: a contact he labelled as business opens their company, as any business arrival does.
+        opensCompany: true,
         // A Person in the Lookup claimed this address after the run read its index: link to them, keep the mark.
         allowLookup: true,
         address_book: m.book,

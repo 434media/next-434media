@@ -25,7 +25,7 @@ import type { ConfirmDeps } from "./confirm"
 import { askMonthlyCapUsd, askSpendOf } from "./limits"
 import { parseRef } from "../record-refs"
 import type { TaskViewer } from "../founder-rows"
-import { peopleMatching } from "./people-find"
+import { companiesMatching, peopleMatching } from "./people-find"
 import { taskByRefFor, tasksMatching } from "./task-find"
 
 const LIMIT = 10
@@ -161,8 +161,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
           out.people = peopleMatching(view.people, q, viewer, LIMIT)
         }
         if (kinds.includes("organizations")) {
-          out.organizations = view.organizations.filter((o) => has(q, o.name, o.domain, o.industry)).slice(0, LIMIT)
-            .map((o) => ({ id: o.id, name: o.name, domain: o.domain, fit: o.icp_grade }))
+          out.organizations = companiesMatching(view.organizations, q, viewer, LIMIT)
         }
       }
       if (crm && kinds.includes("opportunities")) {

@@ -293,6 +293,18 @@ test("import: an email that already belongs to a business record imports as busi
   assert.equal(h.store.people.size, 2)
 })
 
+test("import: a contact labeled Business opens the private company on their work address; a personal one does not", async () => {
+  const h = harness()
+  const company = (domain: string) => h.store.createOrganization({ name: `Company at ${domain}`, domain, roles: [], visibility: "private", legacy_refs: [] })
+  const labs = await company("alamolabs.example")
+  const quiet = await company("quiet.example")
+  h.api.pages = [{ connections: [FULL, gp("201", { names: [{ givenName: "Pat", familyName: "Friend" }], emailAddresses: [{ value: "pat@quiet.example" }] })], nextSyncToken: "s" }]
+  await runSync(h.deps)
+  assert.equal(h.person("people/c100").relationship, "business")
+  assert.equal(h.store.orgs.get(labs.id)?.visibility, "business")
+  assert.equal(h.store.orgs.get(quiet.id)?.visibility, "private")
+})
+
 // ── 3. Incremental ──────────────────────────────────────────────────────────────────────────────────────────────
 
 test("incremental: a new phone contact waits in the inbox as personal; a Business-labeled one as business; nothing is stored", async () => {

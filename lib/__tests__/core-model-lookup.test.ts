@@ -802,6 +802,80 @@ test("phone intake: someone the arrival did not make is never put in the Lookup 
   assert.equal(h.store.people.get(known.id)!.archived, undefined)
 })
 
+/** Someone the founder holds as personal, whom he linked by hand to a company known only through them. */
+async function heldAtPrivateCompany(h: ReturnType<typeof intake>, over: Partial<Person> = {}) {
+  const lee = await h.store.createPerson({ name: "Lee Sample", emails: ["x@gmail.com"], phones: [], lifecycle_stage: "contact", roles: [], source: "google_contacts", consent: consentFromSource("google_contacts", AT), relationship: "personal", visibility: "private", legacy_refs: [], ...over })
+  const quiet = await h.store.createOrganization({ name: "Quiet Example Co", roles: [], visibility: "private", legacy_refs: [] })
+  await h.store.createAffiliation({ person_id: lee.id, organization_id: quiet.id, role: "works_at", active: true })
+  const seenByStaff = () => JSON.stringify(crmView(h.store, STAFF))
+  return { lee, quiet, seenByStaff, visibility: () => h.store.orgs.get(quiet.id)!.visibility }
+}
+const fromPhone = () => waitingContact({ name: "Lee", email: "x@gmail.com" })
+
+test("phone intake: Business, or Lead, on someone held as personal opens the company he linked them to by hand, logged; Undo closes it", async () => {
+  for (const [decision, relationship] of [["save", "business"], ["promote", undefined]] as const) {
+    const h = intake()
+    const c = await heldAtPrivateCompany(h)
+    assert.ok(!c.seenByStaff().includes("Quiet Example Co"))
+    const r = await h.decide(fromPhone(), decision, relationship)
+    assert.equal(r.person!.id, c.lee.id)
+    assert.equal(c.visibility(), "business", decision)
+    assert.ok(c.seenByStaff().includes("Quiet Example Co"), "staff see it")
+    const log = [...h.store.activities.values()].filter((a) => a.organization_id === c.quiet.id)
+    assert.deepEqual(log.map((a) => a.change?.[0]), [{ field: "visibility", before: "private", after: "business", winner: "crm" }])
+    assert.ok(h.store.triage.has(log[0].id), "never an inbox arrival")
+    assert.ok(!JSON.stringify(log).includes(c.lee.name), "the entry names no one")
+
+    await h.undo(r.activityId!)
+    assert.equal(h.store.people.get(c.lee.id)!.relationship, "personal")
+    assert.equal(c.visibility(), "private", "a tap taken back leaves nothing open")
+    assert.ok(!c.seenByStaff().includes("Quiet Example Co"), "nor a history entry naming it")
+  }
+})
+
+test("phone intake: Business after an Undo opens the company linked by hand in between", async () => {
+  const h = intake()
+  const first = await h.decide(waitingContact({ name: "Noor Sample", phone: "210-555-0101" }), "save", "business")
+  const again = await h.undo(first.activityId!)
+  const quiet = await h.store.createOrganization({ name: "Quiet Example Co", roles: [], visibility: "private", legacy_refs: [] })
+  await h.store.createAffiliation({ person_id: first.person!.id, organization_id: quiet.id, role: "works_at", active: true })
+  await h.decide(again, "save", "business")
+  assert.equal(h.store.orgs.get(quiet.id)!.visibility, "business")
+})
+
+test("phone intake: Personal opens nothing, nor does Business on someone who already was, nor a link that has ended", async () => {
+  const personal = intake()
+  const a = await heldAtPrivateCompany(personal)
+  await personal.decide(fromPhone(), "save", "personal")
+  assert.equal(a.visibility(), "private", "Personal")
+
+  for (const visibility of ["business", "restricted"] as const) {
+    const already = intake()
+    const b = await heldAtPrivateCompany(already, { relationship: "business", visibility })
+    await already.decide(fromPhone(), "save", "business")
+    assert.equal(b.visibility(), "private", `already business (${visibility}): nothing about them changed`)
+  }
+
+  const ended = intake()
+  const c = await heldAtPrivateCompany(ended)
+  for (const link of ended.activeLinks(c.lee.id)) await ended.store.updateAffiliation(link.id, { active: false })
+  await ended.decide(fromPhone(), "save", "business")
+  assert.equal(c.visibility(), "private", "an ended link")
+})
+
+test("phone intake: when the company does not open, he is told, it stays private, and the decision itself is kept", async () => {
+  const h = intake()
+  const c = await heldAtPrivateCompany(h)
+  h.store.updateOrganization = async () => {
+    throw new Error("unavailable")
+  }
+  await refused(h.decide(fromPhone(), "save", "business"), 502)
+  assert.equal(c.visibility(), "private")
+  assert.equal(h.store.people.get(c.lee.id)!.relationship, "business")
+  assert.equal(h.store.triage.size, 1, "the arrival is decided, not left waiting")
+  assert.ok(!c.seenByStaff().includes("Quiet Example Co"))
+})
+
 // ── 8. Move and restore ─────────────────────────────────────────────────────────────────────────────────────────
 
 test("move: one mark with who, when, why and the run; links ended and kept; a note kept; every step logged and out of the inbox", async () => {

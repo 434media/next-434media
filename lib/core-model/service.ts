@@ -55,7 +55,7 @@ import { isOwnDomain, normalizeEmail, organizationDomain, organizationNameKey } 
 import { stageMoveRefusal } from "./lifecycle"
 import { scoreOrganization } from "./score"
 import { affiliationRoleForDomain, rolesForDomain } from "./own-company"
-import { effectiveVisibility } from "./visibility"
+import { companyIsPrivate, effectiveVisibility } from "./visibility"
 import { companyFromContact, type CompanyChoice, type SuppliedCard } from "./company-rule"
 import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 
@@ -281,7 +281,8 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
 /**
  * Match the Organization by domain, or create and score it (scoring on arrival). An arrival with no company
  * domain (a free-mail address and no website) makes no Organization, because nothing could match it again. One that
- * matches an Organization in the Lookup gets none either.
+ * matches an Organization in the Lookup gets none either. One that matches a private company opens it to staff only when
+ * the caller says it may (`mayOpen`); left out, the company is returned still private.
  */
 export async function ensureOrganization(
   store: CoreStore,
@@ -295,6 +296,8 @@ export async function ensureOrganization(
     visibility?: Visibility
     /** Address-book companies carry a name and often no domain: match or create by name. */
     byName?: boolean
+    /** True when this may open a private company: a business arrival, or the founder's own add. Never a staff member's add. */
+    mayOpen?: boolean
     /** The Cleanup add run making it (TSK-117), written with a new Organization in the same write. */
     saved_by_run?: string
   },
@@ -310,7 +313,7 @@ export async function ensureOrganization(
   if (existing && isInLookup(existing)) return null
   if (existing) {
     // A company first seen only through a personal contact becomes business once a business arrival names it.
-    if (existing.visibility === "private" && visibility !== "private") {
+    if (existing.visibility === "private" && visibility !== "private" && input.mayOpen === true) {
       return store.updateOrganization(existing.id, { visibility: "business" })
     }
     return existing
@@ -344,6 +347,80 @@ export async function ensureAffiliation(store: CoreStore, personId: string, orga
   return store.createAffiliation({ person_id: personId, organization_id: organizationId, role, title, active: true, ...(savedByRun ? { saved_by_run: savedByRun } : {}) })
 }
 
+// ── Edits, logged, and private companies opened ──────────────────────────────────────────────────────────────
+
+/** Who made a change, as its history entry says it. */
+export interface EditedBy {
+  actor: string
+  /** The assistant that carried out a person's request (TSK-116's connector edit), named on every history entry. */
+  assistant?: string
+  now?: () => string
+}
+
+export type Change = { field: string; before: unknown; after: unknown; winner: "crm" }
+
+/** Write an edit to a record's history, each field before and after, with the visibility the record has. */
+export async function logEdit(store: CoreStore, by: EditedBy, target: { person?: Person; organization?: Organization }, changes: Change[], summary: string) {
+  if (changes.length === 0) return
+  const at = (by.now ?? now)()
+  const record = target.person ?? target.organization
+  const activity = await store.createActivity({
+    type: "record_edit",
+    source: "manual",
+    occurred_at: at,
+    contact: target.person ? { name: target.person.name, email: target.person.emails[0] } : { company: target.organization?.name },
+    person_id: target.person?.id,
+    organization_id: target.organization?.id,
+    summary: by.assistant ? `${summary} (by an assistant: ${by.assistant})` : summary,
+    // Firestore refuses `undefined`; a missing value is kept as null.
+    change: changes.map((c) => ({ ...c, before: c.before ?? null, after: c.after ?? null })),
+    visibility: record ? effectiveVisibility(record) : "business",
+    created_by: by.actor,
+  })
+  // An edit is not an arrival: triaged at once, so it never reaches the inbox.
+  await store.recordTriage({ id: activity.id, decision: "save", by: by.actor, at, person_id: target.person?.id })
+}
+
+/** Whether every staff member sees this Person: the only kind of contact that opens a private company. */
+const staffSee = (person: Person) => effectiveVisibility(person) === "business"
+
+/**
+ * A company's visibility follows its people. One known only through a personal contact is private; once the founder links
+ * a business contact to it, or makes a contact already linked to it business, staff see it (TSK-167), as they do when a
+ * business arrival names it (`ensureOrganization`). Its personal contacts stay his alone (./view-filter.ts). The People
+ * page (./edit.ts) and the inbox (`triageActivity`) both open companies here.
+ *
+ * Fails closed: only the founder's own decision opens a company, because only he can see that it is there, and only a
+ * contact every staff member sees opens it; a restricted one does not. The stored records decide, because the view may be
+ * up to 30 seconds old. Its log entry names no one: a contact made personal or restricted later must not stay named on a
+ * company staff can read. The Person's own entry says what was linked. The error names no company either, because an
+ * assistant acting for him may be the one that reads it.
+ */
+export async function openPrivateCompanies(store: CoreStore, personId: string, companyIds: string[], by: EditedBy & { founder: boolean }): Promise<void> {
+  if (!by.founder || companyIds.length === 0) return
+  const person = await store.getPerson(personId)
+  if (!person || person.merged_into || isInLookup(person) || !staffSee(person)) return
+  for (const id of new Set(companyIds)) {
+    const org = await store.getOrganization(id)
+    if (!org || org.visibility !== "private" || isInLookup(org)) continue
+    let opened: Organization
+    try {
+      opened = await store.updateOrganization(org.id, { visibility: "business" })
+    } catch (err) {
+      console.error("[core edit] a private company did not open:", err instanceof Error ? err.message : err)
+      throw new CoreRuleError("The contact was saved, but a private company linked to them is still visible only to you. Remove that link and add it again.", 502)
+    }
+    await logEdit(store, by, { organization: opened }, [{ field: "visibility", before: "private", after: "business", winner: "crm" }], "Visible to staff: a business contact was linked")
+  }
+}
+
+/** The private companies a Person is linked to now, by the stored records. */
+async function privateCompaniesOf(store: CoreStore, personId: string): Promise<string[]> {
+  const ids = new Set((await store.activeAffiliationsOf(personId)).map((a) => a.organization_id))
+  const found = await Promise.all([...ids].map((id) => store.getOrganization(id)))
+  return found.flatMap((o) => (o && o.visibility === "private" && !isInLookup(o) ? [o.id] : []))
+}
+
 /**
  * Record an Activity that is history, not an arrival, exactly once however often it is tried (a Cleanup batch that stopped
  * and runs again). The triage record goes first, so the Activity is never in the inbox, not even for a moment.
@@ -370,12 +447,18 @@ export async function recordArrival(
     address_book?: AddressBook
     google?: GoogleLink
     allowLookup?: boolean
+    /**
+     * True when the contact may open a private company they belong to: a business arrival, or the founder's own add. Left
+     * out for a staff member typing someone in, who cannot see that the company is there: it stays private, and what they
+     * wrote does not point at it (TSK-168).
+     */
+    opensCompany?: boolean
     /** A card the person supplied (email signature, contact card): step 2 of the company rule for a phone contact. */
     card?: SuppliedCard
   },
   cohorts: CohortLike[],
 ): Promise<{ person: Person; organization: Organization | null; activity: Activity; created: boolean; company?: CompanyChoice }> {
-  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, card, ...activityInput } = input
+  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, opensCompany, card, ...activityInput } = input
   const problem = validateActivity({ ...activityInput })
   if (problem) throw new CoreRuleError(problem)
   const { person, created } = await ensurePerson(store, {
@@ -393,6 +476,7 @@ export async function recordArrival(
     allowLookup,
   })
   const fromAddressBook = Boolean(address_book) || input.source === "google_contacts"
+  const mayOpen = opensCompany === true && staffSee(person)
   let organization: Organization | null
   let company: CompanyChoice | undefined
   if (fromAddressBook) {
@@ -405,11 +489,11 @@ export async function recordArrival(
         : companyFromContact({ emails: [...(address_book?.emails ?? []).map((e) => e.value), input.contact.email], card })
     organization =
       company?.from === "email_domain"
-        ? await ensureOrganization(store, { website: company.domain, location: input.contact.location }, cohorts)
+        ? await ensureOrganization(store, { website: company.domain, location: input.contact.location, mayOpen }, cohorts)
         : company?.from === "supplied_card"
           ? await ensureOrganization(
               store,
-              { name: company.name, website: company.domain, location: input.contact.location, byName: !company.domain },
+              { name: company.name, website: company.domain, location: input.contact.location, byName: !company.domain, mayOpen },
               cohorts,
             )
           : null
@@ -423,6 +507,7 @@ export async function recordArrival(
         email: person.relationship === "personal" ? undefined : input.contact.email,
         location: input.contact.location,
         visibility: person.relationship === "personal" ? "private" : "business",
+        mayOpen,
       },
       cohorts,
     )
@@ -431,12 +516,15 @@ export async function recordArrival(
   if (organization) {
     await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, role), input.contact.title)
   }
+  const visible = effectiveVisibility(person)
   const activity = await store.createActivity({
     ...activityInput,
     // The activity carries its Person's visibility, so it stays hidden even if read without its Person.
-    visibility: effectiveVisibility(person),
+    visibility: visible,
     person_id: person.id,
-    organization_id: organization?.id,
+    // One others may read never points at a company that is still private: the view would hide it from whoever wrote it,
+    // and the reply would hand them the company's id. The link above keeps where the Person works, for the founder.
+    organization_id: organization && (visible === "private" || !companyIsPrivate(organization)) ? organization.id : undefined,
   })
   return { person, organization, activity, created, ...(company ? { company } : {}) }
 }
@@ -495,6 +583,10 @@ export const NO_PENDING_ARRIVALS: PendingArrivals = {
  * A contact from the phone (TSK-117): **Personal** keeps the new Person in the Lookup, out of the CRM and private to the
  * founder; someone the CRM already had stays where they are. **Business** (or a lead) makes the Person business, and
  * `company` says whether the company rule found a company or the founder is to be asked.
+ *
+ * Making a personal contact business here opens the private companies he had linked them to, as the People page does
+ * (`openPrivateCompanies`; TSK-168). It is the last step, after the decision is recorded: if it fails he is told, and the
+ * decision stands.
  */
 export async function triageActivity(
   store: CoreStore,
@@ -533,8 +625,18 @@ export async function triageActivity(
     lead_created: leadCreated,
     arrival_relationship: arrivalRelationship,
     ...(movedToLookup ? { moved_to_lookup: true } : {}),
+    ...(toOpen.length ? { companies_opened: toOpen } : {}),
   })
   let company: CompanyChoice | undefined
+  // The private companies someone held as personal is already linked to, read before a company is added for them.
+  let toOpen: string[] = []
+  const makeBusiness = async (person: Person): Promise<Person> => {
+    if (person.relationship !== "personal") return person
+    const linked = await privateCompaniesOf(store, person.id)
+    const business = await promoteToBusiness(store, person, founder)
+    toOpen = linked
+    return business
+  }
 
   if (isPendingGoogleContact(activity)) {
     if (decision === "dismiss") {
@@ -555,6 +657,7 @@ export async function triageActivity(
         stage: decision === "promote" ? "lead" : "contact",
         relationship,
         allowPrivate: founder,
+        opensCompany: true,
         address_book: book,
       },
       cohorts,
@@ -563,7 +666,7 @@ export async function triageActivity(
     company = arrival.company
     if (relationship === "business" && linked.relationship === "personal") {
       // The address matched someone he held as personal: his Business (or Lead) is the promotion, company and all.
-      linked = await promoteToBusiness(store, linked, founder)
+      linked = await makeBusiness(linked)
       company = await companyForPhoneContact(store, linked, activity.contact, cohorts)
     }
     const toLookup = relationship === "personal" && arrival.created
@@ -572,6 +675,7 @@ export async function triageActivity(
     activity = { ...arrival.activity }
     if (decision === "save") {
       await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: linked.id, undo: undoOf(linked, false, toLookup) })
+      await openPrivateCompanies(store, linked.id, toOpen, { founder, actor })
       return { decision, stored: true, person: linked, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
     }
   } else {
@@ -593,7 +697,7 @@ export async function triageActivity(
   let person: Person
   let toLookup = false
   if (made) {
-    person = await promoteToBusiness(store, made, founder)
+    person = await makeBusiness(made)
     if (decision === "promote" && person.lifecycle_stage === "contact") person = await store.updatePerson(person.id, { lifecycle_stage: "lead" })
     company = await companyForPhoneContact(store, person, activity.contact, cohorts)
   } else {
@@ -610,7 +714,7 @@ export async function triageActivity(
     toLookup = phone && relationship === "personal" && ensured.created
     if (toLookup) person = await keepInLookup(store, person, actor, "personal")
     if (phone && relationship === "business" && person.relationship === "personal") {
-      person = await promoteToBusiness(store, person, founder)
+      person = await makeBusiness(person)
       company = await companyForPhoneContact(store, person, activity.contact, cohorts)
     }
   }
@@ -619,7 +723,7 @@ export async function triageActivity(
   if (activity.read_only) {
     const org = await ensureOrganization(
       store,
-      { name: activity.contact.company, website: activity.contact.website, email: activity.contact.email },
+      { name: activity.contact.company, website: activity.contact.website, email: activity.contact.email, mayOpen: staffSee(person) },
       cohorts,
     )
     if (org) await ensureAffiliation(store, person.id, org.id, affiliationRoleForDomain(org.domain, "prospect"), activity.contact.title)
@@ -628,7 +732,7 @@ export async function triageActivity(
   let leadId: string | undefined
   let leadCreated = false
   if (decision === "promote") {
-    person = await promoteToBusiness(store, person, founder)
+    person = await makeBusiness(person)
     const result = await leads.createLeadFor(person, activity)
     if (!result.leadId) throw new CoreRuleError("The lead could not be created through the lead path.", 502)
     leadId = result.leadId
@@ -643,6 +747,7 @@ export async function triageActivity(
     ...(leadId ? { lead_id: leadId } : {}),
     undo: undoOf(person, leadCreated, toLookup),
   })
+  await openPrivateCompanies(store, person.id, toOpen, { founder, actor })
   return { decision, stored: true, person, leadId, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
 }
 
@@ -687,7 +792,7 @@ async function personMadeByArrival(store: CoreStore, activity: Activity): Promis
 async function companyForPhoneContact(store: CoreStore, person: Person, contact: ActivityContact, cohorts: CohortLike[]): Promise<CompanyChoice> {
   const company = companyFromContact({ emails: [...person.emails, contact.email] })
   if (company.from !== "email_domain") return company
-  const organization = await ensureOrganization(store, { website: company.domain, location: contact.location }, cohorts)
+  const organization = await ensureOrganization(store, { website: company.domain, location: contact.location, mayOpen: staffSee(person) }, cohorts)
   if (organization) await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, "works_at"), contact.title)
   return company
 }
@@ -699,8 +804,9 @@ export const TRIAGE_UNDO_WINDOW_MS = 2 * 60 * 1000
  * Undo a triage decision made a moment ago (the founder, 2026-11-16, after a Lead tapped by accident): the activity goes
  * back to the inbox, the Person's stage and relationship go back to what they were (a Person this triage created goes
  * back to an unsorted contact, as the arrival proposed it), and a lead this triage created through the lead path is
- * removed. A lead that already existed is left alone. Only the person who decided, or the founder, may undo, and only
- * within TRIAGE_UNDO_WINDOW_MS. A record written before undo existed is never undone.
+ * removed. A lead that already existed is left alone. A private company the decision opened is private again. Only the
+ * person who decided, or the founder, may undo, and only within TRIAGE_UNDO_WINDOW_MS. A record written before undo
+ * existed is never undone.
  */
 export async function undoTriage(
   store: CoreStore,
@@ -718,6 +824,13 @@ export async function undoTriage(
     if (!leads.removeLead) throw new CoreRuleError("The lead path cannot remove a lead.", 502)
     await leads.removeLead(rec.lead_id)
     leadRemoved = true
+  }
+  // Closed first, while the decision is still there to undo again if this stops partway.
+  for (const id of rec.undo.companies_opened ?? []) {
+    const org = await store.getOrganization(id)
+    if (!org || org.visibility !== "business" || isInLookup(org)) continue
+    const closed = await store.updateOrganization(org.id, { visibility: "private" })
+    await logEdit(store, { actor: input.actor }, { organization: closed }, [{ field: "visibility", before: "business", after: "private", winner: "crm" }], "Private again: the decision that opened it was undone")
   }
   if (rec.person_id) {
     // The Lookup first: the arrival goes back to the inbox to be decided again, so its Person comes back with it.
