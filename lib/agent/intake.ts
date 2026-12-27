@@ -58,6 +58,9 @@ export const SUBMIT_TOOL = "submit_intake"
 /** The founder flag's length cap: one short sentence. */
 export const FOUNDER_FLAG_MAX = 200
 
+/** What the agent is told when it hands over a flag with no line saying why. */
+const FLAG_LINE_MISSING = "The outcome is flag but founder_flag is missing: call submit_intake again with founder_flag, one short sentence saying what this is and the decision needed."
+
 export const IntakeResult = z.object({
   policy_version: z.string().min(1).max(40).describe("the policy version applied, from references/MANIFEST.md"),
   outcome: z.enum(ROUTING_OUTCOMES).describe("the routing outcome, as intake_gate.py states it"),
@@ -67,7 +70,7 @@ export const IntakeResult = z.object({
    * The flag as To do shows it: one short sentence, what it is and the decision needed (founder, 2026-11-19: a
    * paragraph-long flag was too much). The full flag, with its context, goes in the intake record.
    */
-  founder_flag: z.string().max(FOUNDER_FLAG_MAX).optional().describe(`the founder flag, when the procedure requires one: ONE short sentence, at most ${FOUNDER_FLAG_MAX} characters, saying what this is and the decision he needs to make (e.g. "Agency asks for white-label production; decide whether to waive credit."). The full flag detail goes in the intake record, not here`),
+  founder_flag: z.string().max(FOUNDER_FLAG_MAX).optional().describe(`the founder flag, required when the outcome is flag and otherwise given when the procedure requires one: ONE short sentence, at most ${FOUNDER_FLAG_MAX} characters, saying what this is and the decision he needs to make (e.g. "Agency asks for white-label production; decide whether to waive credit."). The full flag detail goes in the intake record, not here`),
   intake_record: z.string().min(1).max(20_000).describe("the intake record, in the template's format"),
   next_owner: z.string().min(1).max(100),
   due: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).describe("YYYY-MM-DD"),
@@ -323,6 +326,10 @@ export async function runIntake(taskId: string, deps: IntakeDeps): Promise<Intak
     inputSchema: IntakeResult,
     execute: async (r) => {
       if (result) return { ok: false, error: "Already submitted." }
+      // A flag with no line would reach the founder with no reason on it (TSK-172). Refused here, not in the schema, so
+      // the agent reads what to fix; `result` stays unset, so its next call is accepted, and a run that never fixes it
+      // ends as no-output below.
+      if (r.outcome === "flag" && !r.founder_flag?.trim()) return { ok: false, error: FLAG_LINE_MISSING }
       result = r
       return { ok: true, held: "for the founder's review" }
     },
