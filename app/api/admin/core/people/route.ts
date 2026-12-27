@@ -116,6 +116,8 @@ export async function POST(request: NextRequest) {
         visibility,
         relationship,
         allowPrivate: canHandlePersonal(viewer),
+        // Only the founder's own add opens a private company; a staff member cannot see that it is there.
+        opensCompany: canHandlePersonal(viewer),
       },
       await listIcpCohorts(),
     )

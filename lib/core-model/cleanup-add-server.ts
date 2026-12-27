@@ -129,7 +129,7 @@ const companyFor = (b: AddBatch, domain: string) =>
     if (o?.restored_by_run?.run_id === b.run.id) return o.id
     // One the old lists show on this domain is linked as it is, rather than copied.
     const old = o ? undefined : b.view.organizations.find((x) => x.read_only && x.domain === domain)
-    return old?.id ?? (await ensureOrganization(store, { website: domain, saved_by_run: b.run.id }, b.cohorts))?.id ?? null
+    return old?.id ?? (await ensureOrganization(store, { website: domain, saved_by_run: b.run.id, mayOpen: true }, b.cohorts))?.id ?? null
   })
 
 /** The person an `add` item makes, or made in a batch that stopped. Null: someone holds the address or name since the plan. */

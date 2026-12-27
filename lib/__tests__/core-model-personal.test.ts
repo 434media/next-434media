@@ -7,7 +7,10 @@
  *   3. personal contacts never reach a sequence, broadcast or the lead path; promotion makes them business first;
  *   4. clients never revert: no backward move from `customer`, wherever the stage is written;
  *   5. automation never edits address-book fields;
- *   6. latest edit wins, field by field, keeping what it overwrote.
+ *   6. latest edit wins, field by field, keeping what it overwrote;
+ *   7. a private company (known only through a personal contact) is never returned by an assistant's find, and never
+ *      opened by a staff member adding someone by its website or an address there (TSK-168). These call the real readers
+ *      and routes, with only the sign-in and the store replaced.
  *
  * Run: tsx --test lib/__tests__/core-model-personal.test.ts
  */
@@ -15,10 +18,12 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
-import type { Activity, AddressBook, Person } from "../../types/core-model"
-import { agentMayUse, canHandlePersonal, canSee, canSetVisibility, effectiveVisibility } from "../core-model/visibility"
-import { filterViewFor } from "../core-model/view-filter"
-import { peopleMatching } from "../ask/people-find"
+import { NextRequest } from "next/server"
+import type { Activity, AddressBook, Organization, Person } from "../../types/core-model"
+import { assembleCoreView } from "../core-model/assemble"
+import { agentMayUse, canHandlePersonal, canSee, canSetVisibility, companyIsPrivate, effectiveVisibility } from "../core-model/visibility"
+import { filterViewFor, type Viewer } from "../core-model/view-filter"
+import { companiesMatching, peopleMatching } from "../ask/people-find"
 import { canEmail, consentFromSource } from "../core-model/consent"
 import { stageMoveRefusal } from "../core-model/lifecycle"
 import { emptyAddressBook, mergeLatestEditWins, applyPersonEditToBook, personFieldsFromBook } from "../core-model/address-book"
@@ -33,6 +38,7 @@ import {
   type PendingArrivals,
 } from "../core-model/service"
 import { AT, FakeLeadPath, MemoryStore } from "./helpers/core-memory-store"
+import { stubModule } from "./helpers/stub-module"
 
 const ROOT = join(__dirname, "..", "..")
 const read = (p: string) => readFileSync(join(ROOT, p), "utf-8")
@@ -111,11 +117,91 @@ test("visibility: the search an assistant uses never returns a personal contact,
   assert.deepEqual(peopleMatching(people, "client@", FOUNDER, 10), [{ id: "client", name: "Sam client", title: "Baker", email: "client@bakery.test", stage: "customer", stored: true }])
 })
 
-test("visibility: the Ask panel and the connector search people only through that search", () => {
+test("visibility: the Ask panel and the connector search people and companies only through those searches", () => {
   const server = read("lib/ask/server.ts")
   assert.match(server, /out\.people = peopleMatching\(view\.people, q, viewer, LIMIT\)/)
   assert.equal(server.match(/view\.people/g)?.length, 1, "no other read of the people list in lib/ask/server.ts")
+  assert.match(server, /out\.organizations = companiesMatching\(view\.organizations, q, viewer, LIMIT\)/)
+  assert.equal(server.match(/view\.organizations/g)?.length, 1, "nor of the companies")
   assert.match(read("app/api/434/mcp/route.ts"), /liveAskData\(session, await viewerOf\(session\)\)/)
+})
+
+/** Who is signed in, and the CRM they reach, for the tests that call the real readers and routes (7). */
+const at = { session: {} as Record<string, unknown>, store: new MemoryStore() }
+process.env.ADMIN_FOUNDER_EMAIL = "founder@example.com"
+const SIGNED_IN = {
+  founder: { email: "founder@example.com", name: "Founder", role: "crm_super_admin", emailVerified: true },
+  staff: { email: "staff@example.com", name: "Staff", role: "crm_only", emailVerified: true },
+  fullAdmin: { email: "admin@example.com", name: "Admin", role: "full_admin", emailVerified: true },
+}
+const wholeView = (store: MemoryStore) =>
+  assembleCoreView(
+    { people: [...store.people.values()], organizations: [...store.orgs.values()], affiliations: [...store.affs.values()], activities: [...store.activities.values()] },
+    [],
+    new Set(store.triage.keys()),
+  )
+stubModule(require.resolve("../auth"), {
+  requireAdmin: async () => ({ session: at.session }),
+  isCrmSuperAdmin: async (email: string) => email === SIGNED_IN.founder.email,
+  hasFullAdmin: async () => false,
+  canAccessSection: () => true,
+})
+// `__esModule`: lib/ask/server.ts loads this one with a dynamic import, which otherwise sees only a default export.
+stubModule(require.resolve("../core-model/read"), { __esModule: true, getVisibleCoreView: async (viewer: Viewer) => filterViewFor(wholeView(at.store), viewer) })
+stubModule(require.resolve("../core-model/firestore-store"), {
+  get firestoreCoreStore() {
+    return at.store
+  },
+})
+stubModule(require.resolve("../firestore-icp-cohorts"), { listIcpCohorts: async () => COHORTS })
+
+/** A company known only through the founder's personal contact, beside two he and an assistant may both name. */
+async function crmWithPrivateCompany() {
+  const store = new MemoryStore()
+  const friend = await personalPerson(store)
+  const make = (name: string, domain: string, visibility: Organization["visibility"]) => store.createOrganization({ name, domain, industry: "Baking", roles: [], visibility, legacy_refs: [] })
+  const bakery = await make("Friend's Bakery", "bakery.test", "private")
+  await store.createAffiliation({ person_id: friend.id, organization_id: bakery.id, role: "works_at", active: true })
+  return { store, friend, bakery, supply: await make("Bakery Supply", "supply.test", "business"), vault: await make("Bakery Vault", "vault.test", "restricted") }
+}
+
+test("visibility: an assistant's find never returns a private company, even to one asking for the founder", async () => {
+  const { liveAskData } = await import("../ask/server")
+  const { store, bakery } = await crmWithPrivateCompany()
+  at.store = store
+  const find = async (viewer: Viewer, q: string) =>
+    (await liveAskData(SIGNED_IN.founder as never, viewer).find(q, ["people", "organizations"])) as { people: unknown[]; organizations: { name: string }[] }
+  // By name, website, part of one, and industry: every field the search reads.
+  for (const q of ["bakery", " BAKERY ", "baking"]) {
+    assert.deepEqual((await find(FOUNDER, q)).organizations.map((o) => o.name).sort(), ["Bakery Supply", "Bakery Vault"], q)
+    assert.deepEqual((await find(STAFF, q)).organizations.map((o) => o.name), ["Bakery Supply"], q)
+  }
+  // Asked for by its own name or website, the answer is the one a company that does not exist gets: no count, no note.
+  const nothing = await find(FOUNDER, "no such company")
+  for (const q of ["friend's bakery", "bakery.test"]) assert.deepEqual(await find(FOUNDER, q), nothing, q)
+  // The founder's own view, which the admin's pages read, still holds it.
+  assert.ok(filterViewFor(wholeView(store), FOUNDER).organizations.some((o) => o.id === bakery.id))
+})
+
+test("visibility: that search leaves out a company whose visibility cannot be read, and gives up no place in the list", () => {
+  const org = (id: string, visibility: unknown) => ({ id, name: `Bakery ${id}`, domain: `${id}.test`, icp_grade: "B", visibility }) as unknown as Organization
+  const orgs = [org("private", "private"), org("missing", undefined), org("garbled", "Private "), org("a", "business"), org("b", "restricted")]
+  assert.deepEqual(companiesMatching(orgs, "bakery", FOUNDER, 2).map((o) => o.id), ["a", "b"])
+  assert.deepEqual(companiesMatching(orgs, "bakery", STAFF, 10), [{ id: "a", name: "Bakery a", domain: "a.test", fit: "B" }])
+  for (const none of [undefined, null, {}, { visibility: "private" }]) assert.equal(companyIsPrivate(none), true, JSON.stringify(none))
+  for (const visibility of ["business", "restricted"]) assert.equal(companyIsPrivate({ visibility }), false, visibility)
+})
+
+test("visibility: a stored company whose visibility cannot be read is read as private; one with none stored keeps the default", async () => {
+  const stored: Record<string, unknown> = {}
+  stubModule(require.resolve("../firebase-admin"), {
+    getDb: () => ({ collection: () => ({ doc: (id: string) => ({ get: async () => ({ id, exists: true, data: () => ({ name: "Quiet Example Co", ...stored }) }) }) }) }),
+  })
+  const { getOrganization } = await import("../firestore-organizations")
+  for (const [value, reads] of [["Private ", "private"], ["", "private"], [null, "private"], [7, "private"], ["private", "private"], ["restricted", "restricted"], ["business", "business"], [undefined, "business"]] as const) {
+    stored.visibility = value
+    assert.equal((await getOrganization("o1"))?.visibility, reads, JSON.stringify(value))
+  }
 })
 
 test("visibility: the read filter removes private people with their links and activities, and private phone arrivals", async () => {
@@ -220,6 +306,76 @@ test("staff: an arrival matching a private Person is refused without naming whos
     COHORTS,
   )
   assert.equal(ok.activity.visibility, "private", "an activity on a personal Person carries private visibility")
+})
+
+const post = (path: string, body: object) => new NextRequest(`https://example.com${path}`, { method: "POST", body: JSON.stringify(body) })
+
+test("staff: adding someone by a private company's website, or an address there, leaves it private; the founder's own add opens it", async () => {
+  const people = await import("../../app/api/admin/core/people/route")
+  const touches = await import("../../app/api/admin/core/activities/route")
+  const doors: Array<[string, () => Promise<Response>]> = [
+    ["website", () => people.POST(post("/api/admin/core/people", { name: "Pat Client", company: "The Bakery", website: "https://www.bakery.test/about", notes: "Met at the market", relationship: "business" }))],
+    ["email", () => people.POST(post("/api/admin/core/people", { name: "Pat Client", email: "pat@bakery.test", notes: "Met at the market", relationship: "business" }))],
+    ["logged note", () => touches.POST(post("/api/admin/core/activities", { type: "note", name: "Pat Client", email: "pat@bakery.test", body: "Met at the market" }))],
+  ]
+  for (const [door, add] of doors) {
+    for (const who of ["staff", "fullAdmin", "founder"] as const) {
+      const { store, friend, bakery } = await crmWithPrivateCompany()
+      at.store = store
+      at.session = SIGNED_IN[who]
+      const res = await add()
+      const label = `${door}, ${who}`
+      assert.equal(res.status, 201, label)
+      assert.equal(store.orgs.size, 3, `${label}: no second company`)
+      assert.equal(store.orgs.get(bakery.id)?.visibility, who === "founder" ? "business" : "private", label)
+
+      const reply = JSON.stringify(await res.json())
+      for (const viewer of [STAFF, FULL_ADMIN]) {
+        const seen = filterViewFor(wholeView(store), viewer)
+        assert.equal(seen.organizations.some((o) => o.id === bakery.id), who === "founder", label)
+        // The person and what was written about them are not lost with the company.
+        assert.deepEqual(seen.people.map((p) => p.name), ["Pat Client"], label)
+        assert.ok(seen.activities.some((a) => a.body === "Met at the market"), `${label}: the note is still theirs to read`)
+        if (who === "founder") continue
+        for (const secret of [bakery.name, bakery.id]) assert.ok(!(reply + JSON.stringify(seen)).includes(secret), `${label}: ${secret} is shown`)
+      }
+      // The link is kept, so the founder sees who was added there.
+      const pat = [...store.people.values()].find((p) => p.name === "Pat Client") as Person
+      assert.ok([...store.affs.values()].some((a) => a.person_id === pat.id && a.organization_id === bakery.id), label)
+      assert.equal(store.people.get(friend.id)?.relationship, "personal")
+    }
+  }
+})
+
+test("staff: a restricted contact opens no private company, whoever adds them", async () => {
+  const people = await import("../../app/api/admin/core/people/route")
+  for (const who of ["fullAdmin", "founder"] as const) {
+    const { store, bakery } = await crmWithPrivateCompany()
+    at.store = store
+    at.session = SIGNED_IN[who]
+    const res = await people.POST(post("/api/admin/core/people", { name: "Pat Client", website: "bakery.test", relationship: "business", visibility: "restricted" }))
+    assert.equal(res.status, 201)
+    assert.equal(store.orgs.get(bakery.id)?.visibility, "private", who)
+  }
+})
+
+test("arrivals: a business arrival from the phone still opens the private company its address names, whoever keeps it", async () => {
+  const { store, bakery } = await crmWithPrivateCompany()
+  const arrival: Activity = {
+    id: "gc:pat",
+    type: "google_contact",
+    source: "google_contacts",
+    occurred_at: AT,
+    contact: { name: "Pat Client", email: "pat@bakery.test" },
+    summary: "Added on the phone",
+    relationship: "business",
+    visibility: "business",
+    read_only: true,
+    triaged: false,
+    created_at: AT,
+  }
+  await triageActivity(store, new FakeLeadPath(), { activity: arrival, decision: "save", actor: "staff@example.com" }, COHORTS)
+  assert.equal(store.orgs.get(bakery.id)?.visibility, "business")
 })
 
 test("staff: cannot triage, save or promote a private arrival; cannot save anything as personal", async () => {

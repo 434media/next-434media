@@ -275,6 +275,8 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
         contact: { name: c.name, email: c.email, phone: c.phone, title: c.title, company: c.company || undefined, website: c.website },
         summary: `Added by an assistant: ${c.assistant}`,
         created_by: caller.email, stage: "contact", roles: [], visibility: "business", relationship: "business", allowPrivate: false,
+        // The founder's own add, typed by him: it opens a private company, as his add on the People page does.
+        opensCompany: viewer.founder === true,
       },
       cohorts,
     )
