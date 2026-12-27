@@ -103,7 +103,7 @@ export function buildWalkthroughSeed(opts: { now?: Date; crmAddress?: string | n
   const opportunity = (id: string, fields: Record<string, unknown>) =>
     doc("crm_clients", id, { is_opportunity: true, status: "prospect", brand: "434 Media", contacts: [], tags: ["staging"], next_followup_date: day(7), ...fields })
   const opportunities: SeedDoc[] = [
-    opportunity("seed-walk-opp-discovery", { title: "[Staging] Spring launch film", company_name: "Example Brewing Co", disposition: "discovery", pitch_value: 12000, doc: "25", assigned_to: NAMES.crm, ...(opts.crmAddress ? { assigned_to_address: opts.crmAddress } : {}) }),
+    opportunity("seed-walk-opp-discovery", { title: "[Staging] Spring launch film", company_name: "Example Brewing Co", disposition: "discovery", pitch_value: 12000, doc: "25", assigned_to: NAMES.crm, ...(opts.crmAddress ? { assigned_to_key: opts.crmAddress } : {}) }),
     opportunity("seed-walk-opp-proposal", { title: "[Staging] Museum season campaign", company_name: "Sample Museum", disposition: "proposal", pitch_value: 18000, doc: "50", assigned_to: NAMES.full }),
     opportunity("seed-walk-opp-won", { title: "[Staging] Training day series", company_name: "Placeholder Athletics", disposition: "closed_won", pitch_value: 9000, doc: "100", assigned_to: NAMES.full }),
   ]

@@ -103,13 +103,13 @@ const RECORDS: Record<string, Record<string, unknown>> = {
   // An account with no creator on record: its amounts are the founder's, whoever it is assigned to.
   "client-2": { name: "Lee Example", company_name: "Sample Museum", email: "lee@example.test", status: "active", is_opportunity: false, source: "instagram", assigned_to: "Invented assignee", monthly_retainer: SECOND_ACCOUNT.retainer },
   "deal-open": {
-    ...DEAL, ...UNDER, title: "Spring film", ref: "OPP-1001", disposition: "proposal", created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test",
+    ...DEAL, ...UNDER, title: "Spring film", ref: "OPP-1001", disposition: "proposal", created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_key: "assignee@example.test",
     pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime,
   },
   // The same creator, stored with other spacing and capitals. Assigned by name alone, before the address was kept.
   "deal-second": { ...DEAL, ...UNDER, title: "Summer film", ref: "OPP-1002", disposition: "discovery", created_by: " CREATOR@Example.test ", assigned_to: "Invented full", pitch_value: SECOND.pitch },
   "deal-won": {
-    ...DEAL, ...UNDER, title: "Autumn film", ref: "OPP-1003", disposition: "closed_won", created_by: "full@example.test", assigned_to: "Invented assignee", assigned_to_address: " Assignee@example.test",
+    ...DEAL, ...UNDER, title: "Autumn film", ref: "OPP-1003", disposition: "closed_won", created_by: "full@example.test", assigned_to: "Invented assignee", assigned_to_key: " Assignee@example.test",
     pitch_value: WON.pitch, monthly_retainer: WON.retainer, lifetime_value: WON.lifetime,
   },
   // No creator, and an assignee by name alone. Its amounts are under the names an old import used, which
@@ -119,7 +119,7 @@ const RECORDS: Record<string, Record<string, unknown>> = {
     deal_value: OLDER.pitch, "Monthly Retainer": OLDER.retainer, ltv: OLDER.lifetime,
   },
   // Names where addresses belong. Names are edited and shared, so they match nobody.
-  "deal-named": { ...DEAL, ...HARBOR, title: "Harbor film", ref: "OPP-1005", disposition: "discovery", created_by: "Invented creator", assigned_to: "Invented assignee", assigned_to_address: "Invented assignee", pitch_value: NAMED.pitch },
+  "deal-named": { ...DEAL, ...HARBOR, title: "Harbor film", ref: "OPP-1005", disposition: "discovery", created_by: "Invented creator", assigned_to: "Invented assignee", assigned_to_key: "Invented assignee", pitch_value: NAMED.pitch },
   // The founder's own. A session under his address without a verified email does not open it.
   "deal-founders": { ...DEAL, ...HARBOR, title: "Winter film", ref: "OPP-1006", disposition: "proposal", created_by: "founder@example.test", assigned_to: "Invented super", pitch_value: FOUNDERS.pitch },
 }
@@ -387,7 +387,7 @@ test("the brand goals are the founder's alone, to read and to set", () => quietl
 
 const AMOUNTS_STORED = ["pitch_value", "monthly_retainer", "lifetime_value", "deal_value", "retainer", "Monthly Retainer", "ltv", "Lifetime Value"]
 const amountsOf = (id: string) => Object.fromEntries(Object.entries(stored(id)).filter(([k]) => AMOUNTS_STORED.some((n) => k === n || k.startsWith(`${n}.`))))
-const ownersOf = (id: string) => ({ created_by: stored(id).created_by, assigned_to: stored(id).assigned_to, assigned_to_address: stored(id).assigned_to_address })
+const ownersOf = (id: string) => ({ created_by: stored(id).created_by, assigned_to: stored(id).assigned_to, assigned_to_key: stored(id).assigned_to_key })
 const newId = (answer: Answer) => (JSON.parse(answer.raw) as { client: { id: string } }).client.id
 
 test("the creator and the assignee each change a deal's text, amounts and stage, and are sent it back whole", () => quietly(async () => {
@@ -400,7 +400,7 @@ test("the creator and the assignee each change a deal's text, amounts and stage,
     const moved = await put({ id: "deal-open", disposition: "discovery", is_opportunity: true, assigned_to: "Invented assignee", pitch_value: OPEN.pitch })
     assert.equal(moved.status, 200, moved.raw)
     assert.deepEqual([stored("deal-open").disposition, stored("deal-open").pitch_value], ["discovery", OPEN.pitch])
-    assert.deepEqual(ownersOf("deal-open"), { created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" })
+    assert.deepEqual(ownersOf("deal-open"), { created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_key: "assignee@example.test" })
   }
 }))
 
@@ -423,7 +423,7 @@ test("an assignee may not hand a deal on, delete it or make it an account; its c
 test("handing a deal on shows it to the new assignee and ends the old one's view, and it stays its creator's", () => quietly(async () => {
   assert.deepEqual([await listOf(ASSIGNEE), await listOf(INTERN)], [["deal-open", "deal-won"], []])
   await as(CREATOR, () => put({ id: "deal-open", assigned_to: "invented  INTERN" }))
-  assert.equal(ownersOf("deal-open").assigned_to_address, "intern@example.test")
+  assert.equal(ownersOf("deal-open").assigned_to_key, "intern@example.test")
   assert.deepEqual([await listOf(ASSIGNEE), await listOf(INTERN), await listOf(CREATOR)], [["deal-won"], ["deal-open"], ["deal-open", "deal-second"]])
   assert.equal((await as(ASSIGNEE, () => get("admin/crm/clients", "?id=deal-open"))).status, 404)
   // Nobody by that name, two people by it, or someone who has left: the last assignee's view ends and nobody's begins.
@@ -431,7 +431,7 @@ test("handing a deal on shows it to the new assignee and ends the old one's view
     await as(CREATOR, () => put({ id: "deal-open", assigned_to: "Invented intern" }))
     assert.deepEqual(await listOf(INTERN), ["deal-open"])
     assert.equal((await as(CREATOR, () => put({ id: "deal-open", assigned_to: name }))).status, 200, name)
-    assert.ok(!("assigned_to_address" in stored("deal-open")), `"${name}" leaves no address`)
+    assert.ok(!("assigned_to_key" in stored("deal-open")), `"${name}" leaves no address`)
     for (const session of [INTERN, ASSIGNEE, person("twin.one", "crm_only"), person("twin.two", "crm_only"), person("gone", "crm_only")]) assert.ok(!(await listOf(session)).includes("deal-open"), `${session.email}, "${name}"`)
   }
 }))
@@ -442,13 +442,13 @@ test("a stored deal assigned by name alone stays hidden from that person until s
   for (const session of [FOUNDER, CREATOR]) {
     for (const same of [{}, { assigned_to: "Invented full" }, { assigned_to: " invented FULL " }]) {
       assert.equal((await as(session, () => put({ id: "deal-second", title: "Summer film", is_opportunity: true, ...same }))).status, 200)
-      assert.deepEqual([stored("deal-second").assigned_to, "assigned_to_address" in stored("deal-second")], ["Invented full", false])
+      assert.deepEqual([stored("deal-second").assigned_to, "assigned_to_key" in stored("deal-second")], ["Invented full", false])
     }
   }
   assert.ok(!(await listOf(FULL)).includes("deal-second"))
   await as(FOUNDER, () => put({ id: "deal-second", assigned_to: "Unassigned" }))
   await put({ id: "deal-second", assigned_to: "Invented full" })
-  assert.equal(stored("deal-second").assigned_to_address, "full@example.test")
+  assert.equal(stored("deal-second").assigned_to_key, "full@example.test")
   assert.ok((await listOf(FULL)).includes("deal-second"))
 }))
 
@@ -464,7 +464,7 @@ test("renaming yourself to match an assignee shows you nothing, and spoils the n
   }
   await as(INTERN, () => rename("Invented assignee"))
   await as(CREATOR, () => put({ id: "deal-second", assigned_to: "Invented assignee" }))
-  assert.ok(!("assigned_to_address" in stored("deal-second")), "two people by that name now, so neither is given it")
+  assert.ok(!("assigned_to_key" in stored("deal-second")), "two people by that name now, so neither is given it")
   assert.deepEqual([await listOf(INTERN), await listOf(ASSIGNEE)], [[], ["deal-open", "deal-won"]])
 }))
 
@@ -472,7 +472,7 @@ test("no request sets or changes either owner's address, not even the founder's"
   for (const [who, session] of Object.entries(EVERYONE)) {
     const mine = session.email
     const claims: Record<string, unknown>[] = [
-      ...["created_by", "assigned_to_address"].flatMap((field) => [{ [field]: mine }, { [field]: null }, { [field]: "" }, { [`${field}.x`]: mine }, { [field]: { x: mine } }]),
+      ...["created_by", "assigned_to_key"].flatMap((field) => [{ [field]: mine }, { [field]: null }, { [field]: "" }, { [`${field}.x`]: mine }, { [field]: { x: mine } }]),
       { "assigned_to.x": session.name }, { "is_opportunity.x": false },
     ]
     for (const claim of claims) {
@@ -486,18 +486,18 @@ test("no request sets or changes either owner's address, not even the founder's"
         assert.ok(!Object.keys(stored(id)).some((k) => k.includes(".")), `${label} on ${id}`)
       }
       const made = stored(newId(await post({ name: "Dana Example", is_opportunity: true, assigned_to: "Invented full", ...claim })))
-      assert.deepEqual([made.created_by, made.assigned_to_address], [session.email, "full@example.test"], `${label}: a new deal carries the store's own`)
+      assert.deepEqual([made.created_by, made.assigned_to_key], [session.email, "full@example.test"], `${label}: a new deal carries the store's own`)
       assert.ok(!Object.keys(made).some((k) => k.includes(".")), label)
     }
     // An account keeps its creator, and is given no assignee's address: anyone may type its assignee.
-    const account = stored(newId(await post({ name: "Dana Example", created_by: "someone.else@example.test", assigned_to: "Invented full", assigned_to_address: mine })))
-    assert.deepEqual([account.created_by, "assigned_to_address" in account], [session.email, false], who)
+    const account = stored(newId(await post({ name: "Dana Example", created_by: "someone.else@example.test", assigned_to: "Invented full", assigned_to_key: mine })))
+    assert.deepEqual([account.created_by, "assigned_to_key" in account], [session.email, false], who)
   }
   // The store itself refuses them, whichever route or script calls it.
   const { createClient, updateClient } = crm()
-  const made = await createClient({ name: "Dana Example", status: "prospect", is_opportunity: true, created_by: CREATOR.email, assigned_to_address: CREATOR.email, "created_by.x": CREATOR.email } as never, null)
-  await updateClient(made.id, { title: "Claimed", created_by: CREATOR.email, assigned_to_address: CREATOR.email } as never)
-  assert.ok(!Object.keys(stored(made.id)).some((k) => k.startsWith("created_by") || k.startsWith("assigned_to_address")), "no session, no creator; no name, no assignee")
+  const made = await createClient({ name: "Dana Example", status: "prospect", is_opportunity: true, created_by: CREATOR.email, assigned_to_key: CREATOR.email, "created_by.x": CREATOR.email } as never, null)
+  await updateClient(made.id, { title: "Claimed", created_by: CREATOR.email, assigned_to_key: CREATOR.email } as never)
+  assert.ok(!Object.keys(stored(made.id)).some((k) => k.startsWith("created_by") || k.startsWith("assigned_to_key")), "no session, no creator; no name, no assignee")
 }))
 
 test("whoever creates a deal is its creator, whoever they name is its assignee, and it is there for no one else", () => quietly(async () => {
@@ -505,13 +505,34 @@ test("whoever creates a deal is its creator, whoever they name is its assignee, 
     const made = await as(session, () => post({ name: "Dana Example", title: `New by ${who}`, is_opportunity: true, disposition: "discovery", assigned_to: "Invented assignee", pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime }))
     assert.equal(made.status, 201, who)
     const id = newId(made)
-    assert.deepEqual(ownersOf(id), { created_by: session.email, assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" }, who)
+    assert.deepEqual(ownersOf(id), { created_by: session.email, assigned_to: "Invented assignee", assigned_to_key: "assignee@example.test" }, who)
     // Under the founder's address without a verified email the deal is his, and only his verified sign-in opens it.
     assert.deepEqual(figuresIn(made.raw), session === UNVERIFIED ? [] : sorted(...Object.values(OPEN)), `${who}: the answer`)
     for (const [other, reader] of Object.entries(EVERYONE)) {
       const { status } = await as(reader, () => get("admin/crm/clients", `?id=${id}`))
       assert.equal(status, reader === FOUNDER || reader === ASSIGNEE || (reader === session && session !== UNVERIFIED) ? 200 : 404, `${other} on the one by ${who}`)
     }
+  }
+}))
+
+test("an agent's own deal is there for the founder and its assignee, and for nobody who signs in under an agent's name", () => quietly(async () => {
+  const AGENT = "agent:chief-of-staff"
+  db.docs.set("crm_clients/deal-agent", { ...stored("deal-open"), title: "Agent film", created_by: AGENT })
+  const posing = [AGENT, `${AGENT}@example.test`].map((email): User => ({ email, name: "Invented agent", role: "crm_super_admin", emailVerified: true }))
+  posing.forEach(({ email, name }, i) => db.docs.set(`crm_team_members/posing-${i}`, { email, name: `${name} ${i}`, isActive: true }))
+  const read = () => get("admin/crm/clients", "?id=deal-agent")
+  for (const session of [FOUNDER, ASSIGNEE]) assert.equal((await as(session, read)).status, 200)
+  for (const session of [CREATOR, SUPER, FULL, INTERN, UNVERIFIED, ...posing]) {
+    assert.equal((await as(session, read)).status, 404, session.email)
+    assert.ok(!(await get("admin/crm/clients", "?fresh=1")).raw.includes("Agent film"), session.email)
+  }
+  assert.equal((await as(ASSIGNEE, () => put({ id: "deal-agent", title: "Agent film", pitch_value: SECOND.pitch }))).status, 200)
+  assert.equal((await put({ id: "deal-agent", assigned_to: "Invented intern" })).status, 403)
+  for (const [i, session] of posing.entries()) {
+    // A deal they create is not stored as an agent's, and one given to that name is given to nobody.
+    const id = newId(await as(session, () => post({ name: "Dana Example", is_opportunity: true, assigned_to: `Invented agent ${i}`, created_by: AGENT, assigned_to_key: AGENT })))
+    assert.ok(!("created_by" in stored(id)) && !("assigned_to_key" in stored(id)), session.email)
+    assert.equal((await get("admin/crm/clients", `?id=${id}`)).status, 404)
   }
 }))
 
@@ -532,10 +553,10 @@ test("converting a lead makes whoever converted it the deal's creator, and the l
   for (const [who, session] of Object.entries(EVERYONE)) {
     const id = `lead-${++n}`
     db.docs.set(`leads/${id}`, { name: "Kim Example", company: "Kim Works", email: "kim@example.test", status: "engaged", source: "manual", assigned_to: "Invented assignee", created_by: "someone.else@example.test", created_at: AT, updated_at: AT })
-    const answer = await as(session, () => call("POST", "admin/leads/[id]/convert", { params: { id }, body: { created_by: CREATOR.email, assigned_to_address: CREATOR.email } }))
+    const answer = await as(session, () => call("POST", "admin/leads/[id]/convert", { params: { id }, body: { created_by: CREATOR.email, assigned_to_key: CREATOR.email } }))
     assert.equal(answer.status, 200, `${who}: ${answer.raw}`)
     const made = newId(answer)
-    assert.deepEqual([stored(made).is_opportunity, ownersOf(made)], [true, { created_by: session.email, assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" }], who)
+    assert.deepEqual([stored(made).is_opportunity, ownersOf(made)], [true, { created_by: session.email, assigned_to: "Invented assignee", assigned_to_key: "assignee@example.test" }], who)
     assert.equal((await get("admin/crm/clients", `?id=${made}`)).status, session === UNVERIFIED ? 404 : 200, who)
     assert.equal((JSON.parse(answer.raw) as { client: { is_opportunity?: boolean } }).client.is_opportunity === undefined, session === UNVERIFIED, `${who}: the answer follows the rule too`)
     assert.equal((await as(INTERN, () => get("admin/crm/clients", `?id=${made}`))).status, session === INTERN ? 200 : 404, who)
@@ -551,7 +572,7 @@ test("an account saves for anyone, without its amounts; only the founder and its
         const { status, raw } = await as(session, () => put({ id, notes: who, is_opportunity: false, assigned_to: "Invented assignee", ...amounts }))
         assert.equal(status, 200, who)
         assert.deepEqual([stored(id).notes, stored(id).assigned_to, amountsOf(id)], [who, "Invented assignee", before], who)
-        assert.ok(!("assigned_to_address" in stored(id)), "an account's assignee is a name and no more")
+        assert.ok(!("assigned_to_key" in stored(id)), "an account's assignee is a name and no more")
         assert.deepEqual([figuresIn(raw), accountsWithAmounts(raw)], [[], []], who)
       }
       // Making it a deal would hide it from everyone else and open its amounts to whoever did.
@@ -561,7 +582,7 @@ test("an account saves for anyone, without its amounts; only the founder and its
   }
   assert.equal((await as(INTERN, () => put({ id: "client-1", monthly_retainer: OPEN.retainer, is_opportunity: true, assigned_to: "Invented assignee" }))).status, 200)
   assert.deepEqual([stored("client-1").is_opportunity, stored("client-1").monthly_retainer], [true, OPEN.retainer])
-  assert.ok(!("assigned_to_address" in stored("client-1")), "the name was on it already, typed by anyone: nothing is read from it")
+  assert.ok(!("assigned_to_key" in stored("client-1")), "the name was on it already, typed by anyone: nothing is read from it")
   assert.equal((await as(ASSIGNEE, () => get("admin/crm/clients", "?id=client-1"))).status, 404)
 }))
 
@@ -692,7 +713,7 @@ test("Ask and the 434 connector find a person's own deals, without their amounts
       const before = structuredClone(stored(id))
       if (mine) {
         await move()
-        assert.deepEqual([stored(id).disposition, amountsOf(id), ownersOf(id)], ["discovery", Object.fromEntries(Object.entries(before).filter(([k]) => k in amountsOf(id))), { created_by: before.created_by, assigned_to: before.assigned_to, assigned_to_address: before.assigned_to_address }], who)
+        assert.deepEqual([stored(id).disposition, amountsOf(id), ownersOf(id)], ["discovery", Object.fromEntries(Object.entries(before).filter(([k]) => k in amountsOf(id))), { created_by: before.created_by, assigned_to: before.assigned_to, assigned_to_key: before.assigned_to_key }], who)
       } else {
         await assert.rejects(move, /That record was not found/, `${who}, ${ref}`)
         assert.deepEqual(stored(id), before)

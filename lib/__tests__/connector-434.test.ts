@@ -1199,9 +1199,11 @@ test("update_task: a deal that is not the caller's is a reference nobody has (TS
     db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Call them", assigned_to: STAFF.assignee, status: "not_started" })
     const deals = {
       "OPP-1": { created_by: STAFF.email },
-      "OPP-2": { created_by: "someone.else@example.test", assigned_to_address: STAFF.email },
+      "OPP-2": { created_by: "someone.else@example.test", assigned_to_key: STAFF.email },
       "OPP-3": { created_by: "someone.else@example.test", assigned_to: STAFF.assignee },
       "OPP-4": {},
+      // An assistant acting on a person's instruction is not the owner: that person is.
+      "OPP-5": { created_by: `agent:${COS}`, assigned_to_key: `agent:${COS}` },
     }
     for (const [ref, owners] of Object.entries(deals)) db.col("crm_clients").set(ref, { ref, name: "Invented deal", is_opportunity: true, ...owners })
     let s = 0
@@ -1211,7 +1213,7 @@ test("update_task: a deal that is not the caller's is a reference nobody has (TS
     }
     const refusal = async (ref: string) => link(ref).then(() => assert.fail(`${ref} was linked`), (e: WorkRefused) => ({ code: e.code, message: e.message.replace(ref, "OPP") }))
     const unknown = await refusal("OPP-9999")
-    for (const ref of ["OPP-3", "OPP-4"]) assert.deepEqual(await refusal(ref), unknown, ref)
+    for (const ref of ["OPP-3", "OPP-4", "OPP-5"]) assert.deepEqual(await refusal(ref), unknown, ref)
     assert.equal(task(db, "t1").opportunity_id, undefined)
     for (const ref of ["OPP-1", "OPP-2"]) {
       await link(ref)

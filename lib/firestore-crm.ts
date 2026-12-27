@@ -403,7 +403,7 @@ function normalizeClientData(rawData: Record<string, unknown>): ClientRecord {
     tags: (rawData.tags || []) as string[],
     // Whose it is (lib/deal-owners.ts)
     created_by: typeof rawData.created_by === "string" && rawData.created_by.trim() ? rawData.created_by.trim() : undefined,
-    assigned_to_address: typeof rawData.assigned_to_address === "string" && rawData.assigned_to_address.trim() ? rawData.assigned_to_address.trim() : undefined,
+    assigned_to_key: typeof rawData.assigned_to_key === "string" && rawData.assigned_to_key.trim() ? rawData.assigned_to_key.trim() : undefined,
     // Timestamps
     created_at: (rawData.created_at || new Date().toISOString()) as string,
     updated_at: (rawData.updated_at || new Date().toISOString()) as string,
@@ -420,8 +420,8 @@ export async function getClientById(id: string): Promise<ClientRecord | null> {
   return rawClient ? normalizeClientData(rawClient) : null
 }
 
-/** What a caller gives to create a client or a deal: the two owners' addresses are not among it (lib/deal-owners.ts). */
-export type NewClient = Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by" | "assigned_to_address">
+/** What a caller gives to create a client or a deal: the two owners' keys are not among it (lib/deal-owners.ts). */
+export type NewClient = Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by" | "assigned_to_key">
 
 /** The address behind an assignee's name, from the roster as it is now. A failed read throws, so the save fails: a deal is
     never stored with an assignee who cannot open it only because the roster was unreadable. */
@@ -434,7 +434,7 @@ async function readAssigneeAddress(name: unknown): Promise<string | null> {
 /** A new record with its creator and, on a deal, its assignee's address beside the name. */
 async function withOwners(data: NewClient, createdBy: string | null): Promise<Omit<ClientRecord, "id" | "created_at" | "updated_at">> {
   const address = data.is_opportunity ? await readAssigneeAddress(data.assigned_to) : null
-  return { ...stripClientSystemFields(data), ...dealCreatorStamp(createdBy), ...(address ? { assigned_to_address: address } : {}) }
+  return { ...stripClientSystemFields(data), ...dealCreatorStamp(createdBy), ...(address ? { assigned_to_key: address } : {}) }
 }
 
 /**
@@ -447,17 +447,17 @@ async function withOwners(data: NewClient, createdBy: string | null): Promise<Om
 async function withAssigneeAddress(before: Record<string, unknown> | null, updates: Record<string, unknown>): Promise<Record<string, unknown>> {
   const wasDeal = Boolean(before?.is_opportunity)
   const isDeal = updates.is_opportunity === undefined ? wasDeal : Boolean(updates.is_opportunity)
-  const clear = before?.assigned_to_address === undefined ? {} : { assigned_to_address: null }
+  const clear = before?.assigned_to_key === undefined ? {} : { assigned_to_key: null }
   if (!isDeal) return { ...updates, ...clear }
   const { assigned_to, ...rest } = updates
   const changed = assigned_to !== undefined && assigneeKey(assigned_to) !== assigneeKey(before ? normalizeClientData(before).assigned_to : "")
   if (!changed) return wasDeal ? rest : { ...rest, ...clear }
   const address = await readAssigneeAddress(assigned_to)
-  return { ...rest, assigned_to, ...(address ? { assigned_to_address: address } : clear) }
+  return { ...rest, assigned_to, ...(address ? { assigned_to_key: address } : clear) }
 }
 
 // An opportunity gets an OPP reference when it is created. A client is never given one. `ref` and `from_ref` are the
-// store's to write: a caller cannot set or change them. Neither can it set the two addresses that decide whose a deal is
+// store's to write: a caller cannot set or change them. Neither can it set the two owner keys that decide whose a deal is
 // (lib/deal-owners.ts): `createdBy` is the session's sign-in address, and the assignee's is looked up here by name.
 export async function createClient(
   data: NewClient,
@@ -763,7 +763,7 @@ function clientOpportunityToOpportunity(c: ClientRecord): Opportunity {
     stage,
     value: c.pitch_value ?? 0,
     created_by: c.created_by,
-    assigned_to_address: c.assigned_to_address,
+    assigned_to_key: c.assigned_to_key,
   }
 }
 

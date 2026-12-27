@@ -18,6 +18,8 @@ import {
   isTheirDeal,
   mayGiveDeal,
   maySeeDeal,
+  ownerKey,
+  personKey,
   withoutDealOwners,
   type DealViewer,
 } from "../deal-owners"
@@ -34,7 +36,7 @@ const NOBODY: DealViewer = { founder: false, address: "" }
 const PITCH = 48123 // canon: invented figure
 const RETAINER = 24171 // canon: invented figure
 const DEAL = Object.freeze({
-  id: "d", title: "Spring film", is_opportunity: true, created_by: "creator@example.test", assigned_to: "Invented Assignee", assigned_to_address: "assignee@example.test",
+  id: "d", title: "Spring film", is_opportunity: true, created_by: "creator@example.test", assigned_to: "Invented Assignee", assigned_to_key: "assignee@example.test",
   pitch_value: PITCH, value: PITCH, monthly_retainer: RETAINER,
 })
 const ACCOUNT = Object.freeze({ id: "a", company_name: "Example Works", is_opportunity: false, created_by: "creator@example.test", assigned_to: "Invented Assignee", monthly_retainer: RETAINER, lifetime_value: PITCH })
@@ -42,7 +44,7 @@ const ACCOUNT = Object.freeze({ id: "a", company_name: "Example Works", is_oppor
 // ── Whose a deal is ───────────────────────────────────────────────────────────────────────────────────────────────
 
 test("a deal is theirs when they created it or it is assigned to their sign-in address, and by nothing else", () => {
-  for (const field of ["created_by", "assigned_to_address"]) {
+  for (const field of ["created_by", "assigned_to_key"]) {
     for (const v of ["seller@example.test", " SELLER@Example.TEST "]) assert.equal(isTheirDeal("Seller@example.test ", { [field]: v }), true, `${field} ${v}`)
     for (const v of [undefined, null, "", "  ", "Invented Seller", "seller", "seller@example.test.invalid", "other@example.test", 7, ["seller@example.test"], { x: "seller@example.test" }]) {
       assert.equal(isTheirDeal("seller@example.test", { [field]: v }), false, `${field} ${JSON.stringify(v)}`)
@@ -111,8 +113,40 @@ test("an assignee's name gives an address only when exactly one active roster re
 
 test("a write never carries either address, whole or by a path, nor a path under the assignee or the deal flag", () => {
   const kept = { title: "x", assigned_to: "Invented Seller", is_opportunity: true, "contacts.0": "y" }
-  assert.deepEqual(withoutDealOwners({ ...kept, created_by: "a", "created_by.x": "a", assigned_to_address: "a", "assigned_to_address.x": "a", "assigned_to.x": "a", "is_opportunity.x": true }), kept)
+  assert.deepEqual(withoutDealOwners({ ...kept, created_by: "a", "created_by.x": "a", assigned_to_key: "a", "assigned_to_key.x": "a", "assigned_to.x": "a", "is_opportunity.x": true }), kept)
   assert.deepEqual([" Seller@Example.test ", "", "  ", null].map(dealCreatorStamp), [{ created_by: "seller@example.test" }, {}, {}, {}])
+})
+
+test("an owner is a sign-in address or an agent's key, never both, and nothing else is one", () => {
+  for (const [stored, owner, person] of [
+    [" Creator@Example.test ", "creator@example.test", "creator@example.test"],
+    [" Agent:Chief-of-Staff ", "agent:chief-of-staff", ""],
+    ["agent:434-intake-qualification", "agent:434-intake-qualification", ""],
+    // A sign-in address shaped like an agent's key is neither.
+    ["agent:chief-of-staff@example.test", "", ""],
+    ["chief-of-staff:agent@example.test", "", ""],
+    ...["agent:", "agent: chief-of-staff", "agent:chief_of_staff", "agent:a:b", "chief-of-staff", "Invented Assignee", "a@b@example.test", "@example.test", "creator@", "", null, undefined, 7, ["creator@example.test"]].map((v) => [v, "", ""] as const),
+  ] as const) {
+    assert.deepEqual([ownerKey(stored), personKey(stored)], [owner, person], String(stored))
+  }
+})
+
+test("an agent's own deal is the founder's and its assignee's, and no sign-in matches an agent", () => {
+  const agents = { ...DEAL, created_by: "agent:chief-of-staff" }
+  const both = { ...agents, assigned_to_key: "agent:chief-of-staff" }
+  assert.deepEqual([FOUNDER, ASSIGNEE, CREATOR, NEITHER, NOBODY].map((v) => maySeeDeal(v, agents)), [true, true, false, false, false])
+  assert.deepEqual([FOUNDER, ASSIGNEE].map((v) => mayGiveDeal(v, agents)), [true, false])
+  for (const email of ["agent:chief-of-staff", " AGENT:chief-of-staff", "agent:chief-of-staff@example.test"]) {
+    const session = { email, name: "Invented Agent", role: "crm_super_admin", emailVerified: true } as User
+    for (const viewer of [dealViewerOf(session), dealViewerAt(email, false), dealReaderAt(email)]) assert.deepEqual(viewer, { founder: false, address: "" }, email)
+    // Nor when what is stored is that very text.
+    for (const deal of [both, { ...DEAL, created_by: email, assigned_to_key: email }]) {
+      assert.deepEqual([isDealCreator(email, deal), isTheirDeal(email, deal), maySeeDeal(dealViewerOf(session), deal)], [false, false, false], email)
+    }
+    // And it is never stored as whoever signed in, or as the person behind a name.
+    assert.deepEqual(dealCreatorStamp(email), {}, email)
+    assert.equal(assigneeAddress("Invented Agent", [{ name: "Invented Agent", email, isActive: true }]), null, email)
+  }
 })
 
 // ── What an answer holds ──────────────────────────────────────────────────────────────────────────────────────────
@@ -136,7 +170,7 @@ test("a deal is answered whole or not at all; an account always, with its amount
 })
 
 test("a pipeline column holds the reader's deals and their total", () => {
-  const other = { ...DEAL, id: "o", created_by: "neither@example.test", assigned_to_address: undefined, value: 1000 } // canon: invented figure
+  const other = { ...DEAL, id: "o", created_by: "neither@example.test", assigned_to_key: undefined, value: 1000 } // canon: invented figure
   const column = Object.freeze({ stage: "proposal", totalValue: PITCH + 1000, opportunities: [DEAL, other] })
   const answer = (viewer: DealViewer) => pipelineForViewer([column], viewer).map((c) => [c.opportunities.map((o) => o.id), c.totalValue])
   assert.deepEqual(answer(FOUNDER), [[["d", "o"], PITCH + 1000]])
