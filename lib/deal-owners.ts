@@ -1,0 +1,124 @@
+import type { User } from "./session-cookie"
+import { normalizeAssigneeName } from "../components/crm/types"
+import { founderDecision, founderEmails } from "./founder-guard"
+import { nameKey } from "./next-owner"
+
+/**
+ * Whose a deal is (TSK-179). A deal belongs to whoever created it and whoever it is assigned to, and the founder sees
+ * every one (founder, 2026-12-27: a salesperson sees "only the deals they they have created or assigned to them and that
+ * is what is assessed against" their goal). For everyone else, a super admin included, the deal is not there: left out of
+ * lists, counts and totals, and "not found" by id. Writes follow reads, as with the founder's tasks (lib/founder-rows.ts).
+ *
+ * Both owners are sign-in addresses the store writes (lib/firestore-crm.ts) and no request can set:
+ *  - `created_by`, stamped when the deal is created;
+ *  - `assigned_to_address`, stamped beside `assigned_to` when a deal is created or its assignee changes. The name itself
+ *    decides nothing: people edit their own, may share one, and any name can be typed. A deal whose assignee was set
+ *    before this field existed has no address, and belongs to its creator and the founder until someone assigns it again.
+ *
+ * `isTheirDeal` is the one answer to "is this deal theirs", kept apart from sessions and pages: a person's own goal will be
+ * measured with it, beside "won this year" (lib/crm/brand-goals.ts). Server only.
+ */
+
+const addressKey = (v: unknown): string => (typeof v === "string" ? v.trim().toLowerCase() : "")
+const field = (deal: object | null | undefined, name: string): unknown => (deal as Record<string, unknown> | null | undefined)?.[name]
+
+/** Whether the person who signs in with this address created this deal. */
+export function isDealCreator(address: string | null | undefined, deal: object | null | undefined): boolean {
+  const who = addressKey(address)
+  return who !== "" && addressKey(field(deal, "created_by")) === who
+}
+
+/** Whether this deal is theirs: they created it, or it is assigned to them. */
+export function isTheirDeal(address: string | null | undefined, deal: object | null | undefined): boolean {
+  const who = addressKey(address)
+  return isDealCreator(address, deal) || (who !== "" && addressKey(field(deal, "assigned_to_address")) === who)
+}
+
+/** Who is asking. An empty address owns nothing. */
+export interface DealViewer {
+  founder: boolean
+  address: string
+}
+
+/**
+ * A caller known by address, and by whether the founder guard passed them. An address of the founder's that did not pass
+ * it (an unverified sign-in) must not get past it by owning his deals, so it is dropped. With no founder configured his
+ * address cannot be told apart, so every address is.
+ */
+export function dealViewerAt(address: string | null | undefined, founder: boolean): DealViewer {
+  const who = addressKey(address)
+  const founders = founderEmails()
+  return { founder, address: founder || (founders.length > 0 && !founders.includes(who)) ? who : "" }
+}
+
+/** The person signed in. */
+export function dealViewerOf(session: User | null): DealViewer {
+  return dealViewerAt(session?.email, founderDecision(session, founderEmails()).allowed)
+}
+
+/** Whoever reads the mail sent to this address: the founder at one of his own, or one person. */
+export function dealReaderAt(address: string | null | undefined): DealViewer {
+  return dealViewerAt(address, founderEmails().includes(addressKey(address)))
+}
+
+/** Whether this person may see a deal, and so change it. False reads as "not found" everywhere. */
+export function maySeeDeal(viewer: DealViewer, deal: object | null | undefined): boolean {
+  return Boolean(deal) && (viewer.founder || isTheirDeal(viewer.address, deal))
+}
+
+/** Whether this person decides whose a record is: hands a deal on, deletes it, makes an account a deal or a deal an account. */
+export function mayGiveDeal(viewer: DealViewer, record: object | null | undefined): boolean {
+  return Boolean(record) && (viewer.founder || isDealCreator(viewer.address, record))
+}
+
+// ── The two addresses, as the store writes them ───────────────────────────────────────────────────────────────────
+
+/** The `created_by` a create stamps: the creator's sign-in address, or nothing when there is none. */
+export function dealCreatorStamp(address: string | null | undefined): { created_by?: string } {
+  const by = addressKey(address)
+  return by ? { created_by: by } : {}
+}
+
+const STORE_OWNED: ReadonlySet<string> = new Set(["created_by", "assigned_to_address"])
+/** Fields a save may set whole, never through a path: "assigned_to.x" would change the name without the store seeing it. */
+const WHOLE_ONLY: ReadonlySet<string> = new Set(["assigned_to", "is_opportunity"])
+
+/**
+ * A write without the two addresses: the store's stamps are the only thing that sets them, for everyone, the founder
+ * included. A dotted name ("created_by.x") is a path into the same field in Firestore, so it is left out too.
+ */
+export function withoutDealOwners<T extends object>(data: T): T {
+  return Object.fromEntries(
+    Object.entries(data).filter(([key]) => {
+      const [name, ...path] = key.split(".")
+      return !STORE_OWNED.has(name) && !(path.length > 0 && WHOLE_ONLY.has(name))
+    }),
+  ) as T
+}
+
+const NOBODY = nameKey(normalizeAssigneeName(""))
+
+/** An assignee's name as two are compared, ignoring case and spacing, after the app's short names. "" is nobody. */
+export function assigneeKey(name: unknown): string {
+  const key = typeof name === "string" ? nameKey(normalizeAssigneeName(name)) : ""
+  return key === NOBODY ? "" : key
+}
+
+/** A roster record (`crm_team_members`), as far as an assignee is looked up in it. */
+export interface RosterName {
+  name?: unknown
+  email?: unknown
+  isActive?: unknown
+}
+
+/**
+ * The address an assignee's name stands for: that of the one active roster record with that name. Nobody by that name,
+ * two people by it, or an address two records share gives none, and the deal is then shown to nobody new.
+ */
+export function assigneeAddress(name: unknown, roster: readonly RosterName[]): string | null {
+  const key = assigneeKey(name)
+  if (!key) return null
+  const named = roster.filter((r) => r.isActive !== false && assigneeKey(r.name) === key)
+  const address = named.length === 1 ? addressKey(named[0].email) : ""
+  return address && roster.filter((r) => addressKey(r.email) === address).length === 1 ? address : null
+}

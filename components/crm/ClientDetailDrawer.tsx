@@ -56,9 +56,9 @@ interface ClientDetailDrawerProps {
   formData: ClientFormData
   /** This client's opportunities (scoped + with stage/value) — powers the
       pipeline strip and the Customer 360 jump. */
-  opportunities: { id: string; name: string; stage: string; value?: number }[]
-  /** Every one of them carries its amount: the founder's answer. Anyone else's total is their own deals' (lib/deal-amounts.ts). */
-  allAmounts: boolean
+  opportunities: { id: string; name: string; stage: string; value: number }[]
+  /** They are all of this client's deals: the founder's answer. Anyone else's are their own, and the strip says so (lib/deal-amounts.ts). */
+  allDeals: boolean
   onFormChange: (data: ClientFormData) => void
   onSave: () => void
   onClose: () => void
@@ -85,7 +85,7 @@ export function ClientDetailDrawer({
   isSaving,
   formData,
   opportunities,
-  allAmounts,
+  allDeals,
   onFormChange,
   onSave,
   onClose,
@@ -280,11 +280,12 @@ export function ClientDetailDrawer({
           >
             <span className="flex items-center gap-2 min-w-0 text-[13px] text-neutral-600">
               <Target className="w-4 h-4 text-sky-500 shrink-0" />
+              {!allDeals && <span>Your deals:</span>}
               {openOpps.length > 0 && (
                 <span>
                   <span className="font-semibold text-neutral-900">{openOpps.length}</span> open
                   {openValue > 0 && (
-                    <> · {allAmounts ? "" : "your deals "}<span className="font-semibold text-neutral-900 tabular-nums">{fmtCurrency(openValue)}</span></>
+                    <> · <span className="font-semibold text-neutral-900 tabular-nums">{fmtCurrency(openValue)}</span></>
                   )}
                 </span>
               )}

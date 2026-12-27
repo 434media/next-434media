@@ -62,6 +62,7 @@ import { contentHash } from "../send-approval"
 import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
 import type { VisibilityViewer } from "../core-model/visibility"
 import { createdHisRow, maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
+import { dealViewerAt, maySeeDeal } from "../deal-owners"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
 import { assistantReplyMessage } from "../core-model/message-paths"
@@ -543,6 +544,8 @@ export interface EditResult {
   changes: { field: string; before: unknown; after: unknown }[]
 }
 
+const noSuchOpportunity = (ref: string) => new WorkRefused(`No opportunity has the reference ${ref}. Nothing was written.`, "not-an-opportunity")
+
 /**
  * update_task: change the caller's own task through the allow-list (lib/connector-434/work.ts checkUpdate). One
  * transaction: the task's changed fields, any note as the caller's comment, the `record_edit` Activity with each field
@@ -565,7 +568,7 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   if (c.opportunity === "") opportunityId = null
   else if (c.opportunity) {
     const opp = deps.opportunityByRef ? await deps.opportunityByRef(c.opportunity) : null
-    if (!opp) throw new WorkRefused(`No opportunity has the reference ${c.opportunity}. Nothing was written.`, "not-an-opportunity")
+    if (!opp) throw noSuchOpportunity(c.opportunity)
     opportunityId = opp.id
   }
   const ledgerId = connectorEditTaskId(id, "edit", Date.parse(now))
@@ -578,6 +581,8 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
     if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
     const again = updateRefusal(current, c, who)
     if (again) throw again
+    // A deal that is not the caller's reads as a reference nobody has (lib/deal-owners.ts, TSK-179).
+    if (opportunityId && opp && !maySeeDeal(dealViewerAt(caller.email, caller.actor === "founder"), opp)) throw noSuchOpportunity(c.opportunity!)
     // The opportunity link names a record that is an opportunity (Ask's resolveRef checks the same; review M4).
     if (opportunityId && opp?.is_opportunity !== true) throw new WorkRefused(`${c.opportunity} is not an opportunity. Nothing was written.`, "not-an-opportunity")
     // A description is replaced only by a caller who read the text stored now (review M8).

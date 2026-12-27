@@ -250,11 +250,11 @@ jobs:
       # or deletes it, system-owned fields are refused, and a save that completes or reopens keeps its other fields.
       - run: tsx --test lib/__tests__/task-comments.test.ts
       - run: tsx --test lib/__tests__/founder-rows.test.ts
-      # TSK-179 (2026-12-27): what a deal is worth is sent to the founder and whoever created it, on every route; a total for
-      # anyone else counts their own deals, and a save by anyone else keeps the stored amounts. The brand goals count this
-      # year's wins, in Central time; a holder of the deals permission is sent the percent, never the brand's total.
+      # TSK-179 (2026-12-27): a deal is there for the founder, whoever created it and whoever it is assigned to, by sign-in
+      # address; for anyone else it is left out of every list, count and total, and not found by id. The brand goals are the
+      # founder's alone and count this year's wins, in Central time.
+      - run: tsx --test lib/__tests__/deal-owners.test.ts
       - run: tsx --test lib/__tests__/deal-amounts.test.ts
-      - run: tsx --test lib/__tests__/deal-goals.test.ts
       - run: tsx --test lib/__tests__/brand-goals.test.ts
       # One work area (2026-11-16): the edit re-hash, the arrival closed after a send, and Undo on triage.
       - run: tsx --test lib/__tests__/one-work-area.test.ts

@@ -96,14 +96,14 @@ What a person does here: Work the scored queue; Research a lead; Draft outreach;
 
 ### Opportunities
 
-What a person does here: Move deals through stages; Edit a deal and its owner.
+What a person does here: Move your deals through stages; Edit a deal and its owner.
 
 | Action | Kind | Decided by |
 |---|---|---|
-| Read and move opportunities; edit the owner; type a new deal's value | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
-| See or change what a deal is worth | edit | lib/deal-amounts.ts: the founder, or whoever created the deal; a total counts a person's own deals |
-| See each brand's yearly goal and the percent won | read | lib/deal-goals.ts: the founder, or the deals permission (canMakeDeals) |
-| Delete an opportunity | delete | hasFullAdmin, or whoever created the deal (isDealCreator, lib/deal-amounts.ts) |
+| Create an opportunity | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
+| See, edit and move an opportunity | edit | maySeeDeal (lib/deal-owners.ts): the founder, whoever created it and whoever it is assigned to; for anyone else it is not there |
+| Hand an opportunity on; delete it | delete | mayGiveDeal (lib/deal-owners.ts): the founder, or whoever created it |
+| See each brand's yearly goal | read | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 | Delete a client or a tag | delete | requireFullAdmin: full admins and super admins |
 
 ### Funnel KPIs
@@ -239,8 +239,9 @@ What a person does here: Manage team members and roles; Set brand goals.
 
 | Action | Kind | Decided by |
 |---|---|---|
-| Read the team and the brand goals | read | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
-| Manage team members and roles; set brand goals | edit | requireSuperAdmin: super admins |
+| Read the team | read | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
+| Manage team members and roles | edit | requireSuperAdmin: super admins |
+| Read and set the brand goals | edit | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 
 ### Agents
 

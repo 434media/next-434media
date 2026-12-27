@@ -9,14 +9,13 @@ interface EventRow {
   eventName: string
   eventCount: number
   totalUsers: number
-  /** Absent when hidden: a won deal's value is the founder's alone (lib/deal-amounts.ts). */
-  eventValue?: number
+  eventValue: number
 }
 
 interface ConversionRow {
   eventName: string
   conversions: number
-  totalRevenue?: number
+  totalRevenue: number
   conversionRate: number
 }
 
@@ -209,7 +208,7 @@ export function EventsConversionsPanel({
                     {formatNumber(e.totalUsers)}
                   </td>
                   <td className="px-5 py-2.5 text-[12px] text-neutral-500 text-right tabular-nums">
-                    {e.eventValue === undefined ? null : e.eventValue > 0 ? formatCurrency(e.eventValue) : "—"}
+                    {e.eventValue > 0 ? formatCurrency(e.eventValue) : "—"}
                   </td>
                 </tr>
               ))

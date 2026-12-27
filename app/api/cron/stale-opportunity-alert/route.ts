@@ -2,6 +2,7 @@ import { type NextRequest } from "next/server"
 import { runCronJob } from "@/lib/cron-auth"
 import { getClients } from "@/lib/firestore-crm"
 import { getResend, DEFAULT_FROM, assertVerifiedSender } from "@/lib/resend"
+import { dealReaderAt, maySeeDeal } from "@/lib/deal-owners"
 import type { ClientRecord } from "@/types/crm-types"
 
 export const runtime = "nodejs"
@@ -17,7 +18,7 @@ function requireEnv(name: string): string {
   return v
 }
 
-// No amounts: this email and the cron run record reach people other than the founder (lib/deal-amounts.ts, TSK-179).
+// No amounts, in the email or in the run record (TSK-179).
 interface StaleOpp {
   id: string
   name: string
@@ -136,7 +137,10 @@ export async function GET(request: NextRequest) {
 
     const clients = await getClients()
     const stale: StaleOpp[] = []
+    // Every stale deal when the alert goes to the founder; to anyone else, only their own (lib/deal-owners.ts, TSK-179).
+    const reader = dealReaderAt(recipient)
     for (const c of clients) {
+      if (!maySeeDeal(reader, c)) continue
       const s = isStale(c, today, now)
       if (s) stale.push(s)
     }

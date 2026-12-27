@@ -400,34 +400,6 @@ export async function canRunContent(email?: string | null): Promise<boolean> {
 }
 
 /**
- * The deals permission (TSK-179; founder, 2026-12-27: staff allowed to make deals should "understand how close they were
- * to an overall goal"). A team member whose `crm_team_members.permissions` includes "deals" is sent each brand's yearly
- * goal, the whole percent of it won this year, and what their own deals won (lib/deal-goals.ts). It shows nobody else's
- * amounts and changes nothing about who may create or edit a deal.
- *
- * Held by explicit grant only, unlike the content permission above: a role grants nothing (founder, 2026-11-30, as for the
- * connector's skills, lib/connector-434/permissions.ts), so a super admin or a configured owner needs the grant too. Read
- * from Firestore on every call; no record, two records for one address or a failed lookup grants nothing.
- */
-export const DEALS_PERMISSION = 'deals'
-
-/** The deals permission from a roster record: an active member whose permissions name it, whatever their role. */
-export function rosterCanMakeDeals(data: RosterRecord): boolean {
-  return data.isActive !== false && Array.isArray(data.permissions) && data.permissions.includes(DEALS_PERMISSION)
-}
-export async function canMakeDeals(email?: string | null): Promise<boolean> {
-  if (!email) return false
-  try {
-    const { getDb } = await import('./firebase-admin')
-    const snap = await getDb().collection('crm_team_members').where('email', '==', email.toLowerCase()).limit(2).get()
-    return snap.size === 1 && rosterCanMakeDeals(snap.docs[0].data() as RosterRecord)
-  } catch (error) {
-    console.error('[auth] canMakeDeals Firestore lookup failed:', error)
-    return false
-  }
-}
-
-/**
  * Roles permitted to trigger OUTBOUND sends (Resend) on a user's behalf.
  * `crm_only` and `intern` can draft, not send.
  *

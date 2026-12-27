@@ -22,9 +22,8 @@ import type { Client } from "./types"
 
 interface ArchivedOpportunitiesSectionProps {
   archivedOpportunities: Client[]
-  /** Every deal here carries its amounts: the founder's answer. In anyone else's only the deals they created do, so a total
-      made here is theirs alone and says so (lib/deal-amounts.ts). A deal without its amount shows nothing in its place. */
-  allAmounts: boolean
+  /** The deals here are all of them: the founder's answer. Anyone else's are their own, and the line says so (lib/deal-amounts.ts). */
+  allDeals: boolean
   onRestoreOpportunity: (clientId: string) => void
   onOpportunityClick?: (client: Client) => void
   currentUserName?: string  // Default assignee filter to logged-in user
@@ -32,7 +31,7 @@ interface ArchivedOpportunitiesSectionProps {
 
 export function ArchivedOpportunitiesSection({
   archivedOpportunities,
-  allAmounts,
+  allDeals,
   onRestoreOpportunity,
   onOpportunityClick,
   currentUserName
@@ -106,13 +105,6 @@ export function ArchivedOpportunitiesSection({
     .filter(o => o.disposition === "closed_lost")
     .reduce((sum, o) => sum + (o.pitch_value || 0), 0)
 
-  // The founder's line counts every archived deal. Anyone else's adds up only the ones they created, which are the only
-  // ones whose amounts they were sent, and leaves out an outcome they have none in.
-  const totals = [
-    ...(allAmounts || wonRevenue > 0 ? [`${formatCurrency(wonRevenue, true)} won`] : []),
-    ...(allAmounts || lostRevenue > 0 ? [`${formatCurrency(lostRevenue, true)} lost`] : []),
-  ].join(" · ")
-
   if (archivedOpportunities.length === 0) {
     return null
   }
@@ -131,8 +123,7 @@ export function ArchivedOpportunitiesSection({
           <div className="text-left">
             <h3 className="text-sm font-medium text-neutral-900">Archived Opportunities</h3>
             <p className="text-xs text-neutral-500 tabular-nums">
-              {archivedOpportunities.length} archived
-              {totals && <> · {allAmounts ? "" : "your deals: "}{totals}</>}
+              {allDeals ? "" : "Your deals: "}{archivedOpportunities.length} archived · {formatCurrency(wonRevenue, true)} won · {formatCurrency(lostRevenue, true)} lost
             </p>
           </div>
         </div>
@@ -278,7 +269,7 @@ export function ArchivedOpportunitiesSection({
                                     {opportunity.brand}
                                   </span>
                                 )}
-                                {!!opportunity.pitch_value && opportunity.pitch_value > 0 && (
+                                {opportunity.pitch_value && opportunity.pitch_value > 0 && (
                                   <span className="inline-flex items-center gap-1 text-xs font-medium tabular-nums text-neutral-700">
                                     <DollarSign className="w-3 h-3 text-neutral-400" />
                                     {formatCurrency(opportunity.pitch_value, true)}

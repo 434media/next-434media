@@ -1191,6 +1191,38 @@ test("update_task: a security-check row takes next_owner and nothing else; a Pol
   await updateConnectorTask(taskDeps(db, { now: () => at(1) }), ME, upd("TSK-6", { priority: "high" }))
 })
 
+test("update_task: a deal that is not the caller's is a reference nobody has (TSK-179)", async () => {
+  const configured = process.env.ADMIN_FOUNDER_EMAIL
+  process.env.ADMIN_FOUNDER_EMAIL = ME.email
+  try {
+    const db = new MemoryAgentDb()
+    db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Call them", assigned_to: STAFF.assignee, status: "not_started" })
+    const deals = {
+      "OPP-1": { created_by: STAFF.email },
+      "OPP-2": { created_by: "someone.else@example.test", assigned_to_address: STAFF.email },
+      "OPP-3": { created_by: "someone.else@example.test", assigned_to: STAFF.assignee },
+      "OPP-4": {},
+    }
+    for (const [ref, owners] of Object.entries(deals)) db.col("crm_clients").set(ref, { ref, name: "Invented deal", is_opportunity: true, ...owners })
+    let s = 0
+    const link = (ref: string) => {
+      const t = at(++s)
+      return updateConnectorTask(taskDeps(db, { now: () => t }), STAFF, upd("TSK-1", { opportunity: ref }))
+    }
+    const refusal = async (ref: string) => link(ref).then(() => assert.fail(`${ref} was linked`), (e: WorkRefused) => ({ code: e.code, message: e.message.replace(ref, "OPP") }))
+    const unknown = await refusal("OPP-9999")
+    for (const ref of ["OPP-3", "OPP-4"]) assert.deepEqual(await refusal(ref), unknown, ref)
+    assert.equal(task(db, "t1").opportunity_id, undefined)
+    for (const ref of ["OPP-1", "OPP-2"]) {
+      await link(ref)
+      assert.equal(task(db, "t1").opportunity_id, ref)
+    }
+  } finally {
+    if (configured === undefined) delete process.env.ADMIN_FOUNDER_EMAIL
+    else process.env.ADMIN_FOUNDER_EMAIL = configured
+  }
+})
+
 test("update_task: a new description needs the hash of the text read whole; opportunity, web_links and brand", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Deal", assigned_to: "Marcos", status: "not_started", description: "Old text", client_id: "cX", client_name: "Acme" })

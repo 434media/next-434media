@@ -1,8 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getLeadById, appendLeadActivity } from "@/lib/firestore-leads"
-import { convertLeadToClient } from "@/lib/firestore-crm"
-import { dealForViewer } from "@/lib/deal-amounts"
+import { convertLeadToClient, type NewClient } from "@/lib/firestore-crm"
+import { clientForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf } from "@/lib/deal-owners"
 import { trackLeadConverted } from "@/lib/ga4-events"
 import type { ClientContact, ClientRecord, ClientStatus } from "@/types/crm-types"
 
@@ -82,7 +83,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       ? body.isOpportunity
       : lead.status === "engaged"
 
-  const newClient: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by"> = {
+  const newClient: NewClient = {
     name: lead.name || lead.email,
     company_name: lead.company || undefined,
     title: undefined,
@@ -150,5 +151,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     /* swallowed — analytics must not fail conversion */
   })
 
-  return NextResponse.json({ success: true, client: dealForViewer(createdClient, auth.session), lead: updatedLead })
+  // Whoever converted the lead is the deal's creator, so they are sent it back (lib/deal-owners.ts).
+  const client = clientForViewer(createdClient, dealViewerOf(auth.session)) ?? { id: createdClient.id }
+  return NextResponse.json({ success: true, client, lead: updatedLead })
 }

@@ -73,8 +73,6 @@ interface OpportunityDetailDrawerProps {
   open: boolean
   isEditing?: boolean  // true when editing existing opportunity, false when creating new
   isSaving: boolean
-  /** The server sent this deal's amount: to the founder and whoever created it (lib/deal-amounts.ts). */
-  amountSent: boolean
   existingClients: Client[]
   formData: OpportunityFormData
   onFormChange: (data: OpportunityFormData) => void
@@ -82,6 +80,8 @@ interface OpportunityDetailDrawerProps {
   onClose: () => void
   onArchive?: () => void  // Archive (recoverable) — shelve any opportunity off the board
   onDelete?: () => void   // Delete permanently — for removing QA/test records
+  /** Whether this person may hand the deal on or delete it: the founder and whoever created it (lib/deal-owners.ts). */
+  mayGive?: boolean
   /** Jump to the parent client's Customer 360 (only when the opp is linked). */
   onViewCustomer360?: (clientId: string) => void
   /** The opportunity's short reference (OPP-1045) and, if it was promoted, where it came from. Display only. */
@@ -98,7 +98,6 @@ export function OpportunityDetailDrawer({
   open,
   isEditing = false,
   isSaving,
-  amountSent,
   existingClients,
   formData,
   onFormChange,
@@ -106,6 +105,7 @@ export function OpportunityDetailDrawer({
   onClose,
   onArchive,
   onDelete,
+  mayGive = true,
   onViewCustomer360,
   recordRef,
   fromRef,
@@ -361,8 +361,7 @@ export function OpportunityDetailDrawer({
   // ones that just went dormant) — it's recoverable, so no need to gate it to
   // closed deals.
   const showArchive = isEditing && !!onArchive
-  const showPitchValue = amountSent || !isEditing
-  const showDelete = isEditing && !!onDelete
+  const showDelete = isEditing && !!onDelete && mayGive
 
   return (
     <DetailDrawer
@@ -815,26 +814,23 @@ export function OpportunityDetailDrawer({
                 </div>
               </div>
 
-              {/* Pitch Value & Follow-up Date. Whoever creates a deal types its amount and keeps the field afterwards, as
-                  the founder does; anyone else gets no field, since the server never sent them the stored amount. */}
-              <div className={`grid grid-cols-1 gap-3 ${showPitchValue ? "sm:grid-cols-2" : ""}`}>
-                {showPitchValue && (
-                  <div>
-                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">
-                      <span className="flex items-center gap-1.5">
-                        <DollarSign className="w-4 h-4 text-neutral-400" />
-                        Pitch Value
-                      </span>
-                    </label>
-                    <input
-                      type="number"
-                      value={formData.pitch_value}
-                      onChange={(e) => onFormChange({ ...formData, pitch_value: e.target.value })}
-                      className="w-full px-3 py-2 rounded-md bg-white border border-neutral-200/70 text-sm text-neutral-900 focus:outline-none focus:border-neutral-400"
-                      placeholder="e.g., 50000"
-                    />
-                  </div>
-                )}
+              {/* Pitch Value & Follow-up Date */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-sm font-medium text-neutral-700 mb-1.5">
+                    <span className="flex items-center gap-1.5">
+                      <DollarSign className="w-4 h-4 text-neutral-400" />
+                      Pitch Value
+                    </span>
+                  </label>
+                  <input
+                    type="number"
+                    value={formData.pitch_value}
+                    onChange={(e) => onFormChange({ ...formData, pitch_value: e.target.value })}
+                    className="w-full px-3 py-2 rounded-md bg-white border border-neutral-200/70 text-sm text-neutral-900 focus:outline-none focus:border-neutral-400"
+                    placeholder="e.g., 50000"
+                  />
+                </div>
                 <div>
                   <label className="block text-sm font-medium text-neutral-700 mb-1.5">
                     <span className="flex items-center gap-1.5">
@@ -854,6 +850,11 @@ export function OpportunityDetailDrawer({
               {/* Assigned To */}
               <div>
                 <label className="block text-sm font-medium text-neutral-700 mb-1.5">Assigned To</label>
+                {isEditing && !mayGive ? (
+                  <p className="px-3 py-2 rounded-md bg-neutral-50 border border-neutral-200/70 text-sm text-neutral-600">
+                    {formData.assigned_to || "Unassigned"}
+                  </p>
+                ) : (
                 <Combobox
                   ariaLabel="Assigned to"
                   searchable
@@ -867,6 +868,7 @@ export function OpportunityDetailDrawer({
                     ...teamMembers.map((m) => ({ value: m.name, label: m.name, sublabel: m.email || undefined })),
                   ]}
                 />
+                )}
               </div>
 
               {/* Disposition & DOC */}

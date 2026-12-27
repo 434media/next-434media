@@ -71,11 +71,10 @@ const PLAIN: Record<string, string> = {
   "core/people/[id] PATCH": EDIT,
   "crm GET": READ,
   "crm/assets GET": READ,
-  "crm/brand-goals GET": READ + "; the goals' progress goes to the deals permission alone (lib/deal-goals.ts, TSK-179)",
   "crm/builders GET": READ,
   "crm/clients GET": READ,
   "crm/clients POST": CREATE,
-  "crm/clients PUT": EDIT + "; a deal's amounts are left out of a save by anyone but the founder and its creator (lib/deal-amounts.ts, TSK-179)",
+  "crm/clients PUT": EDIT + "; a deal is not found for anyone it is not theirs, and what a save may change is clientSaveFor (lib/deal-amounts.ts, TSK-179)",
   "crm/clients/[id]/360 GET": READ,
   "crm/cohort-tasks GET": READ,
   "crm/cohort-tasks POST": CREATE,
@@ -174,7 +173,7 @@ const OWNERSHIP = [
   "crm/cohort-tasks DELETE",
 ]
 
-/** Full admins, and below them whoever created the deal, by sign-in address: never by name or assignment (TSK-179). */
+/** A deal is the founder's or its creator's to delete, by sign-in address: never by role, name or assignment (TSK-179). */
 const DEAL_CREATOR = ["crm/clients DELETE"]
 
 function files(dir: string, name: RegExp): string[] {
@@ -266,13 +265,13 @@ test("own-record handlers check ownership for anyone below full admin", () => {
   }
 })
 
-test("a deal's delete is a full admin's or its creator's, and never goes by name or assignment", () => {
+test("a deal's delete is the founder's or its creator's, a client's a full admin's, and neither goes by name or assignment", () => {
   const byKey = new Map(ALL.map((h) => [h.key, h]))
   for (const key of DEAL_CREATOR) {
     const h = byKey.get(key)
     assert.ok(h?.body, `${key}: not found`)
-    assert.match(h.body, /if \(!\(await hasFullAdmin\(authResult\.session\)\)\)/, key)
-    assert.match(h.body, /!deal\?\.is_opportunity \|\| !isDealCreator\(authResult\.session, deal\)/, key)
+    assert.match(h.body, /stored\.is_opportunity && !maySeeDeal\(viewer, stored\)/, key)
+    assert.match(h.body, /stored\.is_opportunity \? !mayGiveDeal\(viewer, stored\) : !\(await hasFullAdmin\(authResult\.session\)\)/, key)
     assert.doesNotMatch(h.body, /ownsRecord\(|assigned_to/, key)
   }
 })
@@ -304,6 +303,8 @@ const FOUNDER_ONLY = [
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
   "core/cleanup GET", "core/cleanup/[runId]/add POST", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST",
   "core/cleanup/add-plan POST", "core/cleanup/plan POST",
+  // A brand's yearly goal is the company's (TSK-179).
+  "crm/brand-goals GET", "crm/brand-goals PATCH",
   "engine/exam GET", "engine/exam POST",
   "finance GET", "finance/quickbooks/callback GET", "finance/quickbooks/connect GET",
   "finance/quickbooks/disconnect POST", "pilot-migration POST",

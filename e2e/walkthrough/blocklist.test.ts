@@ -64,7 +64,7 @@ const EXEMPT: Record<string, { methods: readonly string[]; why: string }> = {
     methods: ["PUT"],
     why:
       "Sends a GA4 event only when a deal moves to closed_won (lib/opportunity-won.ts). The Opportunities journey moves " +
-      "its deal to proposal and saves it with an amount the server must leave out; it wins no deal.",
+      "its deal to proposal, changes its amount and tries a hand-on it must be refused; it wins no deal.",
   },
   "/api/admin/leads/x": {
     methods: ["PATCH"],

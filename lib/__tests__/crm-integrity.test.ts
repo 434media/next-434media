@@ -121,7 +121,7 @@ test("M13: a client still referenced is refused, naming what points at it; an un
 
 test("M13: deleteClient checks every dependent before deleting, and the route answers 409 without cascading", () => {
   const del = body("lib/firestore-crm.ts", "export async function deleteClient")
-  assert.ok(del.indexOf("getClientDependents(id)") >= 0 && del.indexOf("getClientDependents(id)") < del.indexOf("deleteDocument("))
+  assert.ok(del.indexOf("getClientDependents(id, maySee)") >= 0 && del.indexOf("getClientDependents(id, maySee)") < del.indexOf("deleteDocument("))
   assert.match(del, /clientDeleteRefusal\(dependents\)\) return \{ deleted: false/)
   const deps = body("lib/firestore-crm.ts", "export async function getClientDependents")
   for (const needle of [

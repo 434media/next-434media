@@ -112,8 +112,10 @@ export interface ClientRecord extends BaseRecord {
   lifetime_value?: number
   monthly_retainer?: number
 
-  /** The sign-in address of whoever created the record (lib/deal-amounts.ts). The store stamps it; no save changes it. */
+  /** The sign-in address of whoever created the record (lib/deal-owners.ts). The store stamps it; no save changes it. */
   created_by?: string
+  /** On a deal, the sign-in address behind `assigned_to`, looked up by the store when the assignee is set. Never sent in. */
+  assigned_to_address?: string
   
   // Social
   instagram_handle?: string
@@ -169,8 +171,9 @@ export interface Opportunity extends BaseRecord {
   // Value
   value?: number
   currency?: string
-  /** Who created the deal: ClientRecord.created_by. */
+  /** Whose the deal is, as on ClientRecord. */
   created_by?: string
+  assigned_to_address?: string
   
   // Timeline
   expected_close_date?: string
@@ -1254,10 +1257,9 @@ export interface CRMDashboardStats {
   totalClients: number
   activeClients: number
   totalOpportunities: number
-  /** Over every deal for the founder, over their own for anyone else, absent when they have none (lib/deal-amounts.ts). */
-  pipelineValue?: number
+  pipelineValue: number
   closedWonCount: number
-  closedWonValue?: number
+  closedWonValue: number
   tasksToday: number
   tasksOverdue: number
   conversionRate: number
@@ -1269,5 +1271,5 @@ export interface PipelineColumn {
   label: string
   color: string
   opportunities: Opportunity[]
-  totalValue?: number
+  totalValue: number
 }

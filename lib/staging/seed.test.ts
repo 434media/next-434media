@@ -75,6 +75,13 @@ test("the walkthrough seed writes the same records on every run, so a second run
   assert.notDeepEqual(later, walk, "the dates follow the clock")
 })
 
+test("the CRM-only account's deal carries the address it is given, and no other deal carries one", () => {
+  const deals = (docs: SeedDoc[]) => docs.filter((d) => d.collection === "crm_clients" && d.data.is_opportunity === true)
+  const given = deals(buildWalkthroughSeed({ now: NOW, crmAddress: "walk.crm@example.com" }))
+  assert.deepEqual(given.filter((d) => "assigned_to_address" in d.data).map((d) => [d.id, d.data.assigned_to_address]), [["seed-walk-opp-discovery", "walk.crm@example.com"]])
+  assert.ok(deals(walk).every((d) => !("assigned_to_address" in d.data)))
+})
+
 test("the walkthrough accounts: one per role and one with none, names unique, no address or password in the code", () => {
   const roles = WALKTHROUGH_ACCOUNTS.map((a) => a.role)
   assert.deepEqual(roles, ["crm_super_admin", "full_admin", "crm_only", "intern", null])

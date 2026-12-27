@@ -14,9 +14,9 @@ export interface DashboardStats {
   totalClients: number
   activeClients: number
   totalOpportunities: number
-  pipelineValue?: number
+  pipelineValue: number
   closedWonCount: number
-  closedWonValue?: number
+  closedWonValue: number
   closedLostRevenue: number
   tasksToday: number
   tasksOverdue: number
@@ -41,7 +41,7 @@ export interface PipelineColumn {
   label: string
   color: string
   opportunities: Opportunity[]
-  totalValue?: number
+  totalValue: number
 }
 
 export interface Opportunity {
@@ -109,6 +109,8 @@ export interface Client {
   zip_code?: string
   lead_source?: string
   assigned_to?: string
+  /** Who created the record, by sign-in address. The server writes it; the page only reads it (lib/deal-owners.ts). */
+  created_by?: string
   lifetime_value?: number
   monthly_retainer?: number
   pitch_value?: number  // Value pitched to this client
@@ -164,9 +166,6 @@ export interface BrandGoal {
   description: string
   // Optional: array of brands that share this goal (for combined tracking)
   includedBrands?: Brand[]
-  /** Sent to holders of the deals permission only (lib/deal-goals.ts): the whole percent of the goal won this year, and
-      what the reader's own deals won, left out when they won none. */
-  progress?: { percent_won: number; own_won?: number }
 }
 
 // Helper to check if a brand belongs to the 434 Media group (parent company).

@@ -1,5 +1,6 @@
-// What counts towards a brand's yearly goal. Pure, so it is tested (lib/__tests__/brand-goals.test.ts). The founder's page
-// adds up the deals it holds with these; anyone else's progress is worked out on the server (lib/deal-goals.ts).
+// What counts towards a brand's yearly goal. Pure, so it is tested (lib/__tests__/brand-goals.test.ts). The goals are the
+// founder's alone, and his page adds up the deals it holds with these. A person's own goal will count its wins the same way
+// (`isWinThisYear`), over the deals that are theirs (lib/deal-owners.ts `isTheirDeal`).
 //
 // A goal is a yearly target, so only this year's wins count towards it. Both goal cards (the Pipeline tab's bar and the
 // Dashboard's) used to add up every win ever recorded. A win is dated by when it was archived, else by its last update:

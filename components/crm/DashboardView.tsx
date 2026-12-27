@@ -23,7 +23,6 @@ import type {
   Task,
   Disposition,
   Brand,
-  BrandGoal,
   CurrentUser,
 } from "./types"
 import { useBrandGoals } from "@/hooks/useBrandGoals"
@@ -34,9 +33,8 @@ interface DashboardViewProps {
   pipeline: PipelineColumn[]
   clients: Client[]
   tasks: Task[]
-  /** Every deal here carries its amounts: the founder's answer. In anyone else's only the deals they created do, so a total
-      made here is theirs alone and says so (lib/deal-amounts.ts). A deal without its amount shows nothing in its place. */
-  allAmounts: boolean
+  /** The deals here are all of them: the founder's answer (lib/deal-amounts.ts). The brand goals are his alone. */
+  allDeals: boolean
   onViewChange: (view: ViewMode) => void
   onShowClientForm: () => void
   onClientClick: (client: Client) => void
@@ -197,9 +195,8 @@ function ActiveOpportunitiesList({
   )
 }
 
-// Platform Goals Progress: this year's wins against each brand's yearly goal (opportunity clients only). The founder's is
-// made here from the deals, all of which carry their amounts. A holder of the deals permission is sent each goal's
-// progress by the server (lib/deal-goals.ts) and sees the percent and their own wins. For anyone else it is not drawn.
+// Platform Goals Progress: this year's wins against each brand's yearly goal (opportunity clients only). A brand's goal is
+// the company's, not a person's, so it is drawn for the founder alone (TSK-179) and its route answers nobody else.
 // Display order for the Platform Goals list. Brands not listed fall to the end.
 const PLATFORM_GOAL_ORDER = ["434 Media", "Digital Canvas", "TXMX Boxing", "Vemos Vamos", "DEVSA"]
 const platformGoalRank = (brand: string) => {
@@ -207,7 +204,8 @@ const platformGoalRank = (brand: string) => {
   return i === -1 ? PLATFORM_GOAL_ORDER.length : i
 }
 
-function PlatformGoalsProgress({ clients, goals: brandGoals, allAmounts }: { clients: Client[]; goals: BrandGoal[]; allAmounts: boolean }) {
+function PlatformGoalsProgress({ clients }: { clients: Client[] }) {
+  const { goals: brandGoals } = useBrandGoals()
   const orderedGoals = [...brandGoals].sort((a, b) => platformGoalRank(a.brand) - platformGoalRank(b.brand))
   return (
     <div className="bg-white rounded-xl border border-neutral-200 shadow-sm overflow-hidden">
@@ -222,12 +220,11 @@ function PlatformGoalsProgress({ clients, goals: brandGoals, allAmounts }: { cli
       <div className="p-4 space-y-4">
         {orderedGoals.map((goal) => {
           const brandClients = clients.filter(c => matchesBrandGoal(c.brand, goal) && c.is_opportunity)
-          const wonRevenue = allAmounts ? wonThisYear(clients, goal) : goal.progress?.own_won
+          const wonRevenue = wonThisYear(clients, goal)
           const pipelineValue = brandClients
             .filter(c => !c.is_archived && c.disposition !== "closed_won" && c.disposition !== "closed_lost")
             .reduce((sum, c) => sum + (c.pitch_value || 0), 0)
-          const progress = allAmounts ? goalPercent(wonRevenue ?? 0, goal.annualGoal) : goal.progress?.percent_won
-          if (progress === undefined) return null
+          const progress = goalPercent(wonRevenue, goal.annualGoal)
 
           const displayName = goal.includedBrands && goal.includedBrands.length > 1
             ? `${goal.brand} / ${goal.includedBrands.filter(b => b !== goal.brand).join(", ")}`
@@ -241,16 +238,10 @@ function PlatformGoalsProgress({ clients, goals: brandGoals, allAmounts }: { cli
                   <span className="text-sm font-medium text-neutral-900">{displayName}</span>
                 </div>
                 <div className="text-right">
-                  {allAmounts ? (
-                    <>
-                      <span className="text-sm font-semibold" style={{ color: goal.color }}>
-                        {formatCurrency(wonRevenue ?? 0, true)}
-                      </span>
-                      <span className="text-xs text-neutral-400"> / {formatCurrency(goal.annualGoal, true)}</span>
-                    </>
-                  ) : (
-                    <span className="text-xs text-neutral-500">Goal {formatCurrency(goal.annualGoal, true)}</span>
-                  )}
+                  <span className="text-sm font-semibold" style={{ color: goal.color }}>
+                    {formatCurrency(wonRevenue, true)}
+                  </span>
+                  <span className="text-xs text-neutral-400"> / {formatCurrency(goal.annualGoal, true)}</span>
                 </div>
               </div>
               <div className="h-2 rounded-full bg-neutral-100 overflow-hidden">
@@ -261,9 +252,7 @@ function PlatformGoalsProgress({ clients, goals: brandGoals, allAmounts }: { cli
               </div>
               <div className="flex items-center justify-between text-xs text-neutral-500">
                 <span>{Math.round(progress)}% of goal won this year</span>
-                {allAmounts
-                  ? <span>{formatCurrency(pipelineValue, true)} in pipeline</span>
-                  : wonRevenue !== undefined && <span>{formatCurrency(wonRevenue, true)} from your deals</span>}
+                <span>{formatCurrency(pipelineValue, true)} in pipeline</span>
               </div>
             </div>
           )
@@ -341,7 +330,7 @@ export function DashboardView({
   pipeline,
   clients,
   tasks,
-  allAmounts,
+  allDeals,
   onViewChange,
   onShowClientForm,
   onClientClick,
@@ -349,8 +338,6 @@ export function DashboardView({
   onTaskClick,
   currentUser,
 }: DashboardViewProps) {
-  const { goals } = useBrandGoals()
-  const showGoals = allAmounts || goals.some((goal) => goal.progress)
   // Funnel scoreboard data — same source as /admin/kpis so numbers align.
   const [funnel, setFunnel] = useState<FunnelKpis | null>(null)
   useEffect(() => {
@@ -380,7 +367,7 @@ export function DashboardView({
       {funnel && <FunnelScoreboard kpis={funnel} />}
 
       {/* Main Content Grid - 70/30 split on desktop */}
-      <div className={`grid grid-cols-1 gap-6 ${showGoals ? "lg:grid-cols-[2fr_1fr]" : ""}`}>
+      <div className={`grid grid-cols-1 gap-6 ${allDeals ? "lg:grid-cols-[2fr_1fr]" : ""}`}>
         {/* Left Column - Primary content (70%) */}
         <div className="space-y-6">
           {/* Unified follow-up queue — leads + opportunities + sequence sends. */}
@@ -396,9 +383,9 @@ export function DashboardView({
         </div>
 
         {/* Right Column */}
-        {showGoals && (
+        {allDeals && (
           <div className="space-y-6">
-            <PlatformGoalsProgress clients={clients} goals={goals} allAmounts={allAmounts} />
+            <PlatformGoalsProgress clients={clients} />
           </div>
         )}
       </div>

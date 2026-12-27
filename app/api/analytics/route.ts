@@ -20,6 +20,7 @@ import { getCoreWebVitals, type CruxFormFactor } from "@/lib/crux"
 import { validateAnalyticsConfig, getConfigurationStatus } from "@/lib/analytics-config"
 import { getSession, requireAdmin } from "@/lib/auth"
 import { analyticsEventsForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf } from "@/lib/deal-owners"
 import { pctChange } from "@/types/analytics"
 
 // Helper function to convert relative dates to YYYY-MM-DD format
@@ -268,14 +269,14 @@ export async function GET(request: NextRequest) {
       case "events":
       case "top-events": {
         const events = await getTopEvents(startDate, endDate, propertyId)
-        // The won event's value is the sum of the won deals' amounts: the founder's alone (lib/deal-amounts.ts, TSK-179).
-        return NextResponse.json(analyticsEventsForViewer(events, session))
+        // The won event counts every won deal and what they are worth: the founder's alone (lib/deal-amounts.ts, TSK-179).
+        return NextResponse.json(analyticsEventsForViewer(events, dealViewerOf(session)))
       }
 
       case "conversions":
       case "key-events": {
         const conversions = await getConversionsData(startDate, endDate, propertyId)
-        return NextResponse.json(analyticsEventsForViewer(conversions, session))
+        return NextResponse.json(analyticsEventsForViewer(conversions, dealViewerOf(session)))
       }
 
       case "portfolio":

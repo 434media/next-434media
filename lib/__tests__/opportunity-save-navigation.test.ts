@@ -55,8 +55,9 @@ function mockModule(path: string, exports: unknown) {
 let params = new URLSearchParams()
 const replacements: string[] = []
 const router = { replace: (url: string) => { replacements.push(url) }, push: (url: string) => { replacements.push(url) } }
-let drawer!: { open: boolean; amountSent: boolean; formData: OpportunityFormData; onSave: () => Promise<unknown>; onClose: () => void; onFormChange: (f: OpportunityFormData) => void }
+let drawer!: { open: boolean; mayGive: boolean; formData: OpportunityFormData; onSave: () => Promise<unknown>; onClose: () => void; onFormChange: (f: OpportunityFormData) => void }
 let toast: Toast | null = null
+let board!: { assigneeFilter: string; currentUserName?: string; onAssigneeFilterChange: (name: string) => void }
 const nothing = () => null
 mockModule("next/navigation", { useSearchParams: () => params, useRouter: () => router, usePathname: () => "/admin/opportunities" })
 mockModule("../../components/AdminRoleGuard", { AdminRoleGuard: ({ children }: { children: ReactNode }) => children })
@@ -65,7 +66,7 @@ mockModule("../../components/crm", {
   Toast: (props: { toast: Toast | null }) => { toast = props.toast; return null },
   DashboardView: nothing,
   PipelineView: nothing,
-  OpportunitiesKanbanView: nothing,
+  OpportunitiesKanbanView: (props: typeof board) => { board = props; return null },
   ClientsView: nothing,
   TasksView: nothing,
   ClientDetailDrawer: nothing,
@@ -167,11 +168,12 @@ test("a failed save keeps the drawer open and shows the server's error", async (
   assert.ok(!replacements.some((u) => !u.includes("openOpportunity=deal-1")), "the deep link stays")
 })
 
-test("a follow-up card links to its exact opportunity, whoever owns it", async () => {
+test("a follow-up card links to its exact opportunity, whatever name it is assigned to", async () => {
+  process.env.ADMIN_FOUNDER_EMAIL = "founder@example.com"
   mockModule("../../lib/auth", { getSession: async () => ({ email: "me@example.com" }), isAuthorizedAdmin: () => true })
   mockModule("../../lib/firestore-leads", { getLeads: async () => [] })
   const today = new Date().toISOString().split("T")[0]
-  mockModule("../../lib/firestore-crm", { getClients: async () => [{ ...deal("proposal"), next_followup_date: today }] })
+  mockModule("../../lib/firestore-crm", { getClients: async () => [{ ...deal("proposal"), created_by: "me@example.com", next_followup_date: today }] })
   const { GET } = load("../../app/api/admin/followups/route") as { GET: () => Promise<Response> }
   const body = await (await GET()).json() as { items: Array<{ type: string; href: string }> }
   const item = body.items.find((i) => i.type === "opportunity")
@@ -262,28 +264,48 @@ test("a RESOURCE_EXHAUSTED read shows the quota warning; another failure says da
   }
 })
 
-test("the deal form offers the amount for the deal that carries one, not for the page as a whole (TSK-179)", async () => {
-  const listed = (list: Record<string, unknown>[]) => {
+test("the deal form offers the hand-on and the delete to the deal's creator and the founder, not to its assignee (TSK-179)", async () => {
+  // The server sends a person the deals that are theirs, each with who created it, and says whether they are all there are.
+  const listed = (amounts_scope: string) => {
     globalThis.fetch = async (input) => {
       const url = String(input)
-      if (url.startsWith("/api/admin/crm/clients")) return response({ clients: list, amounts_scope: "own" })
-      if (url === "/api/auth/session") return response({ user: { email: "me@example.com", name: "Me" } })
+      if (url.startsWith("/api/admin/crm/clients")) return response({ clients: [{ ...deal("proposal"), id: "deal-mine", created_by: "me@example.com" }, { ...deal("proposal"), id: "deal-assigned", created_by: "someone.else@example.com" }, { ...deal("proposal"), id: "deal-older" }], amounts_scope })
+      if (url === "/api/auth/session") return response({ user: { email: "Me@example.com", name: "Me" } })
       if (url === "/api/admin/team-members") return response({ success: true, data: [] })
       if (url === "/api/admin/crm") return response({ stats: {}, pipeline: [] })
       if (url.startsWith("/api/admin/crm/tasks")) return response({ tasks: [] })
       return response({})
     }
   }
-  // The server sends a deal's amount, 0 included, to whoever created it, and leaves the field out of anyone else's.
-  const mine = { ...deal("proposal"), id: "deal-mine", pitch_value: 0 }
-  const theirs = { ...deal("proposal"), id: "deal-theirs" }
-  for (const [id, sent] of [["deal-mine", true], ["deal-theirs", false]] as const) {
-    listed([mine, theirs])
+  for (const [id, scope, gives] of [["deal-mine", "own", true], ["deal-assigned", "own", false], ["deal-older", "own", false], ["deal-assigned", "all", true], ["deal-older", "all", true]] as const) {
+    listed(scope)
     params = new URLSearchParams(`tab=pipeline&openOpportunity=${id}`)
     const root = await mount()
-    assert.equal(drawer.open, true, id)
-    assert.equal(drawer.formData.existing_company_id, id)
-    assert.equal(drawer.amountSent, sent, id)
+    assert.deepEqual([drawer.open, drawer.formData.existing_company_id, drawer.mayGive], [true, id, gives], `${id}, ${scope}`)
+    await act(async () => root.unmount())
+    roots.splice(roots.indexOf(root), 1)
+  }
+})
+
+test("the board opens on every deal a person was sent, and on the founder's own cards for him (TSK-179)", async () => {
+  // One they created may be assigned to somebody else: opening on their own name would hide it, and shrink "your deals".
+  for (const [scope, opensOn] of [["own", "all"], ["all", "Me Myself"]] as const) {
+    globalThis.fetch = async (input) => {
+      const url = String(input)
+      if (url.startsWith("/api/admin/crm/clients")) return response({ clients: [deal("proposal")], amounts_scope: scope })
+      if (url === "/api/auth/session") return response({ user: { email: "me@example.com", name: "Me" } })
+      if (url === "/api/admin/team-members") return response({ success: true, data: [{ email: "Me@example.com", name: "Me Myself", isActive: true }] })
+      if (url === "/api/admin/crm") return response({ stats: {}, pipeline: [] })
+      if (url.startsWith("/api/admin/crm/tasks")) return response({ tasks: [] })
+      return response({})
+    }
+    params = new URLSearchParams("tab=pipeline")
+    const root = await mount()
+    assert.deepEqual([board.assigneeFilter, board.currentUserName], [opensOn, scope === "all" ? opensOn : undefined], scope)
+    await act(async () => board.onAssigneeFilterChange("Someone Else"))
+    assert.equal(board.assigneeFilter, "Someone Else", "a filter picked by hand stays")
+    await act(async () => board.onAssigneeFilterChange("all"))
+    assert.equal(board.assigneeFilter, "all")
     await act(async () => root.unmount())
     roots.splice(roots.indexOf(root), 1)
   }

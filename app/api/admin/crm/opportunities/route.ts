@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
-import { amountsScope, dealForViewer, dealsForViewer, pipelineForViewer } from "@/lib/deal-amounts"
+import { amountsScope, dealsForViewer, pipelineForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf, maySeeDeal } from "@/lib/deal-owners"
 import {
   getOpportunities,
   getOpportunityById,
@@ -29,8 +30,8 @@ async function requireAdmin() {
   return { session }
 }
 
-// GET - Fetch opportunities with optional filters. A deal's value reaches the founder and whoever created it, and a
-// column's total for anyone but the founder is made from their own deals alone (lib/deal-amounts.ts, TSK-179).
+// GET - Fetch opportunities with optional filters. Each person is sent the deals they created or are assigned, with a
+// column's total made from those, and the founder every deal (lib/deal-owners.ts, TSK-179).
 export async function GET(request: NextRequest) {
   try {
     const authResult = await requireAdmin()
@@ -41,7 +42,7 @@ export async function GET(request: NextRequest) {
       )
     }
 
-    const { session } = authResult
+    const viewer = dealViewerOf(authResult.session)
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")
     const stage = searchParams.get("stage") as OpportunityStage | null
@@ -51,36 +52,36 @@ export async function GET(request: NextRequest) {
     // Get single opportunity by ID
     if (id) {
       const opportunity = await getOpportunityById(id)
-      if (!opportunity) {
+      if (!opportunity || !maySeeDeal(viewer, opportunity)) {
         return NextResponse.json(
           { error: "Opportunity not found" },
           { status: 404 }
         )
       }
-      return NextResponse.json({ success: true, opportunity: dealForViewer(opportunity, session) })
+      return NextResponse.json({ success: true, opportunity })
     }
 
     // Get pipeline view
     if (view === "pipeline") {
       const pipeline = await getPipelineView()
-      return NextResponse.json({ success: true, pipeline: pipelineForViewer(pipeline, session), amounts_scope: amountsScope(session) })
+      return NextResponse.json({ success: true, pipeline: pipelineForViewer(pipeline, viewer), amounts_scope: amountsScope(viewer) })
     }
 
     // Get opportunities by stage
     if (stage) {
       const opportunities = await getOpportunitiesByStage(stage)
-      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
+      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, viewer) })
     }
 
     // Get opportunities by client
     if (clientId) {
       const opportunities = await getOpportunitiesByClient(clientId)
-      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
+      return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, viewer) })
     }
 
     // Get all opportunities
     const opportunities = await getOpportunities()
-    return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, session) })
+    return NextResponse.json({ success: true, opportunities: dealsForViewer(opportunities, viewer) })
   } catch (error) {
     console.error("Error fetching opportunities:", error)
     return NextResponse.json(

@@ -1,16 +1,17 @@
 /**
- * Offline. What a deal is worth is sent to the founder and to whoever created the deal, and to nobody else (TSK-179;
- * founder, 2026-12-27: "Similar to tasks, if someone creates the item, they should have full view and ownership of the
- * item they created."; lib/deal-amounts.ts).
+ * Offline. A deal reaches the founder, whoever created it and whoever it is assigned to, whole, and for anyone else it is
+ * not there (TSK-179; founder, 2026-12-27: "any person with the sales/opp/deal making role, should see the value of their
+ * deals", and a salesperson sees "only the deals they they have created or assigned to them"; lib/deal-owners.ts,
+ * lib/deal-amounts.ts).
  *
- * Every route that answers with a deal, or with a figure made from deals, is called here as the founder, a super admin who
- * is not the founder, a full admin, crm_only, an intern, and someone signed in under the founder's address without a
- * verified email. Three of them created records of their own. The other records lay traps: one with no creator, assigned
- * to crm_only by address; one whose creator is a display name; one the founder created. The raw answer is searched for
- * every figure and for every sum the deals could make, and what it holds must be exactly what that person may see. The
- * routes, the CRM reads, the 30-second list cache and the guard are the real ones, over an in-memory Firestore; only the
- * session and the outside services are replaced. Then: writes, the creator's stamp and the delete, the shared cache, the
- * stored digest, the emails, Ask and the pages. Every name, address and figure is invented.
+ * Every route that answers with a deal, or with a figure or a count made from deals, is called here as the founder, a
+ * deal's creator, its assignee, and people it does not concern: a super admin who is not the founder, a full admin, an
+ * intern, and someone signed in under the founder's address without a verified email. Some deals lay traps: an assignee
+ * stored by name alone, a name where an address belongs, no creator, the founder's own. The raw answer is searched for
+ * every deal's id, title and reference, for every figure and for every sum the deals could make, and what it holds must be
+ * exactly what that person may see. The routes, the CRM reads, the 30-second list cache and the guard are the real ones,
+ * over an in-memory Firestore; only the session and the outside services are replaced. Then: writes, the two owners'
+ * addresses, the delete, the shared cache, the emails, Ask and the pages. Every name, address and figure is invented.
  */
 import { beforeEach, test } from "node:test"
 import assert from "node:assert/strict"
@@ -21,12 +22,10 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { NextRequest } from "next/server"
 import type { User } from "../session-cookie"
-import type { BrandGoal } from "../../components/crm/types"
 import { installMemoryFirestore, type MemoryFirestore } from "./helpers/memory-firestore"
 
 process.env.ADMIN_FOUNDER_EMAIL = "founder@example.test"
 process.env.CRON_SECRET = "test-only"
-process.env.STALE_OPP_ALERT_RECIPIENT = "team@example.test"
 
 const load = createRequire(__filename)
 const world = installMemoryFirestore(load)
@@ -41,29 +40,38 @@ const person = (name: string, role: User["role"], emailVerified = true): User =>
 const FOUNDER = person("founder", "crm_super_admin")
 const SUPER = person("super", "crm_super_admin")
 const FULL = person("full", "full_admin")
-const CRM_ONLY = person("crm", "crm_only")
+const CREATOR = person("creator", "crm_only")
+const ASSIGNEE = person("assignee", "crm_only")
 const INTERN = person("intern", "intern")
 const UNVERIFIED = person("founder", "crm_super_admin", false)
 /** Everyone but the founder. The first is the reason the rule is an identity and not a role. */
 const OTHERS: Record<string, User> = {
   "a super admin who is not the founder": SUPER,
   "a full admin": FULL,
-  crm_only: CRM_ONLY,
+  "the creator": CREATOR,
+  "the assignee": ASSIGNEE,
   "an intern": INTERN,
   "the founder's address, unverified": UNVERIFIED,
 }
 const EVERYONE: Record<string, User> = { ...OTHERS, "the founder": FOUNDER }
+/** The roster an assignee's name is looked up in: the people above, two by one name, one who left. */
+const ROSTER = [...[FOUNDER, SUPER, FULL, CREATOR, ASSIGNEE, INTERN].map(({ email, name, role }) => ({ email, name, role, isActive: true })),
+  { email: "twin.one@example.test", name: "Invented twin", role: "crm_only", isActive: true },
+  { email: "twin.two@example.test", name: "Invented Twin", role: "crm_only", isActive: true },
+  { email: "gone@example.test", name: "Invented gone", role: "crm_only", isActive: false },
+]
 
 let viewer: User | null = null
-/** Who holds the deals permission. How it is read from the roster is lib/__tests__/deal-goals.test.ts. */
-const dealMakers = new Set<string>()
 const signedIn = async () => (viewer ? { session: viewer } : { error: "Unauthorized", status: 401 })
 mockModule("../auth", {
+  __esModule: true,
   getSession: async () => viewer,
+  getSessionWithExpiry: async () => (viewer ? { user: viewer, expiresAt: 0 } : null),
+  setSession: async (user: User) => void (viewer = user),
+  withProfileChanges: (user: User, changes: Partial<User>) => ({ ...user, ...changes }),
   isAuthorizedAdmin: () => true,
   hasFullAdmin: async (s: User) => s.role === "full_admin" || s.role === "crm_super_admin",
   canAccessSection: () => true,
-  canMakeDeals: async (email: string) => dealMakers.has(email),
   requireAdmin: signedIn,
   requireFullAdmin: signedIn,
   requireSuperAdmin: signedIn,
@@ -72,7 +80,6 @@ mockModule("../founder-rows-server", { taskViewerOf: async () => ({ founder: fal
 
 // ── The invented deals ────────────────────────────────────────────────────────────────────────────────────────────
 
-// canon: invented figure, on every line of this table
 const OPEN = { pitch: 48123, retainer: 24171, lifetime: 96311 } // canon: invented figure
 const SECOND = { pitch: 21407, retainer: 0, lifetime: 0 } // canon: invented figure
 const WON = { pitch: 71904, retainer: 13117, lifetime: 88207 } // canon: invented figure
@@ -80,58 +87,62 @@ const OLDER = { pitch: 35507, retainer: 17093, lifetime: 64019 } // canon: inven
 const NAMED = { pitch: 52961, retainer: 0, lifetime: 0 } // canon: invented figure
 const FOUNDERS = { pitch: 83219, retainer: 0, lifetime: 0 } // canon: invented figure
 const ACCOUNT = { pitch: 0, retainer: 11939, lifetime: 77743 } // canon: invented figure
+const SECOND_ACCOUNT = { pitch: 0, retainer: 14143, lifetime: 0 } // canon: invented figure
 
 const daysFromNow = (n: number) => new Date(Date.now() + n * 86_400_000).toISOString()
 const AT = daysFromNow(-3)
-const DANA = { name: "Dana Example", company_name: "Example Works", email: "dana@example.test" }
-const LEE = { name: "Lee Example", company_name: "Sample Museum", email: "lee@example.test" }
-const DEAL = { status: "prospect", brand: "434 Media", is_opportunity: true }
-const DEALS: Record<string, Record<string, unknown>> = {
-  // The account the intern created, with other people's deals under it.
+const DEAL = { status: "prospect", brand: "434 Media", is_opportunity: true, source: "instagram", next_followup_date: daysFromNow(-10).slice(0, 10) }
+const UNDER = { client_id: "client-1", company_name: "Example Works" }
+const HARBOR = { company_name: "Harbor Trust" }
+const RECORDS: Record<string, Record<string, unknown>> = {
+  // An account everyone sees. The intern created it, so its amounts are theirs and the founder's.
   "client-1": {
-    ...DANA, status: "active", is_opportunity: false, source: "instagram", created_by: "intern@example.test", assigned_to: "Invented crm",
+    name: "Dana Example", company_name: "Example Works", email: "dana@example.test", status: "active", is_opportunity: false, source: "instagram", created_by: "intern@example.test", assigned_to: "Invented creator",
     monthly_retainer: ACCOUNT.retainer, lifetime_value: ACCOUNT.lifetime,
   },
+  // An account with no creator on record: its amounts are the founder's, whoever it is assigned to.
+  "client-2": { name: "Lee Example", company_name: "Sample Museum", email: "lee@example.test", status: "active", is_opportunity: false, source: "instagram", assigned_to: "Invented assignee", monthly_retainer: SECOND_ACCOUNT.retainer },
   "deal-open": {
-    ...DANA, ...DEAL, title: "Spring film", ref: "OPP-1001", source: "instagram", client_id: "client-1", disposition: "proposal",
-    created_by: "crm@example.test", assigned_to: "Invented intern", next_followup_date: daysFromNow(-10).slice(0, 10),
+    ...DEAL, ...UNDER, title: "Spring film", ref: "OPP-1001", disposition: "proposal", created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test",
     pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime,
   },
-  // The same creator, stored with other spacing and capitals.
-  "deal-second": { ...DANA, ...DEAL, title: "Summer film", ref: "OPP-1002", client_id: "client-1", disposition: "discovery", created_by: " CRM@Example.test ", assigned_to: "Invented full", pitch_value: SECOND.pitch },
+  // The same creator, stored with other spacing and capitals. Assigned by name alone, before the address was kept.
+  "deal-second": { ...DEAL, ...UNDER, title: "Summer film", ref: "OPP-1002", disposition: "discovery", created_by: " CREATOR@Example.test ", assigned_to: "Invented full", pitch_value: SECOND.pitch },
   "deal-won": {
-    ...DANA, ...DEAL, title: "Autumn film", ref: "OPP-1003", client_id: "client-1", disposition: "closed_won", created_by: "full@example.test", assigned_to: "Invented crm",
+    ...DEAL, ...UNDER, title: "Autumn film", ref: "OPP-1003", disposition: "closed_won", created_by: "full@example.test", assigned_to: "Invented assignee", assigned_to_address: " Assignee@example.test",
     pitch_value: WON.pitch, monthly_retainer: WON.retainer, lifetime_value: WON.lifetime,
   },
-  // No creator on record, and assigned to crm_only by address. Stored under the names an old import used, which
+  // No creator, and an assignee by name alone. Its amounts are under the names an old import used, which
   // normalizeClientData still reads.
   "deal-older": {
-    ...LEE, ...DEAL, title: "Museum film", ref: "OPP-1004", disposition: "discovery", assigned_to: "crm@example.test",
+    ...DEAL, ...HARBOR, title: "Museum film", ref: "OPP-1004", disposition: "discovery", assigned_to: "Invented creator",
     deal_value: OLDER.pitch, "Monthly Retainer": OLDER.retainer, ltv: OLDER.lifetime,
   },
-  // A display name where an address belongs. Names are edited and shared, so it matches nobody.
-  "deal-named": { ...LEE, ...DEAL, title: "Harbor film", ref: "OPP-1005", disposition: "discovery", created_by: "Invented crm", assigned_to: "Invented crm", pitch_value: NAMED.pitch },
+  // Names where addresses belong. Names are edited and shared, so they match nobody.
+  "deal-named": { ...DEAL, ...HARBOR, title: "Harbor film", ref: "OPP-1005", disposition: "discovery", created_by: "Invented creator", assigned_to: "Invented assignee", assigned_to_address: "Invented assignee", pitch_value: NAMED.pitch },
   // The founder's own. A session under his address without a verified email does not open it.
-  "deal-founders": { ...LEE, ...DEAL, title: "Winter film", ref: "OPP-1006", disposition: "proposal", created_by: "founder@example.test", assigned_to: "Invented super", pitch_value: FOUNDERS.pitch },
+  "deal-founders": { ...DEAL, ...HARBOR, title: "Winter film", ref: "OPP-1006", disposition: "proposal", created_by: "founder@example.test", assigned_to: "Invented super", pitch_value: FOUNDERS.pitch },
 }
 const AMOUNTS: Record<string, { pitch: number; retainer: number; lifetime: number }> = {
-  "client-1": ACCOUNT, "deal-open": OPEN, "deal-second": SECOND, "deal-won": WON, "deal-older": OLDER, "deal-named": NAMED, "deal-founders": FOUNDERS,
+  "client-1": ACCOUNT, "client-2": SECOND_ACCOUNT, "deal-open": OPEN, "deal-second": SECOND, "deal-won": WON, "deal-older": OLDER, "deal-named": NAMED, "deal-founders": FOUNDERS,
 }
-const IDS = Object.keys(DEALS)
-const OPPORTUNITIES = IDS.filter((id) => id !== "client-1")
-/** The records whose amounts each person may see: what they created, and everything for the founder. */
-const CREATED = new Map<User, string[]>([[FOUNDER, IDS], [CRM_ONLY, ["deal-open", "deal-second"]], [FULL, ["deal-won"]], [INTERN, ["client-1"]]])
-const visibleTo = (who: User) => CREATED.get(who) ?? []
+const DEALS = Object.keys(RECORDS).filter((id) => id.startsWith("deal-"))
+const ACCOUNTS = Object.keys(RECORDS).filter((id) => id.startsWith("client-"))
+/** The deals each person may see, and the accounts whose amounts they may. Everyone not named: none. */
+const THEIRS = new Map<User, string[]>([[FOUNDER, DEALS], [CREATOR, ["deal-open", "deal-second"]], [ASSIGNEE, ["deal-open", "deal-won"]], [FULL, ["deal-won"]]])
+const THEIR_ACCOUNTS = new Map<User, string[]>([[FOUNDER, ACCOUNTS], [INTERN, ["client-1"]]])
+const dealsOf = (who: User, among: string[] = DEALS) => among.filter((id) => THEIRS.get(who)?.includes(id))
+const notTheirs = (who: User) => DEALS.filter((id) => !THEIRS.get(who)?.includes(id))
 
 let db: MemoryFirestore
 const stored = (id: string) => db.all("crm_clients").get(id) as Record<string, unknown>
 const crm = () => load("../firestore-crm") as typeof import("../firestore-crm")
 beforeEach(() => {
   db = world.reset()
-  for (const [id, deal] of Object.entries(DEALS)) db.docs.set(`crm_clients/${id}`, { ...deal, created_at: AT, updated_at: AT })
+  for (const [id, record] of Object.entries(RECORDS)) db.docs.set(`crm_clients/${id}`, { ...record, created_at: AT, updated_at: AT })
+  ROSTER.forEach((member, i) => db.docs.set(`crm_team_members/member-${i}`, member))
   crm().invalidateCache()
   viewer = null
-  dealMakers.clear()
   wonEvents.length = 0
   sent.length = 0
 })
@@ -139,21 +150,20 @@ beforeEach(() => {
 // ── Outside services, replaced ────────────────────────────────────────────────────────────────────────────────────
 
 const wonEvents: { value: number }[] = []
-const sent: Record<string, unknown>[] = []
+const sent: { to: string; subject: string; html: string; text: string }[] = []
 mockModule("../ga4-events", { trackOpportunityWon: async (e: { value: number }) => void wonEvents.push(e), trackLeadConverted: async () => {} })
-mockModule("../resend", { getResend: () => ({ emails: { send: async (m: Record<string, unknown>) => (sent.push(m), { data: { id: "email-1" }, error: null }) } }), DEFAULT_FROM: "434 <x@example.test>", assertVerifiedSender: () => {} })
+mockModule("../resend", { getResend: () => ({ emails: { send: async (m: (typeof sent)[number]) => (sent.push(m), { data: { id: "email-1" }, error: null }) } }), DEFAULT_FROM: "434 <x@example.test>", assertVerifiedSender: () => {} })
 mockModule("../search-console", {})
 mockModule("../crux", {})
 mockModule("../analytics-config", { validateAnalyticsConfig: () => true, getConfigurationStatus: () => ({ configured: true, missingVariables: [], hasServiceAccountKey: true, configuredProperties: ["1"] }) })
 mockModule("../google-analytics", {
   getAvailableProperties: () => [{ id: "1", name: "Example" }],
-  getTopEvents: async () => ({ propertyId: "1", totalEvents: 5, data: [{ eventName: "sign_up", eventCount: 4, eventValue: 7 }, { eventName: "opportunity_won", eventCount: 1, eventValue: WON.pitch }] }),
+  getTopEvents: async () => ({ propertyId: "1", totalEvents: 5, totalConversions: 0, data: [{ eventName: "sign_up", eventCount: 4 }, { eventName: "opportunity_won", eventCount: 1, totalRevenue: WON.pitch }] }),
   getConversionsData: async () => ({ propertyId: "1", totalConversions: 5, totalRevenue: WON.pitch, data: [{ eventName: "sign_up", conversions: 4, totalRevenue: 0 }, { eventName: "opportunity_won", conversions: 1, totalRevenue: WON.pitch }] }),
 })
 
 // ── Searching an answer ───────────────────────────────────────────────────────────────────────────────────────────
 
-const NAMES = ["pitch_value", "monthly_retainer", "lifetime_value", "deal_value", "retainer", "Monthly Retainer", "ltv", "Lifetime Value", "value", "totalValue", "pipelineValue", "closedWonValue", "wonValue"]
 const sorted = (...n: number[]) => [...new Set(n)].filter((x) => x > 0).sort((a, b) => a - b)
 /** Every figure an answer could hold: each record's amounts, and the sum of any two or more deals' pitch values. */
 const PITCHES = Object.values(AMOUNTS).map((a) => a.pitch).filter((n) => n > 0)
@@ -161,16 +171,16 @@ const SUMS = Array.from({ length: 2 ** PITCHES.length - 1 }, (_, i) => PITCHES.f
 const FIGURES = sorted(...Object.values(AMOUNTS).flatMap((a) => Object.values(a)), ...SUMS)
 /** The figures in a raw answer, grouped or not, whatever field or sentence they are in. */
 const figuresIn = (raw: string) => FIGURES.filter((f) => [String(f), f.toLocaleString("en-US")].some((n) => new RegExp(`(?<![\\d,.])${n}(?!\\d)`).test(raw)))
-/** Every amount in a raw answer: a field by its name, zero included, or a figure. */
-const amountsIn = (raw: string): string[] => [...NAMES.filter((n) => raw.includes(`"${n}":`)), ...figuresIn(raw).map(String)]
-/** The records an answer gives any amount field of, zero included. */
-function recordsWithAmounts(raw: string): string[] {
+/** The deals a raw answer gives away: by id, title or reference. */
+const dealsIn = (raw: string) => DEALS.filter((id) => [id, RECORDS[id].title, RECORDS[id].ref].some((trace) => raw.includes(String(trace))))
+/** The accounts a raw answer gives any amount field of, zero included. */
+function accountsWithAmounts(raw: string): string[] {
   const ids = new Set<string>()
   const walk = (v: unknown): void => {
     if (Array.isArray(v)) return v.forEach(walk)
     if (!v || typeof v !== "object") return
     const { id } = v as { id?: unknown }
-    if (typeof id === "string" && id in DEALS && Object.keys(v).some((k) => NAMES.includes(k))) ids.add(id)
+    if (typeof id === "string" && ACCOUNTS.includes(id) && Object.keys(v).some((k) => ["pitch_value", "monthly_retainer", "lifetime_value", "value"].includes(k))) ids.add(id)
     Object.values(v).forEach(walk)
   }
   walk(JSON.parse(raw))
@@ -180,20 +190,18 @@ function recordsWithAmounts(raw: string): string[] {
 type Handler = (r: NextRequest, ctx?: unknown) => Promise<Response>
 type Answer = { status: number; raw: string }
 const handler = (path: string, method: string) => (load(`../../app/api/${path}/route`) as Record<string, Handler>)[method]
-const request = (path: string, init?: { method: string; body: unknown }) =>
-  new NextRequest(`https://example.test/api/${path}`, init ? { method: init.method, body: JSON.stringify(init.body) } : undefined)
-async function get(route: string, query = "", params?: Record<string, string>): Promise<Answer> {
-  const res = await handler(route, "GET")(request(route + query), { params: Promise.resolve(params ?? {}) })
+async function call(method: string, path: string, opts: { query?: string; params?: Record<string, string>; body?: unknown } = {}): Promise<Answer> {
+  const request = new NextRequest(`https://example.test/api/${path}${opts.query ?? ""}`, { method, ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }) })
+  const res = await handler(path, method)(request, { params: Promise.resolve(opts.params ?? {}) })
   return { status: res.status, raw: await res.text() }
 }
-async function write(method: "PUT" | "POST", body: Record<string, unknown>): Promise<Answer> {
-  const res = await handler("admin/crm/clients", method)(request("admin/crm/clients", { method, body }))
-  return { status: res.status, raw: await res.text() }
-}
-async function remove(id: string): Promise<Answer> {
-  const res = await handler("admin/crm/clients", "DELETE")(new NextRequest(`https://example.test/api/admin/crm/clients?id=${id}`, { method: "DELETE" }))
-  return { status: res.status, raw: await res.text() }
-}
+const get = (path: string, query = "", params?: Record<string, string>) => call("GET", path, { query, params })
+const put = (body: Record<string, unknown>) => call("PUT", "admin/crm/clients", { body })
+const post = (body: Record<string, unknown>) => call("POST", "admin/crm/clients", { body })
+const remove = (id: string) => call("DELETE", "admin/crm/clients", { query: `?id=${id}` })
+const as = <T,>(who: User, run: () => Promise<T>): Promise<T> => ((viewer = who), run())
+/** The deals this person's own list holds now, read past the cache. */
+const listOf = (who: User) => as(who, async () => dealsIn((await get("admin/crm/clients", "?fresh=1")).raw))
 async function quietly<T>(run: () => Promise<T>): Promise<T> {
   const { log, error, warn } = console
   Object.assign(console, { log: () => {}, error: () => {}, warn: () => {} })
@@ -204,154 +212,153 @@ async function quietly<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-// ── Every route, as every role ────────────────────────────────────────────────────────────────────────────────────
+// ── Every route, as everyone ──────────────────────────────────────────────────────────────────────────────────────
 
 /**
- * `has`: text every role's answer holds, so "no amounts" is never an empty answer. `whole`: the records it carries with
- * all three amounts, `pitch`: those it carries with the pitch value alone. `totals`: the sums it makes, each over the named
- * deals. `founder`: figures only his answer holds. Each person must get exactly the part made from what they may see.
+ * `always`: text in every person's answer, so "no deals" is never a failed one. `deals`: the deals the founder's answer
+ * names. `amounts`: which of their amounts it carries. `accounts`: the accounts it carries with theirs. `totals`: the sums
+ * it makes, each over the deals named. `founder`: a figure only his answer holds. Each person must get exactly the part
+ * made from what is theirs.
  */
-interface Case { name: string; call: () => Promise<Answer>; has: string[]; whole?: string[]; pitch?: string[]; totals?: string[][]; founder?: number[] }
-const range = `?startDate=${daysFromNow(-30).slice(0, 10)}&endDate=${daysFromNow(1).slice(0, 10)}`
-const UNDER_CLIENT = ["deal-open", "deal-second", "deal-won"]
+interface Case { name: string; call: () => Promise<Answer>; always?: string[]; deals: string[]; amounts?: "all" | "pitch"; accounts?: string[]; totals?: string[][]; founder?: number[] }
+const OPEN_DEALS = DEALS.filter((id) => id !== "deal-won")
 const COLUMNS = [["deal-second", "deal-older", "deal-named"], ["deal-open", "deal-founders"], ["deal-won"]]
+const CHILDREN = ["deal-open", "deal-second", "deal-won"]
+const range = `?startDate=${daysFromNow(-30).slice(0, 10)}&endDate=${daysFromNow(1).slice(0, 10)}`
 const CASES: Case[] = [
-  { name: "clients: the list", call: () => get("admin/crm/clients"), has: ["Spring film", "Autumn film", "Museum film"], whole: IDS },
-  { name: "clients: the list, past the cache", call: () => get("admin/crm/clients", "?fresh=1"), has: ["Spring film"], whole: IDS },
-  ...IDS.map((id): Case => ({ name: `clients: one by id, ${id}`, call: () => get("admin/crm/clients", `?id=${id}`), has: [String(DEALS[id].title ?? "Example Works")], whole: [id] })),
-  { name: "clients: by status", call: () => get("admin/crm/clients", "?status=prospect"), has: ["Spring film", "Museum film"], whole: OPPORTUNITIES },
-  { name: "opportunities: the list", call: () => get("admin/crm/opportunities"), has: ["Spring film", "Autumn film"], pitch: OPPORTUNITIES },
-  ...OPPORTUNITIES.map((id): Case => ({ name: `opportunities: one by id, ${id}`, call: () => get("admin/crm/opportunities", `?id=${id}`), has: [String(DEALS[id].title)], pitch: [id] })),
-  { name: "opportunities: by stage", call: () => get("admin/crm/opportunities", "?stage=closed_won"), has: ["Autumn film"], pitch: ["deal-won"] },
-  { name: "opportunities: by client", call: () => get("admin/crm/opportunities", "?client_id=client-1"), has: ["Spring film"], pitch: UNDER_CLIENT },
-  { name: "opportunities: the pipeline", call: () => get("admin/crm/opportunities", "?view=pipeline"), has: ["Spring film", "Closed Won"], pitch: OPPORTUNITIES, totals: COLUMNS },
-  { name: "the dashboard: totals, pipeline, recent activity", call: () => get("admin/crm"), has: ["Spring film", "recentActivity", "stats"], whole: IDS, totals: [...COLUMNS, OPPORTUNITIES.filter((id) => id !== "deal-won")] },
-  { name: "the client 360", call: () => get("admin/crm/clients/[id]/360", "", { id: "client-1" }), has: ["Spring film", "opportunitiesWon", "Opportunity created"], whole: ["client-1"], pitch: UNDER_CLIENT, totals: [["deal-open", "deal-second"], ["deal-won"]] },
-  { name: "analytics: events", call: () => get("analytics", "?endpoint=events"), has: ["sign_up", "opportunity_won", '"eventValue":7'], founder: [WON.pitch] },
-  { name: "analytics: conversions", call: () => get("analytics", "?endpoint=conversions"), has: ["sign_up", "opportunity_won"], founder: [WON.pitch] },
-  // These read whole deals and answer without their amounts, for the founder too.
-  { name: "the funnel KPIs", call: () => get("admin/kpis/funnel"), has: ["kpis"] },
-  { name: "the follow-up queue", call: () => get("admin/followups"), has: ["Spring film"] },
-  { name: "leads from Instagram", call: () => get("admin/instagram/attributed-leads", range), has: ["Dana Example"] },
-  { name: "the brand goals, without the deals permission", call: () => get("admin/crm/brand-goals"), has: ["annualGoal"] },
+  { name: "clients: the list", call: () => get("admin/crm/clients"), always: ["Example Works", "Sample Museum"], deals: DEALS, amounts: "all", accounts: ACCOUNTS },
+  { name: "clients: the list, past the cache", call: () => get("admin/crm/clients", "?fresh=1"), always: ["Example Works", "Sample Museum"], deals: DEALS, amounts: "all", accounts: ACCOUNTS },
+  { name: "clients: by status", call: () => get("admin/crm/clients", "?status=prospect"), deals: DEALS, amounts: "all" },
+  { name: "clients: an account by id", call: () => get("admin/crm/clients", "?id=client-1"), always: ["Example Works"], deals: [], accounts: ["client-1"] },
+  { name: "opportunities: the list", call: () => get("admin/crm/opportunities"), deals: DEALS, amounts: "pitch" },
+  { name: "opportunities: by stage", call: () => get("admin/crm/opportunities", "?stage=closed_won"), deals: ["deal-won"], amounts: "pitch" },
+  { name: "opportunities: by client", call: () => get("admin/crm/opportunities", "?client_id=client-1"), deals: CHILDREN, amounts: "pitch" },
+  { name: "opportunities: the pipeline", call: () => get("admin/crm/opportunities", "?view=pipeline"), always: ["Closed Won"], deals: DEALS, amounts: "pitch", totals: COLUMNS },
+  { name: "the dashboard", call: () => get("admin/crm"), always: ["Example Works", "recentActivity"], deals: DEALS, amounts: "all", accounts: ACCOUNTS, totals: [...COLUMNS, OPEN_DEALS] },
+  { name: "the client 360", call: () => get("admin/crm/clients/[id]/360", "", { id: "client-1" }), always: ["Example Works", "opportunitiesWon"], deals: CHILDREN, amounts: "pitch", accounts: ["client-1"], totals: [["deal-open", "deal-second"], ["deal-won"]] },
+  { name: "the follow-up queue", call: () => get("admin/followups"), always: ["items"], deals: OPEN_DEALS },
+  { name: "leads from Instagram", call: () => get("admin/instagram/attributed-leads", range), always: ["Dana Example"], deals: DEALS },
+  { name: "analytics: events", call: () => get("analytics", "?endpoint=events"), always: ["sign_up"], deals: [], founder: [WON.pitch] },
+  { name: "analytics: conversions", call: () => get("analytics", "?endpoint=conversions"), always: ["sign_up"], deals: [], founder: [WON.pitch] },
+  // Counts alone, over everyone's deals, for whoever may open the page: left as it is (reported with TSK-179).
+  { name: "the funnel KPIs", call: () => get("admin/kpis/funnel"), always: ["kpis"], deals: [] },
 ]
 
 /** Exactly the figures this person may see in a case's answer. */
-function expected(c: Case, who: User): number[] {
-  const seen = (ids: string[] = []) => ids.filter((id) => visibleTo(who).includes(id))
+function expectedFigures(c: Case, who: User): number[] {
   return sorted(
-    ...seen(c.whole).flatMap((id) => Object.values(AMOUNTS[id])),
-    ...seen(c.pitch).map((id) => AMOUNTS[id].pitch),
-    ...(c.totals ?? []).map((ids) => seen(ids).reduce((sum, id) => sum + AMOUNTS[id].pitch, 0)),
+    ...dealsOf(who, c.deals).flatMap((id) => (c.amounts === "all" ? Object.values(AMOUNTS[id]) : c.amounts === "pitch" ? [AMOUNTS[id].pitch] : [])),
+    ...(c.accounts ?? []).filter((id) => THEIR_ACCOUNTS.get(who)?.includes(id)).flatMap((id) => Object.values(AMOUNTS[id])),
+    ...(c.totals ?? []).map((ids) => dealsOf(who, ids).reduce((sum, id) => sum + AMOUNTS[id].pitch, 0)),
     ...(who === FOUNDER ? c.founder ?? [] : []),
   )
 }
 
 for (const c of CASES) {
-  test(`${c.name}: each person is sent the amounts of what they created, and the founder all of them`, () => quietly(async () => {
+  test(`${c.name}: each person's own deals whole, the founder's every one, and no trace of any other`, () => quietly(async () => {
     // The founder last: straight after the others, so from the list cache they read, his answer is whole.
     for (const [who, session] of Object.entries(EVERYONE)) {
-      viewer = session
-      const { status, raw } = await c.call()
+      const { status, raw } = await as(session, c.call)
       assert.equal(status, 200, `${who}: ${raw.slice(0, 200)}`)
-      for (const text of c.has) assert.ok(raw.includes(text), `${who} still gets ${text}`)
-      assert.deepEqual(figuresIn(raw), expected(c, session), who)
-      assert.deepEqual(recordsWithAmounts(raw).filter((id) => !visibleTo(session).includes(id)), [], `${who}: not even a zero in the place of one`)
-      if (expected(c, session).length === 0) assert.deepEqual(amountsIn(raw), [], who)
+      for (const text of c.always ?? []) assert.ok(raw.includes(text), `${who} still gets ${text}`)
+      assert.deepEqual(dealsIn(raw), dealsOf(session, c.deals), who)
+      assert.deepEqual(figuresIn(raw), expectedFigures(c, session), who)
+      assert.deepEqual(accountsWithAmounts(raw).filter((id) => !THEIR_ACCOUNTS.get(session)?.includes(id)), [], `${who}: not even a zero in the place of an account's amount`)
+      if (session !== FOUNDER) {
+        assert.ok(!raw.includes("Harbor Trust"), `${who}: nor the company only other people's deals name`)
+        assert.ok(!raw.includes("opportunity_won"), `${who}: nor the event that counts wins`)
+      }
     }
     viewer = null
     assert.ok([401, 403].includes((await c.call()).status), "nobody signed in")
   }))
 }
 
-test("a total for anyone but the founder counts their own deals, says so, and is left out when none is theirs", () => quietly(async () => {
-  type Column = { stage: string; totalValue?: number }
-  type Totals = { amounts_scope: string; stats: { pipelineValue?: number; closedWonValue?: number }; pipeline: Column[] }
-  const read = async (who: User, call: () => Promise<Answer>) => ((viewer = who), JSON.parse((await call()).raw) as Totals)
-  const column = (d: { pipeline: Column[] }, stage: string) => d.pipeline.find((p) => p.stage === stage) as Column
-  const dashboard = () => get("admin/crm")
-  const board = () => get("admin/crm/opportunities", "?view=pipeline")
-
-  const mine = await read(CRM_ONLY, dashboard)
-  assert.equal(mine.stats.pipelineValue, OPEN.pitch + SECOND.pitch)
-  assert.ok(!("closedWonValue" in mine.stats), "somebody else's win is not a zero")
-  for (const call of [dashboard, board]) {
-    const d = await read(CRM_ONLY, call)
-    assert.equal(d.amounts_scope, "own")
-    assert.equal(column(d, "proposal").totalValue, OPEN.pitch, "the founder's deal in the same column is not counted")
-    assert.equal(column(d, "discovery").totalValue, SECOND.pitch)
-    assert.ok(!("totalValue" in column(d, "closed_won")))
-    assert.deepEqual(amountsIn(JSON.stringify(await read(SUPER, call))), [])
-    const his = await read(FOUNDER, call)
-    assert.equal(his.amounts_scope, "all")
-    assert.equal(column(his, "discovery").totalValue, SECOND.pitch + OLDER.pitch + NAMED.pitch)
+test("a deal that is not theirs answers by id exactly as one that does not exist, on every route that takes one", () => quietly(async () => {
+  const byId: Record<string, (id: string) => Promise<Answer>> = {
+    "clients GET": (id) => get("admin/crm/clients", `?id=${id}`),
+    "clients PUT": (id) => put({ id, title: "Changed", pitch_value: 1, assigned_to: viewer!.name, is_opportunity: false }),
+    "clients DELETE": remove,
+    "opportunities GET": (id) => get("admin/crm/opportunities", `?id=${id}`),
+    "the client 360": (id) => get("admin/crm/clients/[id]/360", "", { id }),
   }
-  const his = await read(FOUNDER, dashboard)
-  assert.equal(his.stats.pipelineValue, OPEN.pitch + SECOND.pitch + OLDER.pitch + NAMED.pitch + FOUNDERS.pitch)
-  assert.equal(his.stats.closedWonValue, WON.pitch)
-}))
-
-test("the client 360 follows each record's own creator: the account, each deal under it, its timeline and its totals", () => quietly(async () => {
-  type View = { amounts_scope: string; client: Record<string, unknown>; opportunities: { id: string; value?: number }[]; summary: { pipelineValue?: number; wonValue?: number }; timeline: unknown[] }
-  const view = async (who: User) => ((viewer = who), (JSON.parse((await get("admin/crm/clients/[id]/360", "", { id: "client-1" })).raw) as { data: View }).data)
-  const values = (v: View) => Object.fromEntries(v.opportunities.map((o) => [o.id, o.value]))
-  const timeline = (v: View) => figuresIn(JSON.stringify(v.timeline))
-
-  const account = await view(INTERN)
-  assert.equal(account.client.lifetime_value, ACCOUNT.lifetime, "whoever created the account sees the account's amounts")
-  assert.deepEqual(values(account), { "deal-open": undefined, "deal-second": undefined, "deal-won": undefined }, "and none of the deals under it")
-  assert.deepEqual(timeline(account), [])
-  assert.ok(!("pipelineValue" in account.summary) && !("wonValue" in account.summary))
-
-  const seller = await view(CRM_ONLY)
-  assert.ok(!("lifetime_value" in seller.client))
-  assert.deepEqual(values(seller), { "deal-open": OPEN.pitch, "deal-second": SECOND.pitch, "deal-won": undefined })
-  assert.deepEqual(timeline(seller), sorted(OPEN.pitch, SECOND.pitch))
-  assert.equal(seller.summary.pipelineValue, OPEN.pitch + SECOND.pitch)
-  assert.ok(!("wonValue" in seller.summary))
-  assert.equal(seller.amounts_scope, "own")
-
-  const his = await view(FOUNDER)
-  assert.deepEqual(values(his), { "deal-open": OPEN.pitch, "deal-second": SECOND.pitch, "deal-won": WON.pitch })
-  assert.deepEqual([his.amounts_scope, his.summary.wonValue], ["all", WON.pitch])
-}))
-
-test("the clients answer says whose amounts it carries, so a total made from it can be labeled", () => quietly(async () => {
-  for (const q of ["", "?id=deal-open", "?status=prospect"]) {
-    for (const session of Object.values(EVERYONE)) {
+  const before = structuredClone([...db.all("crm_clients")])
+  for (const [route, read] of Object.entries(byId)) {
+    for (const [who, session] of Object.entries(OTHERS)) {
       viewer = session
-      assert.equal(JSON.parse((await get("admin/crm/clients", q)).raw).amounts_scope, session === FOUNDER ? "all" : "own", q)
+      const missing = await read("no-such-deal")
+      assert.equal(missing.status, 404, `${route}, ${who}: ${missing.raw}`)
+      for (const id of notTheirs(session)) assert.deepEqual(await read(id), missing, `${route}, ${who}, ${id}`)
+      if (!route.endsWith("GET") && route !== "the client 360") continue
+      for (const id of dealsOf(session)) {
+        const { status, raw } = await read(id)
+        assert.deepEqual([status, dealsIn(raw)], [200, [id]], `${route}, ${who}`)
+        assert.ok(figuresIn(raw).includes(AMOUNTS[id].pitch), `${route}, ${who}: whole`)
+      }
+    }
+  }
+  assert.deepEqual([...db.all("crm_clients")], before, "nothing was written or deleted")
+  for (const id of DEALS) assert.deepEqual(dealsIn((await as(FOUNDER, () => get("admin/crm/clients", `?id=${id}`))).raw), [id])
+}))
+
+test("the counts are made from the same deals: the dashboard, the board and the client 360", () => quietly(async () => {
+  type Column = { stage: string; opportunities: unknown[]; totalValue: number }
+  type Dashboard = { amounts_scope: string; stats: Record<string, number>; counts: Record<string, number>; pipeline: Column[]; recentActivity: { type: string }[] }
+  type View = { data: { amounts_scope: string; summary: Record<string, number>; opportunities: unknown[]; timeline: { kind: string }[] } }
+  const stages = [["discovery", COLUMNS[0]], ["proposal", COLUMNS[1]], ["closed_won", COLUMNS[2]]] as const
+  const sum = (ids: string[]) => ids.reduce((total, id) => total + AMOUNTS[id].pitch, 0)
+  for (const [who, session] of Object.entries(EVERYONE)) {
+    const [open, won] = [dealsOf(session, OPEN_DEALS), dealsOf(session, ["deal-won"])]
+    const scope = session === FOUNDER ? "all" : "own"
+    const dashboard = JSON.parse((await as(session, () => get("admin/crm"))).raw) as Dashboard
+    const board = JSON.parse((await get("admin/crm/opportunities", "?view=pipeline")).raw) as Dashboard
+    assert.deepEqual([dashboard.amounts_scope, board.amounts_scope], [scope, scope], who)
+    const { totalClients, totalOpportunities, pipelineValue, closedWonCount, closedWonValue, conversionRate } = dashboard.stats
+    assert.deepEqual(
+      { totalClients, totalOpportunities, pipelineValue, closedWonCount, closedWonValue, conversionRate },
+      { totalClients: ACCOUNTS.length + open.length + won.length, totalOpportunities: open.length + won.length, pipelineValue: sum(open), closedWonCount: won.length, closedWonValue: sum(won), conversionRate: won.length ? 100 : 0 },
+      who,
+    )
+    assert.deepEqual([dashboard.counts.clients, dashboard.counts.opportunities], [totalClients, totalOpportunities], who)
+    for (const { pipeline } of [dashboard, board]) {
+      for (const [stage, ids] of stages) {
+        const column = pipeline.find((p) => p.stage === stage)!
+        assert.deepEqual([column.opportunities.length, column.totalValue], [dealsOf(session, ids).length, sum(dealsOf(session, ids))], `${who}, ${stage}`)
+      }
+    }
+    if (session !== FOUNDER) assert.equal(dashboard.recentActivity.filter((a) => a.type === "opportunity").length, open.length + won.length, who)
+
+    const { data } = JSON.parse((await get("admin/crm/clients/[id]/360", "", { id: "client-1" })).raw) as View
+    const [mine, mineWon] = [dealsOf(session, ["deal-open", "deal-second"]), dealsOf(session, ["deal-won"])]
+    assert.equal(data.amounts_scope, scope)
+    assert.deepEqual(
+      [data.summary.opportunitiesOpen, data.summary.opportunitiesWon, data.summary.pipelineValue, data.summary.wonValue, data.opportunities.length],
+      [mine.length, mineWon.length, sum(mine), sum(mineWon), mine.length + mineWon.length],
+      who,
+    )
+    assert.equal(data.timeline.filter((t) => t.kind === "opportunity_created").length, mine.length + mineWon.length, `${who}: the timeline`)
+  }
+}))
+
+test("the clients answer says whose deals it carries, so a page can label a total", () => quietly(async () => {
+  for (const q of ["", "?id=client-1", "?status=prospect"]) {
+    for (const session of Object.values(EVERYONE)) {
+      assert.equal(JSON.parse((await as(session, () => get("admin/crm/clients", q))).raw).amounts_scope, session === FOUNDER ? "all" : "own", q)
     }
   }
 }))
 
-test("who counts as a deal's creator: the same sign-in address, and nothing else", () => {
-  const { canSeeDealAmounts, isDealCreator, dealCreatorStamp } = load("../deal-amounts") as typeof import("../deal-amounts")
-  const same = ["crm@example.test", " CRM@Example.TEST "]
-  const not = [undefined, null, "", "   ", "Invented crm", "crm", "crm@example.test.invalid", "full@example.test", 7, ["crm@example.test"], { address: "crm@example.test" }]
-  for (const created_by of same) assert.equal(canSeeDealAmounts(CRM_ONLY, { created_by }), true, String(created_by))
-  for (const created_by of not) assert.equal(canSeeDealAmounts(CRM_ONLY, { created_by }), false, JSON.stringify(created_by))
-  // A session without an address owns nothing, least of all a deal without a creator.
-  for (const email of ["", "  "]) for (const created_by of [undefined, "", "  "]) assert.equal(isDealCreator({ ...CRM_ONLY, email }, { created_by }), false)
-  assert.equal(canSeeDealAmounts(null, { created_by: "crm@example.test" }), false)
-  assert.equal(canSeeDealAmounts(CRM_ONLY, null), false)
-  // Assignment, and every other field that names a person, decides nothing.
-  assert.equal(canSeeDealAmounts(CRM_ONLY, { assigned_to: "crm@example.test", owner: "crm@example.test", updated_by: "crm@example.test", email: "crm@example.test" }), false)
-  // The founder sees them all, his own included, and only through his verified sign-in.
-  assert.equal(canSeeDealAmounts(FOUNDER, {}), true)
-  assert.equal(canSeeDealAmounts(UNVERIFIED, { created_by: "founder@example.test" }), false)
-  assert.deepEqual([" CRM@Example.test ", "", "  ", null].map(dealCreatorStamp), [{ created_by: "crm@example.test" }, {}, {}, {}])
-})
-
-test("with no founder configured, no one is sent an amount, creators included", () => quietly(async () => {
+test("with no founder configured nobody is shown a deal, creators and assignees included, nor an account's amounts", () => quietly(async () => {
   const configured = process.env.ADMIN_FOUNDER_EMAIL
   try {
     for (const value of [undefined, "", "not-an-address"]) {
       if (value === undefined) delete process.env.ADMIN_FOUNDER_EMAIL
       else process.env.ADMIN_FOUNDER_EMAIL = value
-      for (const session of [FOUNDER, CRM_ONLY]) {
-        viewer = session
-        for (const c of CASES) assert.deepEqual(amountsIn((await c.call()).raw), [], `${c.name}, setting ${value}`)
+      for (const session of [FOUNDER, CREATOR, ASSIGNEE, INTERN]) {
+        for (const c of CASES) {
+          const { raw } = await as(session, c.call)
+          assert.deepEqual([dealsIn(raw), figuresIn(raw)], [[], []], `${c.name}, setting ${value}`)
+        }
       }
     }
   } finally {
@@ -359,194 +366,238 @@ test("with no founder configured, no one is sent an amount, creators included", 
   }
 }))
 
-test("a brand goal's progress goes to a holder of the deals permission, and holds no total", () => quietly(async () => {
-  const goals = async (who: User) => ((viewer = who), JSON.parse((await get("admin/crm/brand-goals")).raw) as { goals: BrandGoal[] }).goals
-  for (const session of Object.values(EVERYONE)) assert.ok((await goals(session)).every((g) => !("progress" in g)), session.email)
-  dealMakers.add(CRM_ONLY.email).add(FULL.email).add(FOUNDER.email)
-  const target = (await goals(FOUNDER)).find((g) => g.brand === "434 Media")?.annualGoal as number
-  const percent_won = Math.round((WON.pitch / target) * 100)
-  const own = (gs: BrandGoal[]) => gs.find((g) => g.brand === "434 Media")?.progress
-  assert.deepEqual(own(await goals(CRM_ONLY)), { percent_won }, "none of the year's wins is theirs")
-  assert.deepEqual(own(await goals(FULL)), { percent_won, own_won: WON.pitch })
-  assert.ok((await goals(FOUNDER)).every((g) => !("progress" in g)), "his page adds up the deals it holds")
-  assert.ok((await goals(INTERN)).every((g) => !("progress" in g)))
+test("the brand goals are the founder's alone, to read and to set", () => quietly(async () => {
+  const set = () => call("PATCH", "admin/crm/brand-goals", { body: { brand: "434 Media", annualGoal: 1000 } }) // canon: invented figure
+  const before = structuredClone([...db.docs])
+  for (const [who, session] of Object.entries(OTHERS)) {
+    for (const answer of [await as(session, () => get("admin/crm/brand-goals")), await set()]) {
+      assert.equal(answer.status, 403, who)
+      assert.ok(!answer.raw.includes("annualGoal"), who)
+    }
+  }
+  assert.deepEqual([...db.docs], before, "nothing was set")
+  viewer = null
+  assert.equal((await get("admin/crm/brand-goals")).status, 401)
+  assert.equal((await as(FOUNDER, set)).status, 200)
+  const { goals } = JSON.parse((await get("admin/crm/brand-goals")).raw) as { goals: { brand: string; annualGoal: number }[] }
+  assert.equal(goals.find((g) => g.brand === "434 Media")?.annualGoal, 1000)
 }))
 
 // ── Writes ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
 const AMOUNTS_STORED = ["pitch_value", "monthly_retainer", "lifetime_value", "deal_value", "retainer", "Monthly Retainer", "ltv", "Lifetime Value"]
 const amountsOf = (id: string) => Object.fromEntries(Object.entries(stored(id)).filter(([k]) => AMOUNTS_STORED.some((n) => k === n || k.startsWith(`${n}.`))))
+const ownersOf = (id: string) => ({ created_by: stored(id).created_by, assigned_to: stored(id).assigned_to, assigned_to_address: stored(id).assigned_to_address })
+const newId = (answer: Answer) => (JSON.parse(answer.raw) as { client: { id: string } }).client.id
 
-test("a save by anyone but the creator goes through and keeps the stored amounts, whatever the form sends for them", () => quietly(async () => {
-  const forms: Record<string, Record<string, unknown>> = {
-    "no amounts": {},
-    zeros: { pitch_value: 0, monthly_retainer: 0, lifetime_value: 0 },
-    "an old value": { pitch_value: 1, monthly_retainer: 2, lifetime_value: 3 },
-    "cleared fields": { pitch_value: null, monthly_retainer: "", lifetime_value: null },
-    "the older names": { deal_value: 1, retainer: 1, "Monthly Retainer": 1, ltv: 1, "Lifetime Value": 1 },
-    "a path into a field": { "pitch_value.x": 1 },
+test("the creator and the assignee each change a deal's text, amounts and stage, and are sent it back whole", () => quietly(async () => {
+  for (const session of [CREATOR, ASSIGNEE, FOUNDER]) {
+    const priced = await as(session, () => put({ id: "deal-open", title: `Priced by ${session.name}`, pitch_value: NAMED.pitch, monthly_retainer: OLDER.retainer }))
+    assert.equal(priced.status, 200, priced.raw)
+    assert.deepEqual(amountsOf("deal-open"), { pitch_value: NAMED.pitch, monthly_retainer: OLDER.retainer, lifetime_value: OPEN.lifetime })
+    assert.deepEqual(figuresIn(priced.raw), sorted(NAMED.pitch, OLDER.retainer, OPEN.lifetime))
+    // As the page does: the whole form, its owner and its deal flag sent as they were.
+    const moved = await put({ id: "deal-open", disposition: "discovery", is_opportunity: true, assigned_to: "Invented assignee", pitch_value: OPEN.pitch })
+    assert.equal(moved.status, 200, moved.raw)
+    assert.deepEqual([stored("deal-open").disposition, stored("deal-open").pitch_value], ["discovery", OPEN.pitch])
+    assert.deepEqual(ownersOf("deal-open"), { created_by: "creator@example.test", assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" })
   }
-  for (const [who, session] of Object.entries(OTHERS)) {
-    for (const id of OPPORTUNITIES.filter((o) => !visibleTo(session).includes(o))) {
-      for (const [form, amounts] of Object.entries(forms)) {
-        viewer = session
-        // As the page does: read the list, then save the whole form.
-        await get("admin/crm/clients")
-        const before = amountsOf(id)
-        const title = `${form} by ${who}`
-        const { status, raw } = await write("PUT", { id, title, disposition: "proposal", ...amounts })
-        assert.equal(status, 200, title)
-        assert.equal(stored(id).title, title, "the rest of the deal is saved")
-        assert.deepEqual(amountsOf(id), before, title)
-        assert.deepEqual(amountsIn(raw), [], title)
-      }
+}))
+
+test("an assignee may not hand a deal on, delete it or make it an account; its creator and the founder may", () => quietly(async () => {
+  const before = structuredClone(stored("deal-open"))
+  for (const change of [{ assigned_to: "Invented intern" }, { assigned_to: "" }, { assigned_to: "Unassigned" }, { is_opportunity: false }]) {
+    const { status, raw } = await as(ASSIGNEE, () => put({ id: "deal-open", title: "Changed", ...change }))
+    assert.equal(status, 403, `${JSON.stringify(change)}: ${raw}`)
+  }
+  assert.equal((await remove("deal-open")).status, 403)
+  assert.deepEqual(stored("deal-open"), before, "a refused save writes nothing, the rest of the form included")
+  for (const session of [CREATOR, FOUNDER]) {
+    assert.equal((await as(session, () => put({ id: "deal-open", assigned_to: "Invented intern" }))).status, 200)
+    assert.equal((await put({ id: "deal-open", assigned_to: "Invented assignee" })).status, 200)
+  }
+  assert.equal((await as(CREATOR, () => remove("deal-open"))).status, 200)
+  assert.equal(stored("deal-open"), undefined)
+}))
+
+test("handing a deal on shows it to the new assignee and ends the old one's view, and it stays its creator's", () => quietly(async () => {
+  assert.deepEqual([await listOf(ASSIGNEE), await listOf(INTERN)], [["deal-open", "deal-won"], []])
+  await as(CREATOR, () => put({ id: "deal-open", assigned_to: "invented  INTERN" }))
+  assert.equal(ownersOf("deal-open").assigned_to_address, "intern@example.test")
+  assert.deepEqual([await listOf(ASSIGNEE), await listOf(INTERN), await listOf(CREATOR)], [["deal-won"], ["deal-open"], ["deal-open", "deal-second"]])
+  assert.equal((await as(ASSIGNEE, () => get("admin/crm/clients", "?id=deal-open"))).status, 404)
+  // Nobody by that name, two people by it, or someone who has left: the last assignee's view ends and nobody's begins.
+  for (const name of ["Unassigned", "Invented twin", "Invented gone", "Invented nobody", "intern@example.test", ""]) {
+    await as(CREATOR, () => put({ id: "deal-open", assigned_to: "Invented intern" }))
+    assert.deepEqual(await listOf(INTERN), ["deal-open"])
+    assert.equal((await as(CREATOR, () => put({ id: "deal-open", assigned_to: name }))).status, 200, name)
+    assert.ok(!("assigned_to_address" in stored("deal-open")), `"${name}" leaves no address`)
+    for (const session of [INTERN, ASSIGNEE, person("twin.one", "crm_only"), person("twin.two", "crm_only"), person("gone", "crm_only")]) assert.ok(!(await listOf(session)).includes("deal-open"), `${session.email}, "${name}"`)
+  }
+}))
+
+test("a stored deal assigned by name alone stays hidden from that person until somebody assigns it again", () => quietly(async () => {
+  assert.equal(RECORDS["deal-second"].assigned_to, FULL.name)
+  // Saves that leave the assignee as it is, by the founder and by the creator, with the name typed the same or not.
+  for (const session of [FOUNDER, CREATOR]) {
+    for (const same of [{}, { assigned_to: "Invented full" }, { assigned_to: " invented FULL " }]) {
+      assert.equal((await as(session, () => put({ id: "deal-second", title: "Summer film", is_opportunity: true, ...same }))).status, 200)
+      assert.deepEqual([stored("deal-second").assigned_to, "assigned_to_address" in stored("deal-second")], ["Invented full", false])
     }
   }
-  assert.deepEqual(amountsOf("deal-open"), { pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime })
-  viewer = FOUNDER
-  assert.deepEqual(figuresIn((await get("admin/crm/clients", "?id=deal-open")).raw), sorted(...Object.values(OPEN)))
+  assert.ok(!(await listOf(FULL)).includes("deal-second"))
+  await as(FOUNDER, () => put({ id: "deal-second", assigned_to: "Unassigned" }))
+  await put({ id: "deal-second", assigned_to: "Invented full" })
+  assert.equal(stored("deal-second").assigned_to_address, "full@example.test")
+  assert.ok((await listOf(FULL)).includes("deal-second"))
 }))
 
-test("whoever created a deal changes its amounts, closes it and hands it on, and it stays theirs", () => quietly(async () => {
-  viewer = CRM_ONLY
-  const priced = await write("PUT", { id: "deal-open", pitch_value: NAMED.pitch, monthly_retainer: OLDER.retainer })
-  assert.equal(priced.status, 200)
-  assert.deepEqual(amountsOf("deal-open"), { pitch_value: NAMED.pitch, monthly_retainer: OLDER.retainer, lifetime_value: OPEN.lifetime })
-  assert.deepEqual(figuresIn(priced.raw), sorted(NAMED.pitch, OLDER.retainer, OPEN.lifetime), "the answer carries them")
-  assert.equal((await write("PUT", { id: "deal-open", disposition: "closed_won", assigned_to: "Invented full" })).status, 200)
-  const { disposition, assigned_to, created_by } = stored("deal-open")
-  assert.deepEqual({ disposition, assigned_to, created_by }, { disposition: "closed_won", assigned_to: "Invented full", created_by: "crm@example.test" })
-  assert.ok(figuresIn((await get("admin/crm/clients", "?id=deal-open")).raw).includes(NAMED.pitch), "handed on, it is still theirs to see")
-  viewer = FULL
-  assert.deepEqual(amountsIn((await get("admin/crm/clients", "?id=deal-open")).raw), [], "whoever it is handed to sees none")
-}))
-
-test("the founder changes an amount on anyone's deal, and his answer carries it", () => quietly(async () => {
-  viewer = FOUNDER
-  const { status, raw } = await write("PUT", { id: "deal-open", pitch_value: WON.pitch })
-  assert.equal(status, 200)
-  assert.equal(stored("deal-open").pitch_value, WON.pitch)
-  assert.equal(stored("deal-open").monthly_retainer, OPEN.retainer)
-  assert.ok(figuresIn(raw).includes(WON.pitch))
-}))
-
-test("assigning a deal to yourself reveals nothing", () => quietly(async () => {
-  viewer = CRM_ONLY
-  for (const id of ["deal-won", "deal-older", "deal-founders"]) {
-    for (const assigned_to of [CRM_ONLY.name, CRM_ONLY.email]) {
-      const { status, raw } = await write("PUT", { id, assigned_to, pitch_value: 1 })
-      assert.equal(status, 200)
-      assert.equal(stored(id).assigned_to, assigned_to)
-      for (const answer of [raw, (await get("admin/crm/clients", `?id=${id}`)).raw, (await get("admin/crm/opportunities", `?id=${id}`)).raw]) assert.deepEqual(amountsIn(answer), [], id)
-    }
+test("renaming yourself to match an assignee shows you nothing, and spoils the name for a later assignment", () => quietly(async () => {
+  const rename = (name: string) => call("PATCH", "admin/profile", { body: { name } })
+  for (const name of ["Invented assignee", "Invented full", "Invented creator"]) {
+    viewer = { ...INTERN }
+    assert.equal((await rename(name)).status, 200)
+    assert.equal(viewer!.name, name, "the new name is on the session and on the roster")
+    assert.ok([...db.all("crm_team_members").values()].some((m) => m.name === name && m.email === INTERN.email))
+    const { raw } = await get("admin/crm/clients", "?fresh=1")
+    assert.deepEqual(dealsIn(raw), [], name)
   }
+  await as(INTERN, () => rename("Invented assignee"))
+  await as(CREATOR, () => put({ id: "deal-second", assigned_to: "Invented assignee" }))
+  assert.ok(!("assigned_to_address" in stored("deal-second")), "two people by that name now, so neither is given it")
+  assert.deepEqual([await listOf(INTERN), await listOf(ASSIGNEE)], [[], ["deal-open", "deal-won"]])
 }))
 
-test("no request sets or changes who created a deal, not even the founder's", () => quietly(async () => {
+test("no request sets or changes either owner's address, not even the founder's", () => quietly(async () => {
   for (const [who, session] of Object.entries(EVERYONE)) {
-    const claims: Record<string, unknown>[] = [{ created_by: session.email }, { created_by: null }, { created_by: "" }, { "created_by.x": session.email }, { created_by: { x: session.email } }]
+    const mine = session.email
+    const claims: Record<string, unknown>[] = [
+      ...["created_by", "assigned_to_address"].flatMap((field) => [{ [field]: mine }, { [field]: null }, { [field]: "" }, { [`${field}.x`]: mine }, { [field]: { x: mine } }]),
+      { "assigned_to.x": session.name }, { "is_opportunity.x": false },
+    ]
     for (const claim of claims) {
       const label = `${who}: ${JSON.stringify(claim)}`
       viewer = session
-      for (const id of OPPORTUNITIES) {
-        const { status, raw } = await write("PUT", { id, title: "Claimed", ...claim })
-        assert.equal(status, 200, label)
-        assert.equal(stored(id).created_by, DEALS[id].created_by, `${label} on ${id}`)
-        assert.ok(!Object.keys(stored(id)).some((k) => k.startsWith("created_by.")), `${label} on ${id}`)
-        if (!visibleTo(session).includes(id)) assert.deepEqual(amountsIn(raw), [], `${label} on ${id}`)
+      for (const id of DEALS) {
+        const before = ownersOf(id)
+        const { status } = await put({ id, notes: "Claimed", ...claim })
+        assert.equal(status, dealsOf(session).includes(id) ? 200 : 404, `${label} on ${id}`)
+        assert.deepEqual(ownersOf(id), before, `${label} on ${id}`)
+        assert.ok(!Object.keys(stored(id)).some((k) => k.includes(".")), `${label} on ${id}`)
       }
-      const made = JSON.parse((await write("POST", { name: "Dana Example", is_opportunity: true, ...claim })).raw) as { client: { id: string } }
-      assert.equal(stored(made.client.id).created_by, session.email, `${label}: a new deal is its creator's`)
+      const made = stored(newId(await post({ name: "Dana Example", is_opportunity: true, assigned_to: "Invented full", ...claim })))
+      assert.deepEqual([made.created_by, made.assigned_to_address], [session.email, "full@example.test"], `${label}: a new deal carries the store's own`)
+      assert.ok(!Object.keys(made).some((k) => k.includes(".")), label)
     }
-    const made = JSON.parse((await write("POST", { name: "Dana Example", created_by: "someone.else@example.test" })).raw) as { client: { id: string } }
-    assert.equal(stored(made.client.id).created_by, session.email, `${who} cannot create as someone else`)
+    // An account keeps its creator, and is given no assignee's address: anyone may type its assignee.
+    const account = stored(newId(await post({ name: "Dana Example", created_by: "someone.else@example.test", assigned_to: "Invented full", assigned_to_address: mine })))
+    assert.deepEqual([account.created_by, "assigned_to_address" in account], [session.email, false], who)
   }
-  // The store itself refuses it, whichever route or script calls it.
+  // The store itself refuses them, whichever route or script calls it.
   const { createClient, updateClient } = crm()
-  const made = await createClient({ name: "Dana Example", status: "prospect", created_by: "crm@example.test", "created_by.x": "crm@example.test" } as never, null)
-  assert.ok(!Object.keys(stored(made.id)).some((k) => k.startsWith("created_by")), "no session, no creator")
-  await updateClient(made.id, { title: "Claimed", created_by: "crm@example.test" } as never)
-  assert.ok(!("created_by" in stored(made.id)))
+  const made = await createClient({ name: "Dana Example", status: "prospect", is_opportunity: true, created_by: CREATOR.email, assigned_to_address: CREATOR.email, "created_by.x": CREATOR.email } as never, null)
+  await updateClient(made.id, { title: "Claimed", created_by: CREATOR.email, assigned_to_address: CREATOR.email } as never)
+  assert.ok(!Object.keys(stored(made.id)).some((k) => k.startsWith("created_by") || k.startsWith("assigned_to_address")), "no session, no creator; no name, no assignee")
 }))
 
-test("whoever creates a deal types its amounts and sees them after saving, and nobody else does", () => quietly(async () => {
+test("whoever creates a deal is its creator, whoever they name is its assignee, and it is there for no one else", () => quietly(async () => {
   for (const [who, session] of Object.entries(OTHERS)) {
-    viewer = session
-    const { status, raw } = await write("POST", { name: "Dana Example", title: `New by ${who}`, is_opportunity: true, disposition: "discovery", assigned_to: "Invented crm", pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime })
-    assert.equal(status, 201, who)
-    const { id } = (JSON.parse(raw) as { client: { id: string } }).client
-    assert.deepEqual(amountsOf(id), { pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime }, who)
+    const made = await as(session, () => post({ name: "Dana Example", title: `New by ${who}`, is_opportunity: true, disposition: "discovery", assigned_to: "Invented assignee", pitch_value: OPEN.pitch, monthly_retainer: OPEN.retainer, lifetime_value: OPEN.lifetime }))
+    assert.equal(made.status, 201, who)
+    const id = newId(made)
+    assert.deepEqual(ownersOf(id), { created_by: session.email, assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" }, who)
     // Under the founder's address without a verified email the deal is his, and only his verified sign-in opens it.
-    const mine = session === UNVERIFIED ? [] : sorted(...Object.values(OPEN))
-    assert.deepEqual(figuresIn(raw), mine, `${who}: the answer`)
-    assert.deepEqual(figuresIn((await get("admin/crm/clients", `?id=${id}`)).raw), mine, `${who}: read again`)
-    for (const other of Object.values(OTHERS).filter((o) => o !== session)) {
-      viewer = other
-      assert.deepEqual(amountsIn((await get("admin/crm/clients", `?id=${id}`)).raw), [], `${other.email} on the one by ${who}`)
+    assert.deepEqual(figuresIn(made.raw), session === UNVERIFIED ? [] : sorted(...Object.values(OPEN)), `${who}: the answer`)
+    for (const [other, reader] of Object.entries(EVERYONE)) {
+      const { status } = await as(reader, () => get("admin/crm/clients", `?id=${id}`))
+      assert.equal(status, reader === FOUNDER || reader === ASSIGNEE || (reader === session && session !== UNVERIFIED) ? 200 : 404, `${other} on the one by ${who}`)
     }
   }
-  viewer = FOUNDER
-  assert.ok(figuresIn((await write("POST", { name: "Dana Example", pitch_value: OPEN.pitch })).raw).includes(OPEN.pitch))
 }))
 
-test("converting a lead makes whoever converted it the deal's creator, whatever the request says", () => quietly(async () => {
+test("a roster that cannot be read stops an assignment, rather than storing one its assignee could not open", () => quietly(async () => {
+  const before = ownersOf("deal-open")
+  const collection = db.collection.bind(db)
+  db.collection = ((name: string) => {
+    if (name === "crm_team_members") throw new Error("unavailable")
+    return collection(name)
+  }) as typeof db.collection
+  assert.equal((await as(CREATOR, () => put({ id: "deal-open", assigned_to: "Invented intern" }))).status, 500)
+  assert.deepEqual(ownersOf("deal-open"), before)
+  assert.equal((await put({ id: "deal-open", title: "Spring film" })).status, 200, "a save that leaves the assignee alone needs no roster")
+}))
+
+test("converting a lead makes whoever converted it the deal's creator, and the lead's assignee its assignee", () => quietly(async () => {
   let n = 0
   for (const [who, session] of Object.entries(EVERYONE)) {
     const id = `lead-${++n}`
-    db.docs.set(`leads/${id}`, { ...LEE, status: "engaged", source: "manual", assigned_to: "Invented crm", created_by: "someone.else@example.test", created_at: AT, updated_at: AT })
-    viewer = session
-    const res = await handler("admin/leads/[id]/convert", "POST")(request(`admin/leads/${id}/convert`, { method: "POST", body: { created_by: "crm@example.test" } }), { params: Promise.resolve({ id }) })
-    const raw = await res.text()
-    assert.equal(res.status, 200, `${who}: ${raw}`)
-    const { client } = JSON.parse(raw) as { client: { id: string } }
-    assert.deepEqual([stored(client.id).created_by, stored(client.id).is_opportunity], [session.email, true], who)
-    if (session === UNVERIFIED) assert.deepEqual(amountsIn(JSON.stringify(client)), [], "the answer follows the rule too")
-    // It has no amount yet: its creator is sent the empty field, so the form can offer it, and nobody else is.
-    assert.equal("pitch_value" in JSON.parse((await get("admin/crm/clients", `?id=${client.id}`)).raw).client, session !== UNVERIFIED, who)
+    db.docs.set(`leads/${id}`, { name: "Kim Example", company: "Kim Works", email: "kim@example.test", status: "engaged", source: "manual", assigned_to: "Invented assignee", created_by: "someone.else@example.test", created_at: AT, updated_at: AT })
+    const answer = await as(session, () => call("POST", "admin/leads/[id]/convert", { params: { id }, body: { created_by: CREATOR.email, assigned_to_address: CREATOR.email } }))
+    assert.equal(answer.status, 200, `${who}: ${answer.raw}`)
+    const made = newId(answer)
+    assert.deepEqual([stored(made).is_opportunity, ownersOf(made)], [true, { created_by: session.email, assigned_to: "Invented assignee", assigned_to_address: "assignee@example.test" }], who)
+    assert.equal((await get("admin/crm/clients", `?id=${made}`)).status, session === UNVERIFIED ? 404 : 200, who)
+    assert.equal((JSON.parse(answer.raw) as { client: { is_opportunity?: boolean } }).client.is_opportunity === undefined, session === UNVERIFIED, `${who}: the answer follows the rule too`)
+    assert.equal((await as(INTERN, () => get("admin/crm/clients", `?id=${made}`))).status, session === INTERN ? 200 : 404, who)
   }
 }))
 
-test("a win recorded by staff still reports its stored amount to analytics, on the server only", () => quietly(async () => {
-  viewer = INTERN
-  const { raw } = await write("PUT", { id: "deal-open", disposition: "closed_won", pitch_value: 0 })
-  assert.deepEqual(amountsIn(raw), [])
+test("an account saves for anyone, without its amounts; only the founder and its creator make it a deal", () => quietly(async () => {
+  const forms: Record<string, unknown>[] = [{}, { pitch_value: 0, monthly_retainer: 0, lifetime_value: 0 }, { monthly_retainer: null, lifetime_value: "" }, { retainer: 1, "Monthly Retainer": 1, ltv: 1, "monthly_retainer.x": 1 }]
+  for (const [who, session] of Object.entries(OTHERS)) {
+    for (const id of ACCOUNTS.filter((a) => !THEIR_ACCOUNTS.get(session)?.includes(a))) {
+      for (const amounts of forms) {
+        const before = amountsOf(id)
+        const { status, raw } = await as(session, () => put({ id, notes: who, is_opportunity: false, assigned_to: "Invented assignee", ...amounts }))
+        assert.equal(status, 200, who)
+        assert.deepEqual([stored(id).notes, stored(id).assigned_to, amountsOf(id)], [who, "Invented assignee", before], who)
+        assert.ok(!("assigned_to_address" in stored(id)), "an account's assignee is a name and no more")
+        assert.deepEqual([figuresIn(raw), accountsWithAmounts(raw)], [[], []], who)
+      }
+      // Making it a deal would hide it from everyone else and open its amounts to whoever did.
+      assert.equal((await put({ id, is_opportunity: true, assigned_to: session.name })).status, 403, who)
+      assert.equal(stored(id).is_opportunity, false)
+    }
+  }
+  assert.equal((await as(INTERN, () => put({ id: "client-1", monthly_retainer: OPEN.retainer, is_opportunity: true, assigned_to: "Invented assignee" }))).status, 200)
+  assert.deepEqual([stored("client-1").is_opportunity, stored("client-1").monthly_retainer], [true, OPEN.retainer])
+  assert.ok(!("assigned_to_address" in stored("client-1")), "the name was on it already, typed by anyone: nothing is read from it")
+  assert.equal((await as(ASSIGNEE, () => get("admin/crm/clients", "?id=client-1"))).status, 404)
+}))
+
+test("a win recorded by the assignee reports the stored amount to analytics, on the server only", () => quietly(async () => {
+  assert.equal((await as(ASSIGNEE, () => put({ id: "deal-open", disposition: "closed_won" }))).status, 200)
   assert.deepEqual(wonEvents.map((e) => e.value), [OPEN.pitch])
 }))
 
-test("a creator deletes their own deal; below full admin nobody deletes another's, or an account", () => quietly(async () => {
-  for (const session of [CRM_ONLY, INTERN]) {
-    viewer = session
-    const theirs = session === CRM_ONLY ? visibleTo(CRM_ONLY) : [] // The intern created client-1, but an account is not a deal.
-    for (const id of IDS.filter((i) => !theirs.includes(i))) {
-      const { status, raw } = await remove(id)
-      assert.equal(status, 403, `${session.email} on ${id}`)
-      assert.deepEqual(amountsIn(raw), [])
-      assert.ok(stored(id), `${id} is still there`)
-    }
-    assert.equal((await remove("no-such-deal")).status, 403)
-  }
-  viewer = CRM_ONLY
-  for (const id of visibleTo(CRM_ONLY)) {
-    assert.equal((await remove(id)).status, 200, id)
-    assert.equal(stored(id), undefined, `${id} is gone`)
-  }
-  viewer = FULL
-  assert.equal((await remove("deal-named")).status, 200, "a full admin still deletes any")
+test("who deletes: a deal, the founder or its creator, whatever their role; an account, a full admin", () => quietly(async () => {
+  assert.equal((await as(SUPER, () => remove("deal-second"))).status, 404, "a super admin does not see it")
+  assert.equal((await as(FULL, () => remove("deal-won"))).status, 200)
+  assert.equal((await as(CREATOR, () => remove("deal-second"))).status, 200)
+  assert.equal((await as(FOUNDER, () => remove("deal-named"))).status, 200)
+  for (const session of [CREATOR, ASSIGNEE, INTERN]) assert.equal((await as(session, () => remove("client-2"))).status, 403, "its creator included: an account is not a deal")
+  assert.equal((await as(INTERN, () => remove("client-1"))).status, 403)
+  assert.equal((await as(FULL, () => remove("client-2"))).status, 200)
   viewer = null
-  assert.equal((await remove("deal-won")).status, 401)
-  assert.ok(stored("deal-won"))
+  assert.equal((await remove("deal-open")).status, 401)
+  assert.deepEqual([...db.all("crm_clients").keys()].sort(), ["client-1", "deal-founders", "deal-older", "deal-open"])
 }))
 
-test("a creator's delete is refused, like anyone's, while a task points at the deal", () => quietly(async () => {
+test("a delete is refused while records point at it, and the refusal counts only what the person may see", () => quietly(async () => {
+  const refusal = async (who: User, id: string) => {
+    const { status, raw } = await as(who, () => remove(id))
+    assert.equal(status, 409, raw)
+    assert.ok(stored(id))
+    return (JSON.parse(raw) as { error: string }).error
+  }
   db.docs.set("crm_meta/task_migration", { completed: true })
-  db.docs.set("crm_tasks/task-1", { title: "Call Dana", status: "not_started", opportunity_id: "deal-open", assigned_to: "Invented crm", created_at: AT, updated_at: AT })
   crm().invalidateTaskMigrationFlag()
   try {
-    viewer = CRM_ONLY
-    const { status, raw } = await remove("deal-open")
-    assert.equal(status, 409, raw)
-    assert.ok(stored("deal-open"))
-    assert.equal((await remove("deal-second")).status, 200)
+    assert.match(await refusal(FOUNDER, "client-1"), /while records still point at it: 3 opportunities\./)
+    assert.match(await refusal(FULL, "client-1"), /while records still point at it: 1 opportunity, other records\./)
+    assert.match(await refusal(SUPER, "client-1"), /while records still point at it: other records\./)
+    db.docs.set("crm_tasks/task-1", { title: "Call Dana", status: "not_started", opportunity_id: "deal-open", assigned_to: "Invented creator", created_at: AT, updated_at: AT })
+    assert.match(await refusal(CREATOR, "deal-open"), /1 task\./)
   } finally {
     crm().invalidateTaskMigrationFlag()
   }
@@ -557,100 +608,112 @@ test("a creator's delete is refused, like anyone's, while a task points at the d
 test("answering staff changes neither the cached records nor what the founder reads next", () => quietly(async () => {
   const { getClients } = crm()
   const before = structuredClone(await getClients())
-  for (const session of Object.values(OTHERS)) {
-    viewer = session
-    for (const c of CASES) await c.call()
-  }
-  const cached = await getClients()
-  assert.deepEqual(cached, before)
-  assert.ok(cached.find((d) => d.id === "deal-open")?.pitch_value === OPEN.pitch)
-  viewer = FOUNDER
-  assert.ok(figuresIn((await get("admin/crm/clients")).raw).includes(OPEN.pitch))
+  for (const session of Object.values(OTHERS)) for (const c of CASES) await as(session, c.call)
+  assert.deepEqual(await getClients(), before)
+  const { raw } = await as(FOUNDER, () => get("admin/crm/clients"))
+  assert.deepEqual([dealsIn(raw), figuresIn(raw)], [DEALS, sorted(...Object.values(AMOUNTS).flatMap((a) => Object.values(a)))])
 }))
-
-test("the helper answers with copies: a frozen record is left as it was", () => {
-  const { dealForViewer, dealsForViewer, pipelineForViewer, totalForViewer, dealUpdatesFrom, analyticsEventsForViewer } = load("../deal-amounts") as typeof import("../deal-amounts")
-  const deal = Object.freeze({ id: "d", title: "Spring film", value: OPEN.pitch, pitch_value: OPEN.pitch, created_by: "seller@example.test" })
-  const column = Object.freeze({ stage: "proposal", totalValue: OPEN.pitch, opportunities: Object.freeze([deal]) as unknown as (typeof deal)[] })
-  const hidden = { id: "d", title: "Spring film", created_by: "seller@example.test" }
-  for (const session of [...Object.values(OTHERS), null]) {
-    assert.deepEqual(dealForViewer(deal, session), hidden)
-    assert.deepEqual(dealsForViewer([deal], session), [hidden])
-    assert.equal(JSON.stringify(pipelineForViewer([column], session)), JSON.stringify([{ stage: "proposal", opportunities: [hidden] }]))
-    assert.equal(totalForViewer([deal], session, (d) => d.value), undefined)
-    assert.deepEqual(dealUpdatesFrom({ title: "x", pitch_value: 0 }, session, deal), { title: "x" })
-  }
-  for (const session of [FOUNDER, person("seller", "crm_only")]) {
-    assert.deepEqual(dealForViewer(deal, session), deal)
-    assert.notEqual(dealForViewer(deal, session), deal)
-    assert.deepEqual(dealUpdatesFrom({ pitch_value: 0 }, session, deal), { pitch_value: 0 })
-    assert.equal(totalForViewer([deal], session, (d) => d.value), OPEN.pitch)
-  }
-  assert.equal(totalForViewer([], FOUNDER, () => 1), 0, "his total over no deals is a real zero")
-  // An events answer without the won event keeps its totals: they are not made from deals.
-  const plain = { data: [{ eventName: "sign_up", eventValue: 3 }], totalRevenue: 3 }
-  assert.deepEqual(analyticsEventsForViewer(plain, CRM_ONLY), plain)
-})
 
 // ── Stored and emailed copies ─────────────────────────────────────────────────────────────────────────────────────
 
-test("the weekly digest, the stale-deal email and the follow-up email carry no amount, nor do their run records", () => quietly(async () => {
-  db.docs.set("team_members/m1", { name: "Invented intern", email: "intern@example.test", isActive: true })
-  for (const job of ["weekly-digest", "stale-opportunity-alert", "lead-followup-digest"]) {
-    const res = await handler(`cron/${job}`, "GET")(new NextRequest(`https://example.test/api/cron/${job}`, { headers: { authorization: "Bearer test-only" } }))
-    const raw = await res.text()
-    assert.equal(res.status, 200, `${job}: ${raw}`)
-    assert.deepEqual(amountsIn(raw), [], job)
+const cron = async (job: string): Promise<Answer> => {
+  const res = await handler(`cron/${job}`, "GET")(new NextRequest(`https://example.test/api/cron/${job}`, { headers: { authorization: "Bearer test-only" } }))
+  return { status: res.status, raw: await res.text() }
+}
+
+test("the follow-up email carries a person's own deals, each to an address that may see it, and no amount", () => quietly(async () => {
+  // The digest finds a person's address by name in `team_members`, so it is given a wrong one here: the intern, under the
+  // assignee's name. What the deal says about its owner decides, not that list.
+  const members = { "Invented assignee": ASSIGNEE.email, "Invented full": FULL.email, "Invented creator": CREATOR.email, "Invented super": SUPER.email }
+  const put = (list: Record<string, string>) => Object.entries(list).forEach(([name, email], i) => db.docs.set(`team_members/m${i}`, { name, email, isActive: true }))
+  put(members)
+  db.docs.set("leads/lead-1", { name: "Kim Example", email: "kim@example.test", status: "contacted", assigned_to: "Invented full", next_followup_date: daysFromNow(-1).slice(0, 10), created_at: AT, updated_at: AT })
+  await (load("../firestore-leads") as typeof import("../firestore-leads")).getLeads({ fresh: true })
+  // A deal assigned to the founder reaches him at his own address.
+  db.docs.set("crm_clients/deal-older", { ...stored("deal-older"), assigned_to: "Invented founder" })
+  db.docs.set("team_members/founder", { name: "Invented founder", email: FOUNDER.email, isActive: true })
+  const run = await cron("lead-followup-digest")
+  assert.equal(run.status, 200, run.raw)
+  const got = Object.fromEntries(sent.map((m) => [m.to, dealsIn(JSON.stringify(m))]))
+  assert.deepEqual(got, { [ASSIGNEE.email]: ["deal-open"], [FULL.email]: [], [FOUNDER.email]: ["deal-older"] })
+  assert.ok(sent.some((m) => m.to === FULL.email && m.html.includes("Kim Example")), "their leads still reach them")
+  assert.deepEqual(figuresIn(JSON.stringify(sent)), [])
+  assert.match(run.raw, /"dealsLeftOut":3/, "the run says how many it left out")
+
+  sent.length = 0
+  put({ ...members, "Invented assignee": INTERN.email })
+  await cron("lead-followup-digest")
+  assert.ok(!sent.some((m) => m.to === INTERN.email), "an address that is not the deal's gets nothing")
+}))
+
+test("the stale-deal email carries every deal to the founder, their own to anyone else, and no amount", () => quietly(async () => {
+  const configured = process.env.STALE_OPP_ALERT_RECIPIENT
+  try {
+    for (const [to, deals] of [[FOUNDER.email, OPEN_DEALS], [CREATOR.email, ["deal-open", "deal-second"]], [ASSIGNEE.email, ["deal-open"]], ["team@example.test", []]] as const) {
+      process.env.STALE_OPP_ALERT_RECIPIENT = to
+      sent.length = 0
+      const { status, raw } = await cron("stale-opportunity-alert")
+      assert.equal(status, 200, raw)
+      assert.deepEqual([sent.length, dealsIn(JSON.stringify(sent))], [deals.length ? 1 : 0, deals], to)
+      assert.deepEqual(figuresIn(raw + JSON.stringify(sent)), [], to)
+      for (const mail of sent) assert.doesNotMatch(`${mail.subject} ${mail.html} ${mail.text}`, /\$/)
+    }
+  } finally {
+    process.env.STALE_OPP_ALERT_RECIPIENT = configured
   }
+}))
+
+test("the stored weekly digest and the run records name no deal and carry no amount", () => quietly(async () => {
+  const { status, raw } = await cron("weekly-digest")
+  assert.equal(status, 200, raw)
   const digests = JSON.stringify([...db.all("weekly_digests").values()])
   assert.ok(digests.includes("wonDealsThisWeek"))
-  assert.deepEqual(amountsIn(digests), [])
-  assert.equal(db.all("cron_runs").size, 3)
-  assert.deepEqual(amountsIn(JSON.stringify([...db.all("cron_runs").values()])), [])
-  assert.ok(sent.length >= 2, "both emails were written")
-  for (const mail of sent) {
-    assert.ok(JSON.stringify(mail).includes("Spring film"))
-    assert.deepEqual(amountsIn(JSON.stringify(mail)), [])
-    assert.doesNotMatch(`${mail.subject} ${mail.html} ${mail.text}`, /\$/)
-  }
+  for (const copy of [raw, digests, JSON.stringify([...db.all("cron_runs").values()])]) assert.deepEqual([dealsIn(copy), figuresIn(copy)], [[], []])
 }))
 
 // ── Ask and the connector ─────────────────────────────────────────────────────────────────────────────────────────
 
-test("Ask and the 434 connector find a deal without its amounts, its creator included, and moving its stage keeps them", () => quietly(async () => {
+test("Ask and the 434 connector find a person's own deals, without their amounts, and move the stage of no other", () => quietly(async () => {
   // The connector's find is the same reader (lib/connector-434/tools.ts; lib/ask/server.ts liveAskData).
   const { liveAskData, liveApply } = load("../ask/server") as typeof import("../ask/server")
   for (const [who, session] of Object.entries(EVERYONE)) {
     const data = liveAskData(session, { founder: session === FOUNDER } as never)
-    const found = JSON.stringify([await data.find("film", ["opportunities"]), await data.find("OPP-1001", ["opportunities"]), await data.stageTarget("opportunity", "deal-open")])
-    assert.ok(found.includes("Spring film"), who)
-    assert.deepEqual(amountsIn(found), [], who)
+    const byWords = JSON.stringify(await data.find("film", ["opportunities"]))
+    assert.deepEqual([dealsIn(byWords), figuresIn(byWords)], [dealsOf(session), []], who)
+    for (const id of DEALS) {
+      const mine = dealsOf(session).includes(id)
+      const ref = String(RECORDS[id].ref)
+      const found = await data.find(ref, ["opportunities"])
+      assert.equal(JSON.stringify(found).includes(String(RECORDS[id].title)), mine, `${who}, ${ref}`)
+      if (!mine) assert.deepEqual(found, await data.find("OPP-9999", ["opportunities"]), `${who}: as a reference nobody has`)
+      assert.equal((await data.resolveRef(ref)) !== null, mine, `${who}, ${ref}`)
+      assert.equal((await data.stageTarget("opportunity", id)) !== null, mine, `${who}, ${ref}`)
+      const move = () => liveApply(session, { founder: session === FOUNDER } as never)("opportunity", id, "discovery")
+      const before = structuredClone(stored(id))
+      if (mine) {
+        await move()
+        assert.deepEqual([stored(id).disposition, amountsOf(id), ownersOf(id)], ["discovery", Object.fromEntries(Object.entries(before).filter(([k]) => k in amountsOf(id))), { created_by: before.created_by, assigned_to: before.assigned_to, assigned_to_address: before.assigned_to_address }], who)
+      } else {
+        await assert.rejects(move, /That record was not found/, `${who}, ${ref}`)
+        assert.deepEqual(stored(id), before)
+      }
+    }
   }
-  const before = amountsOf("deal-open")
-  await liveApply(CRM_ONLY, { founder: false } as never)("opportunity", "deal-open", "discovery")
-  assert.equal(stored("deal-open").disposition, "discovery")
-  assert.equal(stored("deal-open").created_by, "crm@example.test")
-  assert.deepEqual(amountsOf("deal-open"), before)
 }))
 
 // ── A new reader cannot be forgotten ──────────────────────────────────────────────────────────────────────────────
 
 /**
- * Files that read whole deals and do not call lib/deal-amounts.ts, and why their answer holds no amount. A new route,
- * connector tool or Ask tool that reads deals fails this test until it calls the helper or is explained here.
+ * Files that read deals and do not ask whose they are, and why that is right. A new route, connector tool or Ask tool that
+ * reads deals fails this test until it asks (lib/deal-owners.ts, lib/deal-amounts.ts) or is explained here.
  */
-const NO_AMOUNT_IN_ANSWER: Record<string, string> = {
-  "app/api/admin/followups/route.ts": "answers with names, dates and links",
-  "app/api/admin/instagram/attributed-leads/route.ts": "answers with names, addresses and sources",
-  "app/api/admin/kpis/funnel/route.ts": "answers with counts, rates and days",
-  "app/api/cron/lead-followup-digest/route.ts": "emails names, dates and days overdue",
-  "app/api/cron/stale-opportunity-alert/route.ts": "emails names, dates and days overdue",
-  "app/api/cron/weekly-digest/route.ts": "stores counts",
-  "lib/ask/server.ts": "answers with references, names and stages; the stage edit writes the stage alone",
-  "lib/connector-434/contacts-server.ts": "counts a contact's open deals",
+const NOT_BY_PERSON: Record<string, string> = {
+  "app/api/admin/kpis/funnel/route.ts": "counts deals by stage for the Funnel page, names none: left as it is, reported with TSK-179",
+  "app/api/cron/weekly-digest/route.ts": "stores counts, names none",
+  "lib/connector-434/contacts-server.ts": "the founder's tools alone: how many deals are open for a contact",
 }
 
-test("every route, connector tool and Ask tool that reads deals applies the rule, or is listed with its reason", () => {
+test("every route, connector tool and Ask tool that reads deals asks whose they are, or is listed with its reason", () => {
   const root = join(__dirname, "..", "..")
   const walk = (dir: string): string[] =>
     readdirSync(dir).flatMap((n) => {
@@ -659,78 +722,79 @@ test("every route, connector tool and Ask tool that reads deals applies the rule
       return /\.tsx?$/.test(n) ? [p] : []
     })
   const READS = /\b(getClients|getClientById|getClientsByStatus|getOpportunities|getOpportunityById|getOpportunitiesByStage|getOpportunitiesByClient|getOpportunityByRef|getPipelineView|getCustomer360|createClient|updateClient|convertLeadToClient)\s*\(/
-  const HELPER = /\b(dealForViewer|dealsForViewer|pipelineForViewer|totalForViewer)\s*\(/
+  const ASKS = /\b(clientForViewer|clientsForViewer|dealsForViewer|pipelineForViewer|clientSaveFor|maySeeDeal)\s*\(|getCustomer360\(id, dealViewerOf\(session\)\)/
   const readers = ["app/api", "lib/connector-434", "lib/ask"].flatMap((d) => walk(join(root, d)))
     .map((p) => ({ path: relative(root, p).split(sep).join("/"), src: readFileSync(p, "utf8") }))
     .filter((f) => /firestore-crm|customer-360/.test(f.src) && READS.test(f.src))
-  const unfiltered = readers.filter((f) => !HELPER.test(f.src) && !(f.path === "app/api/admin/crm/clients/[id]/360/route.ts" && f.src.includes("getCustomer360(id, session)"))).map((f) => f.path)
-  assert.deepEqual(unfiltered.sort(), Object.keys(NO_AMOUNT_IN_ANSWER).sort())
-  assert.ok(readers.length > unfiltered.length)
+  const unasked = readers.filter((f) => !ASKS.test(f.src)).map((f) => f.path)
+  assert.deepEqual(unasked.sort(), Object.keys(NOT_BY_PERSON).sort())
+  assert.ok(readers.length > unasked.length)
 })
 
 // ── The pages ─────────────────────────────────────────────────────────────────────────────────────────────────────
 
-test("the pages draw the amounts they were sent, label a person's own totals, and put nothing where one is hidden", () => {
-  mockModule("next/navigation", { useSearchParams: () => new URLSearchParams(), useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/admin/opportunities" })
-  const seed = (load("../../components/crm/types") as typeof import("../../components/crm/types")).BRAND_GOALS
-  let goals: BrandGoal[] = seed
-  mockModule("../../hooks/useBrandGoals", { useBrandGoals: () => ({ goals, isLoading: false, refetch: () => {} }) })
-  const { amountsScope, dealsForViewer } = load("../deal-amounts") as typeof import("../deal-amounts")
+test("the pages draw the deals they were sent, say a person's own totals are theirs, and draw the goals for the founder", () => {
+  mockModule("next/navigation", { useSearchParams: () => new URLSearchParams("tab=brand-goals"), useRouter: () => ({ push() {}, replace() {} }), usePathname: () => "/admin/opportunities" })
+  const { amountsScope, clientsForViewer } = load("../deal-amounts") as typeof import("../deal-amounts")
+  const { dealViewerOf } = load("../deal-owners") as typeof import("../deal-owners")
   const VIEWS = ["OpportunitiesKanbanView", "ArchivedOpportunitiesSection", "ClientsView", "DashboardView"] as const
-  // As the clients route answers: every record has a pitch value, 0 when none is stored, and nobody is filtered out.
-  const records = Object.entries(DEALS).map(([id, d]) => ({ id, contacts: [], web_links: [], docs: [], tags: [], created_at: AT, updated_at: AT, pitch_value: AMOUNTS[id].pitch, ...d, assigned_to: "" }))
+  const markup = (name: string, props: object) =>
+    renderToStaticMarkup(createElement((load(`../../components/crm/${name}`) as Record<string, never>)[name.split("/").pop()!], props as never)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
+  // As the clients route answers: every record has a pitch value, 0 when none is stored. Nobody is filtered out by name.
+  const records = Object.entries(RECORDS).map(([id, d]) => ({ id, contacts: [], web_links: [], docs: [], tags: [], created_at: AT, updated_at: AT, pitch_value: AMOUNTS[id].pitch, ...d, assigned_to: "" }))
   const pages = (session: User) => {
-    const clients = dealsForViewer(records, session)
-    const archivedOpportunities = clients.map((c) => ({ ...c, is_archived: true, archived_at: AT }))
-    const props = { clients, tasks: [], allAmounts: amountsScope(session) === "all", stats: null, pipeline: [], currentUser: null, searchQuery: "", archivedOpportunities, assigneeFilter: "all", sourceFilter: "all" }
-    const text = (name: string) =>
-      renderToStaticMarkup(createElement((load(`../../components/crm/${name}`) as Record<string, never>)[name], props as never)).replace(/<[^>]+>/g, " ").replace(/\s+/g, " ")
-    const drawn = Object.fromEntries(VIEWS.map((name) => [name, text(name)])) as Record<(typeof VIEWS)[number], string>
+    const deals = dealViewerOf(session)
+    const clients = clientsForViewer(records, deals)
+    const archivedOpportunities = clients.filter((c) => c.id.startsWith("deal-")).map((c) => ({ ...c, is_archived: true, archived_at: AT }))
+    const props = { clients, tasks: [], allDeals: amountsScope(deals) === "all", stats: null, pipeline: [], currentUser: null, searchQuery: "", archivedOpportunities, assigneeFilter: "all", sourceFilter: "all" }
+    const drawn = Object.fromEntries(VIEWS.map((name) => [name, markup(name, props)])) as Record<(typeof VIEWS)[number], string>
     return { ...drawn, all: Object.values(drawn).join("\n") }
   }
 
-  // Nothing of their own: no figure, no label, no goals.
+  // No deal of their own: the accounts, and no figure, label or goal.
   const none = pages(SUPER)
-  assert.ok(none.all.includes("Spring film"))
+  assert.ok(none.ClientsView.includes("Example Works"))
+  assert.deepEqual(dealsIn(none.all), [])
   assert.doesNotMatch(none.all, /\$|NaN|undefined|Goals|[Yy]our deals/)
 
-  // Two open deals of their own: those figures only, and each total says whose it is.
-  const mine = pages(CRM_ONLY)
+  // Two open deals of their own: whole, and every total and count says whose it is.
+  const mine = pages(CREATOR)
+  assert.deepEqual(dealsIn(mine.all), ["deal-open", "deal-second"])
   assert.match(mine.OpportunitiesKanbanView, /Your deals \$48\.1K/) // canon: invented figure
   assert.match(mine.OpportunitiesKanbanView, /Your deals \$21\.4K/) // canon: invented figure
-  assert.match(mine.ClientsView, /your deals \$69,530/) // canon: invented figure
-  assert.doesNotMatch(mine.ArchivedOpportunitiesSection, /your deals/, "no win or loss of theirs")
-  assert.doesNotMatch(mine.all, new RegExp(["\\$0(?!\\.)", "NaN", "undefined", "Goals", ...[WON, OLDER, NAMED, FOUNDERS].map((a) => `\\$${Math.floor(a.pitch / 1000)}`)].join("|")))
-  assert.match(pages(FULL).ArchivedOpportunitiesSection, /your deals: \$71\.9K won/) // canon: invented figure
+  assert.match(mine.ClientsView, /Your deals: 2 · \$69,530/) // canon: invented figure
+  assert.match(mine.ArchivedOpportunitiesSection, /Your deals: 2 archived/)
+  assert.doesNotMatch(mine.all, /NaN|undefined|Goals/)
+  assert.match(pages(FULL).ClientsView, /Your deals: 1 won/)
 
   const his = pages(FOUNDER)
-  assert.match(his.all, /Goals/)
+  assert.match(his.OpportunitiesKanbanView, /Goals/)
+  assert.match(his.DashboardView, /of goal won this year/)
   assert.match(his.OpportunitiesKanbanView, /\$131\.3K/, "a column's total over everyone's deals") // canon: invented figure
   assert.doesNotMatch(his.all, /[Yy]our deals/)
 
-  // A holder of the deals permission: the goal, the percent, and their own wins where they have any.
-  goals = seed.map((g, i) => ({ ...g, progress: i === 0 ? { percent_won: 37, own_won: WON.pitch } : { percent_won: 12 } }))
-  const holder = pages(SUPER)
-  assert.match(holder.DashboardView, /37% of goal won this year/)
-  assert.match(holder.DashboardView, /12% of goal won this year/)
-  assert.equal(holder.DashboardView.match(/\$71\.9K from your deals/g)?.length, 1, "and nothing in the place of a win they do not have") // canon: invented figure
-  assert.match(holder.OpportunitiesKanbanView, /37%/)
-  assert.doesNotMatch(holder.all, /in pipeline|NaN|undefined|\$0(?!\.)/)
+  // The settings page has the goals tab for the founder alone, also when the address asks for it.
+  const settings = (founder: boolean) => markup("settings/SettingsShell", { currentUser: SUPER, founder })
+  assert.match(settings(true), /Brand goals.*Brand sales goals/)
+  assert.doesNotMatch(settings(false), /[Bb]rand/)
 })
 
-test("the deal form offers the amount on a new deal and where it was sent, and nowhere else", () => {
-  mockModule("../../components/admin/DetailDrawer", { DetailDrawer: ({ children }: { children: never }) => createElement("form", null, children) })
+test("the deal form offers delete and the assignee to whoever may give the deal, and its amount to everyone it opens for", () => {
+  mockModule("../../components/admin/DetailDrawer", { DetailDrawer: ({ children, footer }: { children: never; footer: never }) => createElement("form", null, children, footer) })
   mockModule("../../hooks/useTeamMembers", { useTeamMembers: () => ({ teamMembers: [], members: [], isLoading: false }) })
   const { OpportunityDetailDrawer } = load("../../components/crm/OpportunityDetailDrawer") as { OpportunityDetailDrawer: never }
   const formData = {
     company_name: "Example Works", existing_company_id: "deal-open", linked_company_id: null, contacts: [], title: "Spring film", status: "prospect", brand: "434 Media", pitch_value: "",
-    next_followup_date: "", assigned_to: "", notes: "", source: "", is_opportunity: true, disposition: "proposal", doc: "", web_links: [], docs: [],
+    next_followup_date: "", assigned_to: "Invented assignee", notes: "", source: "", is_opportunity: true, disposition: "proposal", doc: "", web_links: [], docs: [],
   }
-  const form = (isEditing: boolean, amountSent: boolean) =>
-    renderToStaticMarkup(createElement(OpportunityDetailDrawer, { open: true, isSaving: false, isEditing, amountSent, formData, existingClients: [], onFormChange() {}, onSave() {}, onClose() {} } as never))
-  assert.match(form(false, false), /Pitch Value/)
-  assert.match(form(true, true), /Pitch Value/)
-  const hidden = form(true, false)
-  assert.ok(hidden.includes("Spring film"), "the form itself is drawn")
-  assert.doesNotMatch(hidden, /Pitch Value|\$/)
+  const form = (isEditing: boolean, mayGive: boolean) =>
+    renderToStaticMarkup(createElement(OpportunityDetailDrawer, { open: true, isSaving: false, isEditing, mayGive, formData, existingClients: [], onFormChange() {}, onSave() {}, onClose() {}, onDelete() {}, onArchive() {} } as never))
+  const [creators, assignees, fresh] = [form(true, true), form(true, false), form(false, false)]
+  for (const html of [creators, assignees, fresh]) assert.match(html, /Pitch Value/)
+  for (const html of [creators, fresh]) assert.match(html, /aria-label="Assigned to"/, "whoever creates a deal chooses its assignee")
+  assert.doesNotMatch(assignees, /aria-label="Assigned to"/)
+  assert.match(assignees, /Invented assignee/, "it says who, and does not offer a change")
+  assert.match(creators, /Delete/)
+  assert.doesNotMatch(assignees, /Delete/)
+  assert.match(assignees, /Archive/)
 })

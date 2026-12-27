@@ -27,7 +27,7 @@ import { assignRefIfMissing, createWithRef, firestoreRefStore, parseRef, type Re
 import { numberOnUpdate } from "./record-refs-backfill"
 import { convertLeadOnce, type ConvertOutcome } from "./lead-convert"
 import { clientDeleteRefusal, type ClientDependents } from "./client-delete"
-import { dealCreatorStamp, withoutCreator } from "./deal-amounts"
+import { assigneeAddress, assigneeKey, dealCreatorStamp, withoutDealOwners } from "./deal-owners"
 import { readTaskMigrationFlag } from "./task-migration-flag"
 
 // Re-export collection names
@@ -401,8 +401,9 @@ function normalizeClientData(rawData: Record<string, unknown>): ClientRecord {
     archived_at: (rawData.archived_at || undefined) as string | undefined,
     // Tags
     tags: (rawData.tags || []) as string[],
-    // Who created it (lib/deal-amounts.ts)
+    // Whose it is (lib/deal-owners.ts)
     created_by: typeof rawData.created_by === "string" && rawData.created_by.trim() ? rawData.created_by.trim() : undefined,
+    assigned_to_address: typeof rawData.assigned_to_address === "string" && rawData.assigned_to_address.trim() ? rawData.assigned_to_address.trim() : undefined,
     // Timestamps
     created_at: (rawData.created_at || new Date().toISOString()) as string,
     updated_at: (rawData.updated_at || new Date().toISOString()) as string,
@@ -419,14 +420,50 @@ export async function getClientById(id: string): Promise<ClientRecord | null> {
   return rawClient ? normalizeClientData(rawClient) : null
 }
 
+/** What a caller gives to create a client or a deal: the two owners' addresses are not among it (lib/deal-owners.ts). */
+export type NewClient = Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by" | "assigned_to_address">
+
+/** The address behind an assignee's name, from the roster as it is now. A failed read throws, so the save fails: a deal is
+    never stored with an assignee who cannot open it only because the roster was unreadable. */
+async function readAssigneeAddress(name: unknown): Promise<string | null> {
+  if (!assigneeKey(name)) return null
+  const roster = await getDb().collection("crm_team_members").get()
+  return assigneeAddress(name, roster.docs.map((d) => d.data()))
+}
+
+/** A new record with its creator and, on a deal, its assignee's address beside the name. */
+async function withOwners(data: NewClient, createdBy: string | null): Promise<Omit<ClientRecord, "id" | "created_at" | "updated_at">> {
+  const address = data.is_opportunity ? await readAssigneeAddress(data.assigned_to) : null
+  return { ...stripClientSystemFields(data), ...dealCreatorStamp(createdBy), ...(address ? { assigned_to_address: address } : {}) }
+}
+
+/**
+ * A save with the assignee's address kept true to the name beside it. The two are always written together:
+ *  - a deal whose assignee changes gets the new one's address, or loses the old one when the new name gives none;
+ *  - an assignee sent unchanged is left out of the write, and nothing is looked up. So a deal stored before the address
+ *    existed gets none from an ordinary save, and a form opened before somebody handed the deal on cannot undo that;
+ *  - a plain account has none: anyone may type its assignee. Nor does one that becomes a deal with that name kept.
+ */
+async function withAssigneeAddress(before: Record<string, unknown> | null, updates: Record<string, unknown>): Promise<Record<string, unknown>> {
+  const wasDeal = Boolean(before?.is_opportunity)
+  const isDeal = updates.is_opportunity === undefined ? wasDeal : Boolean(updates.is_opportunity)
+  const clear = before?.assigned_to_address === undefined ? {} : { assigned_to_address: null }
+  if (!isDeal) return { ...updates, ...clear }
+  const { assigned_to, ...rest } = updates
+  const changed = assigned_to !== undefined && assigneeKey(assigned_to) !== assigneeKey(before ? normalizeClientData(before).assigned_to : "")
+  if (!changed) return wasDeal ? rest : { ...rest, ...clear }
+  const address = await readAssigneeAddress(assigned_to)
+  return { ...rest, assigned_to, ...(address ? { assigned_to_address: address } : clear) }
+}
+
 // An opportunity gets an OPP reference when it is created. A client is never given one. `ref` and `from_ref` are the
-// store's to write: a caller cannot set or change them. Neither can it set `created_by`: `createdBy` is the session's
-// sign-in address, and it decides who besides the founder sees the deal's amounts (lib/deal-amounts.ts).
+// store's to write: a caller cannot set or change them. Neither can it set the two addresses that decide whose a deal is
+// (lib/deal-owners.ts): `createdBy` is the session's sign-in address, and the assignee's is looked up here by name.
 export async function createClient(
-  data: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by">,
+  data: NewClient,
   createdBy: string | null
 ): Promise<ClientRecord> {
-  const rest = { ...stripClientSystemFields(data), ...dealCreatorStamp(createdBy) }
+  const rest = await withOwners(data, createdBy)
   return data.is_opportunity
     ? createDocumentWithRef<ClientRecord>(CLIENTS_COLLECTION, "OPP", rest)
     : createDocument<ClientRecord>(CLIENTS_COLLECTION, rest)
@@ -436,11 +473,11 @@ export async function updateClient(
   id: string,
   updates: Partial<ClientRecord>
 ): Promise<ClientRecord> {
-  const rest = stripClientSystemFields(updates)
   // A record that this update makes a live opportunity gets its OPP reference: one that has just become an
   // opportunity, or a closed or archived one reopened (lib/record-refs-backfill.ts numberOnUpdate, the founder's rule
   // of 2026-11-19). An open opportunity that merely lacks a reference is left to the backfill.
   const before = await getById<Record<string, unknown>>(CLIENTS_COLLECTION, id)
+  const rest = (await withAssigneeAddress(before, stripClientSystemFields(updates) as Record<string, unknown>)) as Partial<ClientRecord>
   const updated = await updateDocument<ClientRecord>(CLIENTS_COLLECTION, id, rest)
   const asCandidate = (data: Record<string, unknown>) => ({ collection: CLIENTS_COLLECTION, id, type: "OPP" as const, data })
   if (!numberOnUpdate(before ? asCandidate(before) : null, asCandidate(updated as unknown as Record<string, unknown>))) return updated
@@ -464,7 +501,7 @@ export async function getOpportunityByRef(input: string): Promise<ClientRecord |
  */
 export async function convertLeadToClient(
   leadId: string,
-  data: Omit<ClientRecord, "id" | "created_at" | "updated_at" | "created_by">,
+  data: NewClient,
   createdBy: string | null,
 ): Promise<{ outcome: ConvertOutcome; client: ClientRecord | null }> {
   const db = getDb()
@@ -473,7 +510,7 @@ export async function convertLeadToClient(
     leadsCollection: CRM_COLLECTIONS.LEADS,
     clientsCollection: CLIENTS_COLLECTION,
     leadId,
-    client: { ...(stripClientSystemFields(data) as Record<string, unknown>), ...dealCreatorStamp(createdBy), created_at: now, updated_at: now },
+    client: { ...((await withOwners(data, createdBy)) as Record<string, unknown>), created_at: now, updated_at: now },
     convertedAt: new Date().toISOString(),
     now,
   })
@@ -486,9 +523,10 @@ export async function convertLeadToClient(
 /**
  * What still points at a client (M13): tasks that name it as their client or opportunity, opportunities whose parent
  * it is, leads converted into it, and core-model People or Organizations whose `legacy_refs` carry it. A hard delete
- * would leave every one of them dangling, so the delete is refused while any exists.
+ * would leave every one of them dangling, so the delete is refused while any exists. A deal the person deleting may not
+ * see (`maySee`) is not counted among them: `hidden` says only that something else is there (TSK-179).
  */
-export async function getClientDependents(id: string): Promise<ClientDependents> {
+export async function getClientDependents(id: string, maySee: (deal: Record<string, unknown>) => boolean): Promise<ClientDependents> {
   const db = getDb()
   const [byClient, byOpportunity, childOpps, leads, people, orgs] = await Promise.all([
     getUnifiedTasks({ client_id: id }),
@@ -498,11 +536,14 @@ export async function getClientDependents(id: string): Promise<ClientDependents>
     db.collection(CRM_COLLECTIONS.PEOPLE).where("legacy_refs", "array-contains", { collection: CLIENTS_COLLECTION, id }).get(),
     db.collection(CRM_COLLECTIONS.ORGANIZATIONS).where("legacy_refs", "array-contains", { collection: CLIENTS_COLLECTION, id }).get(),
   ])
+  const children = childOpps.docs.filter((d) => d.id !== id)
+  const seen = children.filter((d) => maySee(d.data()))
   return {
     tasks: new Set([...byClient, ...byOpportunity].map((t) => t.id)).size,
-    opportunities: childOpps.docs.filter((d) => d.id !== id).length,
+    opportunities: seen.length,
     leads: leads.size,
     coreRecords: people.size + orgs.size,
+    ...(seen.length < children.length ? { hidden: true } : {}),
   }
 }
 
@@ -511,8 +552,8 @@ export async function getClientDependents(id: string): Promise<ClientDependents>
  * silently delete or orphan tasks and opportunities, and archiving would need a client status that does not exist.
  * A refused delete returns the counts so the caller can say what to move or close first.
  */
-export async function deleteClient(id: string): Promise<{ deleted: true } | { deleted: false; dependents: ClientDependents }> {
-  const dependents = await getClientDependents(id)
+export async function deleteClient(id: string, maySee: (deal: Record<string, unknown>) => boolean): Promise<{ deleted: true } | { deleted: false; dependents: ClientDependents }> {
+  const dependents = await getClientDependents(id, maySee)
   if (clientDeleteRefusal(dependents)) return { deleted: false, dependents }
   await deleteDocument(CLIENTS_COLLECTION, id)
   return { deleted: true }
@@ -722,6 +763,7 @@ function clientOpportunityToOpportunity(c: ClientRecord): Opportunity {
     stage,
     value: c.pitch_value ?? 0,
     created_by: c.created_by,
+    assigned_to_address: c.assigned_to_address,
   }
 }
 
@@ -1714,9 +1756,9 @@ function stripRefFields<T extends object>(data: T): T {
   return Object.fromEntries(Object.entries(data).filter(([k]) => k !== "ref" && k !== "from_ref")) as T
 }
 
-/** A client or deal write without the fields only the store writes: its references and its creator (lib/deal-amounts.ts). */
+/** A client or deal write without the fields only the store writes: its references and its owners (lib/deal-owners.ts). */
 function stripClientSystemFields<T extends object>(data: T): T {
-  return withoutCreator(stripRefFields(data))
+  return withoutDealOwners(stripRefFields(data))
 }
 
 /** The task a reference names (`TSK-142`), or null. Before the unified-tasks migration it looks in each legacy collection. */

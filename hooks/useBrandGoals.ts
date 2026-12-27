@@ -14,8 +14,9 @@ import type { BrandGoal } from "@/components/crm/types"
  * only the numbers shift if a target was overridden — no empty flash, and a
  * graceful fall back to the seed on any fetch failure.
  *
- * Management (editing a target) lives in CRM Settings → Brand goals (super-admin
- * only); this hook is read-only.
+ * Brand goals are the founder's alone (TSK-179): the route answers nobody else, so
+ * only a component drawn for him calls this. Management (editing a target) lives in
+ * CRM Settings → Brand goals; this hook is read-only.
  */
 export function useBrandGoals(enabled = true) {
   const [goals, setGoals] = useState<BrandGoal[]>(BRAND_GOALS)

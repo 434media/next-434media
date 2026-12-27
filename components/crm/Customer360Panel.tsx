@@ -82,8 +82,7 @@ function StatTile({
   accent = "neutral",
 }: {
   label: string
-  /** Left out when the figure is hidden from this person: the tile then shows its `sub` count alone. */
-  value?: string | number
+  value: string | number
   sub?: string
   icon: typeof Mail
   accent?: "neutral" | "sky" | "emerald"
@@ -96,12 +95,8 @@ function StatTile({
         <Icon className="w-3.5 h-3.5 text-neutral-400" />
         <span>{label}</span>
       </div>
-      {value !== undefined && <div className="mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums">{value}</div>}
-      {sub && (
-        <div className={value !== undefined ? "text-[11px] text-neutral-400 mt-0.5" : "mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums"}>
-          {sub}
-        </div>
-      )}
+      <div className="mt-1 text-lg font-semibold text-neutral-900 leading-tight tabular-nums">{value}</div>
+      {sub && <div className="text-[11px] text-neutral-400 mt-0.5">{sub}</div>}
     </div>
   )
 }
@@ -186,10 +181,8 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
 
   const { client, summary, opportunities, mailchimpSubscribers, emailSignups, contactForms, timeline, warnings, emails } =
     data
-
-  // The founder's totals cover every deal. Anyone else's cover the deals they created, so the tile says so.
-  const dealCount = (deals: number, total: number | undefined) =>
-    data.amounts_scope === "own" && total !== undefined ? `your deals, of ${deals}` : `${deals} ${deals === 1 ? "deal" : "deals"}`
+  // The founder's counts and totals cover every deal under this client; anyone else's cover their own, and say so.
+  const dealCount = (n: number) => (data.amounts_scope === "all" ? `${n} ${n === 1 ? "deal" : "deals"}` : `your deals: ${n}`)
 
   const igAccount = client.brand ? BRAND_TO_IG_ACCOUNT[client.brand] : null
   const ga4PropertyMap: Record<string, string> = {
@@ -265,15 +258,15 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
       <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
         <StatTile
           label="Open pipeline"
-          value={summary.pipelineValue === undefined ? undefined : fmtCurrency(summary.pipelineValue)}
-          sub={dealCount(summary.opportunitiesOpen, summary.pipelineValue)}
+          value={fmtCurrency(summary.pipelineValue)}
+          sub={dealCount(summary.opportunitiesOpen)}
           icon={Target}
           accent="sky"
         />
         <StatTile
           label="Won"
-          value={summary.wonValue === undefined ? undefined : fmtCurrency(summary.wonValue)}
-          sub={dealCount(summary.opportunitiesWon, summary.wonValue)}
+          value={fmtCurrency(summary.wonValue)}
+          sub={dealCount(summary.opportunitiesWon)}
           icon={CheckCircle2}
           accent="emerald"
         />
@@ -357,12 +350,9 @@ export function Customer360Panel({ clientId }: Customer360PanelProps) {
                   </div>
                   <div className="text-neutral-500">{o.stage}</div>
                 </div>
-                {/* Sent to the founder and whoever created the deal (lib/deal-amounts.ts): "—" means no amount recorded. */}
-                {o.value !== undefined && (
-                  <div className="shrink-0 text-right font-semibold text-neutral-800">
-                    {o.value ? fmtCurrency(o.value) : "—"}
-                  </div>
-                )}
+                <div className="shrink-0 text-right font-semibold text-neutral-800">
+                  {o.value ? fmtCurrency(o.value) : "—"}
+                </div>
               </div>
             ))}
           </div>

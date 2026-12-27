@@ -9,6 +9,8 @@ import type { CurrentUser } from "../types"
 
 interface SettingsShellProps {
   currentUser: CurrentUser
+  /** The founder guard's answer for this session. The brand goals are his alone (TSK-179), and so is their route. */
+  founder: boolean
 }
 
 type TabKey = "team" | "brand-goals"
@@ -19,7 +21,7 @@ const TABS: Array<{ key: TabKey; label: string; icon: React.ComponentType<{ clas
   { key: "brand-goals", label: "Brand goals", icon: Target },
 ]
 
-export function SettingsShell({ currentUser }: SettingsShellProps) {
+export function SettingsShell({ currentUser, founder }: SettingsShellProps) {
   const searchParams = useSearchParams()
   const router = useRouter()
   const pathname = usePathname()
@@ -35,6 +37,9 @@ export function SettingsShell({ currentUser }: SettingsShellProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [searchParams])
+
+  const tabs = TABS.filter((t) => founder || t.key !== "brand-goals")
+  const shownTab: TabKey = founder ? activeTab : "team"
 
   const switchTab = (next: TabKey) => {
     setActiveTab(next)
@@ -68,9 +73,9 @@ export function SettingsShell({ currentUser }: SettingsShellProps) {
 
         {/* Tab nav */}
         <div className="flex gap-1 border-b border-neutral-200 mb-6">
-          {TABS.map((t) => {
+          {tabs.map((t) => {
             const Icon = t.icon
-            const active = activeTab === t.key
+            const active = shownTab === t.key
             return (
               <button
                 key={t.key}
@@ -88,8 +93,8 @@ export function SettingsShell({ currentUser }: SettingsShellProps) {
           })}
         </div>
 
-        {activeTab === "team" && <TeamMembersTab currentUser={currentUser} />}
-        {activeTab === "brand-goals" && <BrandGoalsTab />}
+        {shownTab === "team" && <TeamMembersTab currentUser={currentUser} />}
+        {shownTab === "brand-goals" && <BrandGoalsTab />}
       </div>
     </div>
   )

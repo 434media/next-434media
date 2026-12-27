@@ -1,6 +1,6 @@
 "use client"
 
-import { useState, useCallback, useEffect } from "react"
+import { useState, useCallback } from "react"
 import { RecordRef } from "./RecordRef"
 import { motion, AnimatePresence } from "motion/react"
 import { 
@@ -33,8 +33,7 @@ import type {
   Task,
   Disposition,
   DOC,
-  Brand,
-  BrandGoal
+  Brand
 } from "./types"
 
 // Type for kanban items (can be client or task)
@@ -66,9 +65,9 @@ interface StackedKanbanItem {
 interface OpportunitiesKanbanViewProps {
   clients: Client[]
   tasks: Task[]
-  /** Every deal here carries its amounts: the founder's answer. In anyone else's only the deals they created do, so a total
-      made here is theirs alone and says so (lib/deal-amounts.ts). A deal without its amount shows nothing in its place. */
-  allAmounts: boolean
+  /** The deals here are all of them: the founder's answer (lib/deal-amounts.ts). Anyone else's are their own, so a total
+      made here says "your deals". */
+  allDeals: boolean
   assigneeFilter?: string
   onAssigneeFilterChange?: (assignee: string) => void
   onRefresh?: () => void
@@ -84,24 +83,18 @@ interface OpportunitiesKanbanViewProps {
   currentUserName?: string  // Current logged-in user's name for default filters
 }
 
-// Platform Goals Summary Card: this year's wins against each brand's yearly goal. The founder's figures are made here from
-// the deals, all of which carry their amounts. A holder of the deals permission is sent each goal's progress by the server
-// (lib/deal-goals.ts) and sees the percent and their own wins. The page draws it for nobody else.
+// Platform Goals Summary Card: this year's wins against each brand's yearly goal. A brand's goal is the company's, not a
+// person's, so it is drawn for the founder alone (TSK-179) and its route answers nobody else.
 function PlatformGoalsSummary({
   clients,
-  goals: brandGoals,
-  allAmounts,
   isExpanded,
   onToggle
 }: {
   clients: Client[]
-  goals: BrandGoal[]
-  allAmounts: boolean
   isExpanded: boolean
   onToggle: () => void
 }) {
-  const wonOf = (goal: BrandGoal) => (allAmounts ? wonThisYear(clients, goal) : goal.progress?.own_won)
-  const percentOf = (goal: BrandGoal) => (allAmounts ? goalPercent(wonThisYear(clients, goal), goal.annualGoal) : goal.progress?.percent_won ?? 0)
+  const { goals: brandGoals } = useBrandGoals()
   return (
     <div className="bg-white rounded-lg border border-neutral-200/70 overflow-hidden mb-6">
       <button
@@ -120,7 +113,7 @@ function PlatformGoalsSummary({
         <div className="flex items-center gap-4">
           <div className="hidden sm:flex items-center gap-5">
             {brandGoals.map((goal) => {
-              const progress = percentOf(goal)
+              const progress = goalPercent(wonThisYear(clients, goal), goal.annualGoal)
 
               return (
                 <div key={goal.brand} className="flex items-center gap-1.5">
@@ -159,11 +152,11 @@ function PlatformGoalsSummary({
                 // Phase 2 — opportunities are client records only (no task cards).
                 const totalItems = brandClients.length
 
-                const wonRevenue = wonOf(goal)
+                const wonRevenue = wonThisYear(clients, goal)
                 const pipelineValue = brandClients
                   .filter(c => c.disposition !== "closed_won" && c.disposition !== "closed_lost")
                   .reduce((sum, c) => sum + (c.pitch_value || 0), 0)
-                const progress = percentOf(goal)
+                const progress = goalPercent(wonRevenue, goal.annualGoal)
 
                 // Display name - show combined label if there are included brands
                 const displayName = goal.includedBrands && goal.includedBrands.length > 1
@@ -197,18 +190,14 @@ function PlatformGoalsSummary({
                         <span className="text-neutral-500">Goal</span>
                         <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(goal.annualGoal, true)}</span>
                       </div>
-                      {wonRevenue !== undefined && (
-                        <div className="flex justify-between text-xs">
-                          <span className="text-neutral-500">{allAmounts ? "Won this year" : "Your wins this year"}</span>
-                          <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(wonRevenue, true)}</span>
-                        </div>
-                      )}
-                      {allAmounts && (
-                        <div className="flex justify-between text-xs">
-                          <span className="text-neutral-500">Pipeline</span>
-                          <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(pipelineValue, true)}</span>
-                        </div>
-                      )}
+                      <div className="flex justify-between text-xs">
+                        <span className="text-neutral-500">Won this year</span>
+                        <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(wonRevenue, true)}</span>
+                      </div>
+                      <div className="flex justify-between text-xs">
+                        <span className="text-neutral-500">Pipeline</span>
+                        <span className="font-medium tabular-nums text-neutral-900">{formatCurrency(pipelineValue, true)}</span>
+                      </div>
 
                       <div className="pt-2">
                         <div className="flex items-center justify-between text-xs mb-1">
@@ -465,7 +454,7 @@ function KanbanColumn({
   color, 
   stackedItems,
   totalValue,
-  allAmounts,
+  allDeals,
   onItemClick,
   onStackedClick,
   onDragOver,
@@ -476,7 +465,7 @@ function KanbanColumn({
   color: string
   stackedItems: StackedKanbanItem[]
   totalValue: number
-  allAmounts: boolean
+  allDeals: boolean
   onItemClick: (item: KanbanItem) => void
   onStackedClick: (mainItem: KanbanItem, linkedItems: KanbanItem[]) => void
   onDragOver: (e: React.DragEvent) => void
@@ -535,7 +524,7 @@ function KanbanColumn({
         {totalValue > 0 && (
           <span className="inline-flex items-center gap-1.5 text-xs font-medium tabular-nums text-neutral-600 shrink-0">
             <span className="text-neutral-300" aria-hidden="true">·</span>
-            {allAmounts ? "" : "Your deals "}{formatCurrency(totalValue, true)}
+            {allDeals ? "" : "Your deals "}{formatCurrency(totalValue, true)}
           </span>
         )}
       </div>
@@ -580,7 +569,7 @@ function KanbanColumn({
 export function OpportunitiesKanbanView({
   clients,
   tasks,
-  allAmounts,
+  allDeals,
   assigneeFilter = "all",
   onAssigneeFilterChange,
   onRefresh,
@@ -596,11 +585,6 @@ export function OpportunitiesKanbanView({
   currentUserName
 }: OpportunitiesKanbanViewProps) {
   const [showGoals, setShowGoals] = useState(false)
-  // The goals are read again whenever a win or an amount changes, so a holder's progress follows the board.
-  const { goals, refetch: refetchGoals } = useBrandGoals(false)
-  const goalsKey = `${clients.filter(c => c.disposition === "closed_won").length}-${clients.reduce((sum, c) => sum + (c.pitch_value || 0), 0)}`
-  useEffect(() => { refetchGoals() }, [goalsKey, refetchGoals])
-  const goalsShown = allAmounts || goals.some(goal => goal.progress)
   const [draggedItem, setDraggedItem] = useState<{ id: string; type: "client" | "task" } | null>(null)
   // Live roster (active Firestore members) for the assignee filter — no seed names.
   const { members: teamMembers } = useTeamMembers()
@@ -864,18 +848,17 @@ export function OpportunitiesKanbanView({
         steps={[
           { title: "Columns are deal stages", detail: "Deals in Proposal move on to Closed Won or Closed Lost." },
           { title: "Drag to update", detail: "Drag a card between columns to change its disposition." },
-          goalsShown
+          allDeals
             ? { title: "DOC & goals", detail: "A card's DOC % is your depth of conviction; the goals bar tracks this year's wins against target." }
             : { title: "DOC", detail: "A card's DOC % is your depth of conviction." },
         ]}
       />
 
       {/* Platform Goals Section */}
-      {goalsShown && (
+      {allDeals && (
         <PlatformGoalsSummary
+          key={`goals-${clients.filter(c => c.disposition === "closed_won").length}-${clients.reduce((sum, c) => sum + (c.pitch_value || 0), 0)}`}
           clients={clients}
-          goals={goals}
-          allAmounts={allAmounts}
           isExpanded={showGoals}
           onToggle={() => setShowGoals(!showGoals)}
         />
@@ -891,7 +874,7 @@ export function OpportunitiesKanbanView({
             color={color}
             stackedItems={getStackedItemsByDisposition(value)}
             totalValue={getColumnValue(value)}
-            allAmounts={allAmounts}
+            allDeals={allDeals}
             onItemClick={handleItemClick}
             onStackedClick={handleStackedClick}
             onDragOver={(e) => e.preventDefault()}
@@ -926,7 +909,7 @@ export function OpportunitiesKanbanView({
       {onRestoreOpportunity && (
         <ArchivedOpportunitiesSection
           archivedOpportunities={archivedOpportunities}
-          allAmounts={allAmounts}
+          allDeals={allDeals}
           onRestoreOpportunity={onRestoreOpportunity}
           onOpportunityClick={onOpportunityClick}
           currentUserName={currentUserName}

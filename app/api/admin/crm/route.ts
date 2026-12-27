@@ -7,7 +7,8 @@ import {
   getAllTasks,
 } from "@/lib/firestore-crm"
 import { isQuotaError } from "@/lib/firestore-quota"
-import { amountsScope, dealForViewer, pipelineForViewer, totalForViewer } from "@/lib/deal-amounts"
+import { amountsScope, clientsForViewer, dealsForViewer } from "@/lib/deal-amounts"
+import { dealViewerOf } from "@/lib/deal-owners"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
@@ -48,10 +49,6 @@ export async function GET() {
       )
     }
 
-    // A deal's amounts reach the founder and whoever created it, and a total for anyone but the founder is made from
-    // their own deals alone (lib/deal-amounts.ts, TSK-179).
-    const { session } = authResult
-
     // Fetch all data ONCE. Read crm_clients FRESH (bypassing the 30s cache) so the
     // dashboard reflects the latest writes immediately. The fresh read warms the
     // cache, so getOpportunities() below — which derives from crm_clients — reuses
@@ -67,9 +64,12 @@ export async function GET() {
         console.error("[GET /api/admin/crm] read failed:", err)
         return [] as T[]
       })
-    const clients = await orEmpty(getClients({ fresh: true }))
+    // Everything below is made from this person's rows alone: their own deals and every client account, or all of it for
+    // the founder (lib/deal-owners.ts, TSK-179). So no count, total or rate tells of a deal that is not theirs.
+    const dealViewer = dealViewerOf(authResult.session)
+    const clients = clientsForViewer(await orEmpty(getClients({ fresh: true })), dealViewer)
     const [opportunities, salesReps, storedTasks] = await Promise.all([
-      orEmpty(getOpportunities()),
+      orEmpty(getOpportunities()).then((deals) => dealsForViewer(deals, dealViewer)),
       orEmpty(getSalesReps({ fresh: true })),
       orEmpty(getAllTasks()),
     ])
@@ -101,7 +101,10 @@ export async function GET() {
     const pipelineOpportunities = opportunities.filter(
       (o) => !archivedIds.has(o.id) && o.stage !== "closed_won" && o.stage !== "closed_lost"
     )
-    const pipelineValue = totalForViewer(pipelineOpportunities, session, (o) => o.value)
+    const pipelineValue = pipelineOpportunities.reduce(
+      (sum, o) => sum + (o.value || 0),
+      0
+    )
 
     // Closed won — all-time, from the live source (crm_clients opportunities with
     // stage=closed_won). The crm_clients opps don't carry a reliable close date, so
@@ -112,7 +115,10 @@ export async function GET() {
     const closedWonOpportunities = opportunities.filter(
       (o) => o.stage === "closed_won"
     )
-    const closedWonValue = totalForViewer(closedWonOpportunities, session, (o) => o.value)
+    const closedWonValue = closedWonOpportunities.reduce(
+      (sum, o) => sum + (o.value || 0),
+      0
+    )
 
     // Today's tasks
     const today = new Date().toISOString().split("T")[0]
@@ -148,13 +154,17 @@ export async function GET() {
     // Build pipeline view from opportunities we already have (no additional reads)
     const pipeline = PIPELINE_STAGES.map(({ stage, label, color }) => {
       const stageOpportunities = opportunities.filter((o) => o.stage === stage && !archivedIds.has(o.id))
-      return { stage, label, color, opportunities: stageOpportunities }
+      const totalValue = stageOpportunities.reduce(
+        (sum, o) => sum + (o.value || 0),
+        0
+      )
+      return { stage, label, color, opportunities: stageOpportunities, totalValue }
     })
 
     // Get recent activity (last 10 updated items)
     const allItems = [
-      ...clients.map(c => ({ ...dealForViewer(c, session), type: "client" as const })),
-      ...opportunities.map(o => ({ ...dealForViewer(o, session), type: "opportunity" as const })),
+      ...clients.map(c => ({ ...c, type: "client" as const })),
+      ...opportunities.map(o => ({ ...o, type: "opportunity" as const })),
       ...allTasks.map(t => ({ ...t, type: "task" as const })),
     ]
     
@@ -165,8 +175,8 @@ export async function GET() {
     return NextResponse.json({
       success: true,
       stats,
-      amounts_scope: amountsScope(session),
-      pipeline: pipelineForViewer(pipeline, session),
+      amounts_scope: amountsScope(dealViewer),
+      pipeline,
       recentActivity,
       counts: {
         clients: clients.length,

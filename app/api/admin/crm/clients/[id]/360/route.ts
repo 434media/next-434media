@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, isAuthorizedAdmin } from "@/lib/auth"
 import { getCustomer360 } from "@/lib/customer-360"
+import { dealViewerOf } from "@/lib/deal-owners"
 
 export const runtime = "nodejs"
 
@@ -22,7 +23,7 @@ export async function GET(
   }
 
   try {
-    const data = await getCustomer360(id, session)
+    const data = await getCustomer360(id, dealViewerOf(session))
     if (!data) {
       return NextResponse.json({ error: "Client not found" }, { status: 404 })
     }
