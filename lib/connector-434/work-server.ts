@@ -43,14 +43,14 @@
  *
  * Server only. `WorkDeps` is injectable so the tests run on the in-memory store.
  */
-import { advance, buildEntry, newTask, type AgentTask } from "../agent/ledger"
-import type { AgentDb } from "../agent/ledger-server"
+import { advance, buildEntry, canMove, newTask, type AgentTask } from "../agent/ledger"
+import { step, type AgentDb, type AgentTx } from "../agent/ledger-server"
 import { REF_COUNTER_COLLECTION, formatRef, nextNumberFrom, parseRef, refCounterDocId } from "../record-refs"
 import {
   CLOSE_OBJECTIVE, CREATE_OBJECTIVE, NOTE_OBJECTIVE, SLACK_VIA, checkNote, noteComment, noteRefusal, provenance, type AddNoteInput, type Via, DRAFT_OBJECTIVE, FOUNDER_TODO_SOURCES, LOGGED_OBJECTIVE, SENT_OBJECTIVE, checkClose, checkLogEmail, closeComment, closeRefusal, isOwnTask, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, canSend, checkCreate, checkDraft, checkSent, connectorTaskRecord,
   draftRefusal, messageKey, openTaskPage, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour, TASK_READ_CAP,
   type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskPage, type SaveDraftInput,
-  CONTACT_TOOLS_FLOOR, HOUR_MS, contactToolsOffered,
+  CONTACT_TOOLS_FLOOR, DEAL_TOOLS_FLOOR, HOUR_MS, contactToolsOffered, dealToolsOffered,
   CONNECTOR_TASK_FIELDS, CREATE_TASK_TOOL_INPUTS, HAND_OBJECTIVE, HAND_TASK_FIELDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkHandOff, checkNextOwnerFilter, checkUndo, checkUpdate, deferredCount,
   descriptionHashOf, handComment, handRefusal, isListedFor, matchesNextOwner, taskDetailRow, taskToolsOffered, updateNoteComment, updateRefusal, usesTaskToolInputs,
   type HandOffInput, type NextOwnerFilter, type OpenTaskRow, type TaskDetailRow, type UndoEditInput, type UpdateTaskInput,
@@ -87,6 +87,17 @@ export interface WorkCaller {
   role?: string
   /** The client the token proves (`claude`, `chatgpt`), stamped beside what the assistant claims. Set by the MCP route. */
   client?: string
+  /** Whether their roster record holds the deal tools' entry (lib/connector-434/permissions.ts DEAL_PERMISSION). */
+  deals?: boolean
+}
+
+/** A ledger task, as far as the limits and the locks read it. */
+export interface RecentTask {
+  requestedBy?: unknown
+  objective?: unknown
+  createdAt?: unknown
+  state?: unknown
+  lineage?: { event?: unknown }
 }
 
 export interface WorkDeps {
@@ -96,7 +107,7 @@ export interface WorkDeps {
   /** The kill switch now (lib/agent/controls.ts readAgentControls). */
   controls: () => Promise<{ stopped: boolean; skills: Record<string, string> }>
   /** Ledger tasks created since a time (any requester; filtered here). */
-  recentTasks: (sinceIso: string) => Promise<{ requestedBy?: unknown; objective?: unknown; createdAt?: unknown; state?: unknown }[]>
+  recentTasks: (sinceIso: string) => Promise<RecentTask[]>
   /** CRM tasks with one field equal to a value, at most `limit`. */
   tasksWhere: (field: string, value: string, limit: number) => Promise<{ id: string; data: Record<string, unknown> }[]>
   /** Stores a message in full on the CRM (lib/core-model/messages-server.ts recordMessage). */
@@ -139,12 +150,14 @@ const isFounder = (caller: WorkCaller) => caller.actor === "founder"
 const notOffered = (published: string | null, floor: string = TASK_TOOLS_FLOOR) =>
   new WorkRefused(`That tool or input comes with Chief of Staff ${floor}; the published version is ${published ?? "unreadable"}. Nothing was written.`, "not-offered")
 
-/** Which floor a call is held to: true for the task tools and their inputs, "contacts" for the contact tools. */
-type Floor = boolean | "contacts"
+/** Which floor a call is held to: true for the task tools and their inputs, or the contact or deal tools' own. */
+type Floor = boolean | "contacts" | "deals"
 
-/** The version (or Slack's provenance), then the floor. The part of `gate` a read of the contact tools also passes. */
+/** The version (or Slack's provenance), then the floor. The part of `gate` a read of the contact or deal tools also passes. */
 export async function versionGate(deps: Pick<WorkDeps, "publishedVersion">, caller: WorkCaller, skillVersion: string, floor: Floor = false): Promise<void> {
-  const [offered, from] = floor === "contacts" ? [contactToolsOffered, CONTACT_TOOLS_FLOOR] : [taskToolsOffered, TASK_TOOLS_FLOOR]
+  const [offered, from] = floor === "deals" ? [dealToolsOffered, DEAL_TOOLS_FLOOR]
+    : floor === "contacts" ? [contactToolsOffered, CONTACT_TOOLS_FLOOR]
+    : [taskToolsOffered, TASK_TOOLS_FLOOR]
   if (skillVersion === SLACK_VIA) {
     // Only the Slack route's caller may write under the Slack provenance; skillVersionOf never returns it otherwise.
     if (caller.via !== SLACK_VIA) throw new WorkRefused("That provenance is for Slack commands only. Nothing was written.", "sop-not-loaded")
@@ -158,7 +171,7 @@ export async function versionGate(deps: Pick<WorkDeps, "publishedVersion">, call
   }
 }
 
-/** The hourly write limit's refusal, in one place for `gate` and the contact tools' own count. */
+/** The hourly write limit's refusal, in one place for `gate` and `countedWrite`. */
 export const writeLimit = () => new WorkRefused(`You have made ${WRITES_PER_HOUR} writes in the last hour, the limit. Try again later.`, "rate-limited")
 
 /**
@@ -174,6 +187,82 @@ export async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: str
   const now = deps.now()
   if (writesInLastHour(await deps.recentTasks(hourBefore(now)), caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
   return now
+}
+
+/** One document every counted write touches in its counting transaction, so two at once are counted one after the other. */
+const COUNT_GUARD = "connector_contact_writes"
+
+export interface CountedWrite<T> {
+  /** Names the ledger task's id and the log lines: "contact" or "deal". */
+  noun: string
+  objective: string
+  /** The record's collection, and its id when it exists already. */
+  collection: string
+  about?: string
+  reasonCode: string
+  /** Any further refusal over the hour's ledger tasks: a limit of its own, or the same write already under way. */
+  refuse?: (recent: RecentTask[], now: string) => WorkRefused | null
+  write: () => Promise<T>
+  /** The write's error as a refusal in fixed words: a service's own message can hold a name or an amount. */
+  asRefusal: (e: unknown) => WorkRefused
+  /** Written in the transaction that closes the ledger task, for a service that keeps no history of its own. */
+  history?: (out: T, taskId: string) => (tx: AgentTx) => void
+}
+
+/**
+ * One write through a CRM service, with its ledger: the contact tools and the deal tools. The task is recorded first,
+ * `running`, in a transaction that counts this hour's ledger tasks: every such transaction reads and writes COUNT_GUARD,
+ * so one that commits in between makes this one count again. It is then closed as `done` or `failed`. `closed` false: the
+ * write is made, and its closing entry, with any `history`, is not.
+ */
+export async function countedWrite<T extends { id: string }>(deps: WorkDeps, caller: WorkCaller, w: CountedWrite<T>): Promise<{ out: T; closed: boolean }> {
+  const now = deps.now()
+  const taskId = `connector-${w.noun}-${deps.newId()}`
+  const event = `${w.collection}:${w.about ?? "new"}`
+  const counted = deps.db.run(async (tx) => {
+    // The switch once more: the reads before this took seconds, and a task that does not exist yet cannot be cancelled.
+    const off = workAllowed(await deps.controls())
+    if (off) throw off
+    await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
+    const recent = await deps.recentTasks(hourBefore(now))
+    if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
+    const refused = w.refuse?.(recent, now)
+    if (refused) throw refused
+    let task = newTask({ id: taskId, property: "434", objective: w.objective, workflow: `${WORK_SKILL}/${w.objective.replace(/^connector-/, "")}`, budgetUsd: 0, lineage: { event }, requestedBy: caller.actor, now })
+    const created = buildEntry(task, { kind: "task_created", actor: caller.actor, refs: { event } }, now)
+    task = advance(task, created)
+    const started = buildEntry(task, { kind: "run_started", actor: caller.actor }, now)
+    tx.mergeDoc(REF_COUNTER_COLLECTION, COUNT_GUARD, { last: taskId, updated_at: now })
+    tx.appendEntry(created)
+    tx.appendEntry(started)
+    tx.putTask(advance(task, started, "running"))
+  })
+  await counted.catch((e: unknown) => {
+    if (e instanceof WorkRefused) throw e
+    // Many writes at once, or the ledger could not be reached: without its record the write does not go ahead.
+    console.error(`[connector-434] a ${w.noun} write could not be recorded:`, e instanceof Error ? e.name : "unknown")
+    throw new WorkRefused("The CRM is busy. Try again in a minute. Nothing was written.", "busy", w.about)
+  })
+  /** Closes the task. A failure here never undoes the write: it is made, and the sweep closes the task. */
+  const close = (to: "done" | "failed", fields: Omit<Parameters<typeof buildEntry>[1], "actor">, write?: (tx: AgentTx) => void) =>
+    step(deps.db, {
+      taskId,
+      at: deps.now(),
+      // Stop all may have cancelled it in between; what happened is still written down.
+      decide: (task) => ({ fields: { ...fields, actor: caller.actor }, ...(canMove(task.state, to) ? { to } : {}), ...(write ? { write } : {}) }),
+    }).then(() => true, (e: unknown) => {
+      console.error(`[connector-434] a ${w.noun} write's ledger entry failed:`, taskId, e instanceof Error ? e.name : "unknown")
+      return false
+    })
+  let out: T
+  try {
+    out = await w.write()
+  } catch (e) {
+    const refused = w.asRefusal(e)
+    await close("failed", { kind: "run_finished", reasonCode: refused.code })
+    throw refused
+  }
+  return { out, closed: await close("done", { kind: "edit_applied", refs: { record: `${w.collection}:${out.id}` }, reasonCode: w.reasonCode }, w.history?.(out, taskId)) }
 }
 
 /** The ledger task for one connector write, moved through its entries to `done`. */
@@ -480,7 +569,7 @@ export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEma
 
 // ── The task tools (To do hand-off fix; the founder's "Approve", 2026-12-14) ─────────────────────────────────────
 
-/** The task tools and the contact tools are not offered in Slack (plan 2b): a Slack caller is refused before anything is read. */
+/** The task, contact and deal tools are not offered in Slack (plan 2b): a Slack caller is refused before anything is read. */
 export function notInSlack(caller: WorkCaller): void {
   if (caller.via === SLACK_VIA) throw new WorkRefused("That tool is not offered in Slack. Nothing was written.", "not-in-slack")
 }

@@ -18,6 +18,13 @@ import { isOwnerEmail, type RosterRecord } from "../auth"
 import { founderEmails } from "../founder-guard"
 
 export const SKILL_PERMISSION_PREFIX = "skill:"
+/**
+ * The roster entry that lets someone other than the founder use the deal tools (TSK-180; founder, 2026-12-27: his
+ * assistant now, and later "sales people, or a person who is creating deal flow"). It is an entry of its own: no skill,
+ * no role and no owner address brings it, and it opens no skill. It says who may use the tools; whose deals they then
+ * see is lib/deal-owners.ts. The founder needs none.
+ */
+export const DEAL_PERMISSION = "connector:deals"
 const SKILL_NAME = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 /** The permission string for one skill. Refuses a name that is not a catalog-style skill name. */
@@ -41,6 +48,11 @@ export function permittedSkills(record: RosterRecord | null, catalog: readonly s
       .map((p) => p.slice(SKILL_PERMISSION_PREFIX.length)),
   )
   return known.filter((s) => granted.has(s))
+}
+
+/** Whether a roster record holds DEAL_PERMISSION. A record that is missing or deactivated holds nothing. */
+export function mayUseDealTools(record: RosterRecord | null): boolean {
+  return !!record && record.isActive !== false && Array.isArray(record.permissions) && record.permissions.includes(DEAL_PERMISSION)
 }
 
 /** Whether an address is the owner, who holds every catalog skill without a grant. */

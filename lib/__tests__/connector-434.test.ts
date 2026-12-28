@@ -550,9 +550,9 @@ test("working tools obey the switch and the hourly limit, writing nothing when r
 
 test("the route registers only connectorToolsFor's list, and the working tools carry no send", () => {
   const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
-  assert.ok(route.includes("connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools })"))
+  assert.ok(route.includes("connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools, dealTools })"))
   assert.ok(!/\btoolsFor\(/.test(route.replace(/connectorToolsFor\(/g, "")), "the Ask panel's list is not served")
-  for (const f of ["lib/connector-434/work.ts", "lib/connector-434/work-server.ts", "lib/connector-434/contacts.ts", "lib/connector-434/contacts-server.ts"]) {
+  for (const f of ["lib/connector-434/work.ts", "lib/connector-434/work-server.ts", "lib/connector-434/contacts.ts", "lib/connector-434/contacts-server.ts", "lib/connector-434/deals.ts", "lib/connector-434/deals-server.ts"]) {
     const src = readFileSync(f, "utf8")
     for (const banned of ["sendApproval", "sendApprovedEmail", "resend", "mailchimp", "stripe"]) assert.ok(!src.toLowerCase().includes(banned.toLowerCase()), `${f}: ${banned}`)
   }

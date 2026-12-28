@@ -15,7 +15,7 @@
 import { authorizeAdminSignIn } from "../auth"
 import { founderEmails } from "../founder-guard"
 import { parseConnectorCallers } from "../owned-meta-oauth"
-import { isConnectorOwner, permittedSkills, readRosterEntry } from "./permissions"
+import { isConnectorOwner, mayUseDealTools, permittedSkills, readRosterEntry } from "./permissions"
 import { catalogSkills, servableSkills, type CatalogSkill } from "./skills"
 import { CLOSE_ANY_ROLES, SLACK_VIA } from "./work"
 import { ASSISTANT_IDS } from "../next-owner"
@@ -83,9 +83,11 @@ export async function personOf(base: Caller434): Promise<Person> {
   const skills = permittedSkills(roster?.record ?? null, catalog.map((c) => c.name), owner)
   const candidates = catalog.filter((c) => skills.includes(c.name))
   const pins = await readPins(candidates.filter((c) => owner || c.examStatus === "passed").map((c) => c.name))
+  const work = workCallerOf(base.email, base.role, roster)
   return {
     caller: { ...base, skills, ...(owner ? { owner: true } : {}) },
-    work: workCallerOf(base.email, base.role, roster),
+    // The deal tools' own roster entry (TSK-180). Only here: a Slack caller never carries it.
+    work: work && { ...work, ...(mayUseDealTools(roster?.record ?? null) ? { deals: true } : {}) },
     servable: servableSkills(candidates, new Set(pins.keys()), owner),
     pins,
   }

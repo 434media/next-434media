@@ -19,8 +19,6 @@
  *
  * Server only. `ContactDeps` is injectable so the tests run on the in-memory stores.
  */
-import { advance, buildEntry, canMove, newTask } from "../agent/ledger"
-import { step } from "../agent/ledger-server"
 import type { ClientRecord, Lead, Task } from "../../types/crm-types"
 import type { Person } from "../../types/core-model"
 import { editPersonRecord } from "../core-model/edit"
@@ -32,18 +30,15 @@ import { canSee, type VisibilityViewer } from "../core-model/visibility"
 import { domainFromEmail } from "../core-model/identity"
 import { visibleTasks } from "../founder-rows"
 import type { CohortLike } from "../prospecting/cohort-match"
-import { REF_COUNTER_COLLECTION } from "../record-refs"
 import {
   NOTHING, alikeRefusal, bookkeeperHeld, bookkeeperRefusal, bookkeeperStored, companiesNamed, checkAddContact, checkReadContact, checkRemoveContact, checkUpdateContact, companyInLookup, companyTarget, contactEdit, contactRecord, contactRevision,
   duplicateRefusal, duplicatesOf, findContact, isBookkeeperTitle, isProtected, loggableId, lookupNote, mayUse, notFound, openItemsOf, protectedContacts, reachesProtected, removedNote, searchContacts,
   type AddContactInput, type ContactAction, type ContactRecord, type ContactRow, type ContactViews, type FoundContact, type OpenItems, type ReadContactInput, type RemoveContactInput, type StoredContacts, type UpdateContactInput,
 } from "./contacts"
-import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WORK_SKILL, WRITES_PER_HOUR, WorkRefused, addInProgress, removesInLastHour, workAllowed, writesInLastHour } from "./work"
-import { gate, hourBefore, liveWorkDeps, notInSlack, versionGate, viewerOf, writeLimit, type WorkCaller, type WorkDeps } from "./work-server"
+import { ADD_CONTACT_OBJECTIVE, REMOVES_PER_HOUR, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, WorkRefused, addInProgress, removesInLastHour } from "./work"
+import { countedWrite, gate, liveWorkDeps, notInSlack, versionGate, viewerOf, type WorkCaller, type WorkDeps } from "./work-server"
 
 const PEOPLE = "crm_people"
-/** One document every contact write touches in its counting transaction, so two at once are counted one after the other. */
-const COUNT_GUARD = "connector_contact_writes"
 
 export interface ContactDeps extends WorkDeps {
   store: CoreStore
@@ -126,65 +121,22 @@ async function openItems(deps: ContactDeps, person: Person): Promise<OpenItems |
 }
 
 /**
- * One contact write with its ledger. The task is recorded first, in a transaction that counts this hour's ledger tasks:
- * every such transaction reads and writes COUNT_GUARD, so one that commits in between makes this one count again.
- * `alone`: refused while another contact is being added, so of two first bookkeepers at once only one is written.
+ * One contact write with its ledger (./work-server.ts countedWrite). `alone`: refused while another contact is being
+ * added, so of two first bookkeepers at once only one is written.
  */
 async function recorded<T extends { id: string }>(deps: ContactDeps, caller: WorkCaller, objective: string, about: string | undefined, reasonCode: string, write: () => Promise<T>, { alone = false } = {}): Promise<T> {
-  const now = deps.now()
-  const taskId = `connector-contact-${deps.newId()}`
-  const event = `${PEOPLE}:${about ?? "new"}`
-  const counted = deps.db.run(async (tx) => {
-    // The switch once more: building the view took seconds, and a task that does not exist yet cannot be cancelled.
-    const off = workAllowed(await deps.controls())
-    if (off) throw off
-    await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
-    const recent = await deps.recentTasks(hourBefore(now))
-    if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
-    if (alone && addInProgress(recent, now)) throw new WorkRefused(`Another contact is being added right now. Try again in a minute. ${NOTHING}`, "busy")
-    if (objective === REMOVE_CONTACT_OBJECTIVE && removesInLastHour(recent, caller.actor, now) >= REMOVES_PER_HOUR) {
-      throw new WorkRefused(`${REMOVES_PER_HOUR} contacts were removed in the last hour, the limit. ${NOTHING} The founder can move more in the admin, or wait.`, "remove-limit", about)
-    }
-    let task = newTask({ id: taskId, property: "434", objective, workflow: `${WORK_SKILL}/${objective.replace(/^connector-/, "")}`, budgetUsd: 0, lineage: { event }, requestedBy: caller.actor, now })
-    const created = buildEntry(task, { kind: "task_created", actor: caller.actor, refs: { event } }, now)
-    task = advance(task, created)
-    const started = buildEntry(task, { kind: "run_started", actor: caller.actor }, now)
-    tx.mergeDoc(REF_COUNTER_COLLECTION, COUNT_GUARD, { last: taskId, updated_at: now })
-    tx.appendEntry(created)
-    tx.appendEntry(started)
-    tx.putTask(advance(task, started, "running"))
+  const { out } = await countedWrite(deps, caller, {
+    noun: "contact", objective, collection: PEOPLE, about, reasonCode, write,
+    asRefusal: (e) => asRefusal(e, about),
+    refuse: (recent, now) => {
+      if (alone && addInProgress(recent, now)) return new WorkRefused(`Another contact is being added right now. Try again in a minute. ${NOTHING}`, "busy")
+      if (objective === REMOVE_CONTACT_OBJECTIVE && removesInLastHour(recent, caller.actor, now) >= REMOVES_PER_HOUR) {
+        return new WorkRefused(`${REMOVES_PER_HOUR} contacts were removed in the last hour, the limit. ${NOTHING} The founder can move more in the admin, or wait.`, "remove-limit", about)
+      }
+      return null
+    },
   })
-  await counted.catch((e: unknown) => {
-    if (e instanceof WorkRefused) throw e
-    // Many writes at once, or the ledger could not be reached: without its record the write does not go ahead.
-    console.error("[connector-434] a contact write could not be recorded:", e instanceof Error ? e.name : "unknown")
-    throw new WorkRefused(`The CRM is busy. Try again in a minute. ${NOTHING}`, "busy", about)
-  })
-  /** Closes the task. A failure here changes nothing for the person: the write is made, and the sweep closes the task. */
-  const close = (fields: { ok: true; id: string } | { ok: false; code: string }) =>
-    step(deps.db, {
-      taskId,
-      at: deps.now(),
-      decide: (task) => {
-        const to = fields.ok ? ("done" as const) : ("failed" as const)
-        return {
-          fields: fields.ok
-            ? { kind: "edit_applied", actor: caller.actor, refs: { record: `${PEOPLE}:${fields.id}` }, reasonCode }
-            : { kind: "run_finished", actor: caller.actor, reasonCode: fields.code },
-          // Stop all may have cancelled it in between; what happened is still written down.
-          ...(canMove(task.state, to) ? { to } : {}),
-        }
-      },
-    }).catch((e: unknown) => console.error("[connector-434] a contact write's ledger entry failed:", taskId, e instanceof Error ? e.name : "unknown"))
-  try {
-    const out = await write()
-    await close({ ok: true, id: out.id })
-    return out
-  } catch (e) {
-    const refused = asRefusal(e, about)
-    await close({ ok: false, code: refused.code })
-    throw refused
-  }
+  return out
 }
 
 /**

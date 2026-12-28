@@ -29,7 +29,7 @@ import { revisionOf } from "../ask/policy"
 import { OPEN, WorkRefused, assistantOf, sha256, skillVersionOf, text } from "./work"
 
 export const NOTHING = "Nothing was written."
-/** The most contacts one search returns. `matched` says how many there are. */
+/** The most contacts, or deals, one search returns. `matched` says how many there are. */
 export const SEARCH_LIMIT = 20
 const LIST_MAX = 10
 
@@ -43,22 +43,25 @@ const REMOVE_FIELDS = ["id", "action", "skill_version", "assistant"]
 export const CONTACT_ACTIONS = ["remove", "restore"] as const
 export type ContactAction = (typeof CONTACT_ACTIONS)[number]
 
-/** Any field outside the tool's list is refused by name: consent, stage, source, country and location among them. */
-function onlyFields(input: object, allowed: readonly string[]): void {
+/**
+ * Any field outside the tool's list is refused by name: consent, stage, source, country and location among them. Shared
+ * with the deal tools (./deals.ts), as are the helpers below; `sets` names what the tool does set.
+ */
+export function onlyFields(input: object, allowed: readonly string[], sets = "a contact's name, emails, phones, title and company"): void {
   const extra = Object.keys(input).filter((k) => !allowed.includes(k))
-  if (extra.length) throw new WorkRefused(`Not accepted here: ${extra.join(", ")}. An assistant sets only a contact's name, emails, phones, title and company. ${NOTHING}`, "field-not-allowed")
+  if (extra.length) throw new WorkRefused(`Not accepted here: ${extra.join(", ")}. An assistant sets only ${sets}. ${NOTHING}`, "field-not-allowed")
 }
 
-interface Common {
+export interface Common {
   skillVersion: string
   assistant: AssistantId
 }
-function common(input: { skill_version?: unknown; assistant?: unknown }): Common {
+export function common(input: { skill_version?: unknown; assistant?: unknown }): Common {
   return { skillVersion: skillVersionOf(input.skill_version), assistant: assistantOf(input.assistant, true) as AssistantId }
 }
 
-const given = (v: unknown) => v !== undefined && v !== null
-const bad = (message: string) => new WorkRefused(`${message} ${NOTHING}`, "bad-input")
+export const given = (v: unknown) => v !== undefined && v !== null
+export const bad = (message: string) => new WorkRefused(`${message} ${NOTHING}`, "bad-input")
 
 function email(v: unknown): string {
   const e = normalizeEmail(v)
@@ -80,7 +83,7 @@ function website(v: unknown): string {
   if (!d || FREE_MAIL_DOMAINS.has(d)) throw bad("company_website is the company's own site, e.g. example.com.")
   return d
 }
-const recordId = (v: unknown) => text(v, "id", 300, { oneLine: true })
+export const recordId = (v: unknown) => text(v, "id", 300, { oneLine: true })
 
 /** A title that names a bookkeeper: Bookkeeper, Book-keeper, Senior bookkeeper, Bookkeeping manager. */
 export function isBookkeeperTitle(title: unknown): boolean {
@@ -344,7 +347,7 @@ export function contactRecord(v: ContactViews, found: FoundContact): ContactReco
 export type ContactRow = Pick<ContactRecord, "id" | "name" | "title" | "company" | "in_lookup"> & { email: string | null }
 
 /** Text as a search compares it: no accents, no capitals. */
-const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+export const plain = (s: string) => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
 
 /**
  * Business contacts in the CRM and the Lookup matching every word, or a phone: a whole number however it is written
