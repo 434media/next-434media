@@ -26,6 +26,7 @@ import { todayBrief, type TodayLine } from "../agent/today"
 import { FOUNDER_TODO_SOURCES, handRefusal, openTaskRows } from "../connector-434/work"
 import { founderRowKeys, maySeeTask, visibleTasks, type TaskViewer } from "../founder-rows"
 import { nextOwnerLabel, normalizeNextOwner } from "../next-owner"
+import { hasOwner, newTaskProblem } from "../task-rule"
 import { MemoryAgentDb } from "./helpers/agent-db"
 
 const NOW = "2026-12-14T11:00:00.000Z"
@@ -394,6 +395,8 @@ test("the task record: the founder's row, dated a week out, with the three hand-
   const c = planScout(input(threeDecisions(INTAKE, "rejected", "tone"))).propose[0]
   const rec = scoutTaskRecord(c, FOUNDER, NOW)
   assert.deepEqual([rec.source, rec.assigned_to, rec.assigned_by, rec.status, rec.priority, rec.due_date], [SCOUT_SOURCE, FOUNDER, "Skill scout", "not_started", "medium", "2026-12-21"])
+  assert.equal(newTaskProblem(rec), null, "it keeps the To do rule (lib/task-rule.ts)")
+  assert.ok(hasOwner(rec.assigned_to))
   assert.match(String(rec.title), /^Improve 434-intake-qualification\? Rejected for tone 3× in 7 days/)
   assert.deepEqual(String(rec.description).split("\n").slice(-3), ["Next owner: you", "Due: 2026-12-21", "Back to a person if: it is already with you"])
   const s = rec.scout as Record<string, unknown>

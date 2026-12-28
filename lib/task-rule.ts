@@ -36,6 +36,22 @@ export function isRealDay(v: unknown): v is string {
 /** Whether a task's due date is a real day. Some old rows hold a full timestamp: its day is what counts. */
 export const hasDueDate = (v: unknown): boolean => typeof v === "string" && isRealDay(v.slice(0, 10)) && (v.length === 10 || v[10] === "T")
 
+const CENTRAL_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" })
+
+/**
+ * The next business day after `now`, as YYYY-MM-DD: the date for a row code raises to ask a person something. The day is
+ * San Antonio's (America/Chicago), not the server's: at 11 PM there it is already tomorrow in UTC. It skips Saturday and
+ * Sunday only. There is no holiday list, so a row can fall due on a holiday. Outreach has its own count of business days
+ * (addBusinessDays, lib/outreach-sequence.ts), which goes by the server's clock and does not suit a To do row.
+ */
+export function nextBusinessDay(now: string | Date): string {
+  // From here on it is a calendar day held at midnight UTC, so a clock change cannot move it.
+  const d = new Date(`${CENTRAL_DAY.format(new Date(now))}T00:00:00Z`)
+  do d.setUTCDate(d.getUTCDate() + 1)
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6)
+  return d.toISOString().slice(0, 10)
+}
+
 export const NO_DEFERRAL = 'There is no "deferred" status. Keep the task open and set its due date to the day it comes back.'
 export const DATE_MISSING = "The due date is missing. Every task has one: give the day it is due."
 export const DATE_EMPTIED = "The due date cannot be emptied. Every task has one: give the new date instead."

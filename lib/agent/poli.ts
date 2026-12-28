@@ -16,11 +16,14 @@
  * time it last changed, so a later pass over the same state finds the task (or its ledger task) and writes nothing.
  * A record that has not changed is never raised twice, even after its Polí task is completed.
  *
+ * Every row it raises is due the next business day, Central time (TSK-184: a row always has a date): whose the task is,
+ * when it is due and whether to nudge are open questions, and the procedures date an open question that way.
+ *
  * To do does not flood: at most MAX_OPEN_POLI Polí tasks are open at once; the rest wait, counted on the Today line.
  *
  * Pure. lib/agent/poli-server.ts reads and writes.
  */
-import { isOpenTask } from "../task-rule"
+import { isOpenTask, nextBusinessDay } from "../task-rule"
 import type { TodayLine } from "./today"
 
 export const POLI_SKILL = "chief-of-staff"
@@ -210,7 +213,10 @@ export function planPass(tasks: PoliTaskView[], now: string, maxOpen = MAX_OPEN_
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s)
 
-/** The founder-owned CRM task for a finding. Words come from the rules, never from a model. */
+/**
+ * The founder-owned CRM task for a finding, due the next business day whatever the reason. Words come from the rules,
+ * never from a model. To do shows the part of the description before " Raised by Polí" (review-server.ts).
+ */
 export function poliTaskRecord(f: PoliFinding, founder: string, now: string): Record<string, unknown> {
   const t = f.task
   const label = clip([t.ref, t.title?.trim() || "Untitled task"].filter(Boolean).join(" "), 140)
@@ -224,13 +230,16 @@ export function poliTaskRecord(f: PoliFinding, founder: string, now: string): Re
         : f.why === "overdue"
           ? `It was due ${t.due_date}. Owner: ${t.assigned_to}.`
           : `No change in ${IDLE_DAYS} days or more. Owner: ${t.assigned_to}.`
+  const due = nextBusinessDay(now)
+  const what = `${detail} Raised by Polí's rule pass (no model). Complete this task when it is decided; Polí does not raise the same task again until it changes.`
   return {
     title,
-    description: `${detail} Raised by Polí's rule pass (no model). Complete this task when it is decided; Polí does not raise the same task again until it changes.`,
+    description: [what, "", "Next owner: you", `Due: ${due}`, "Back to a person if: it is already with you"].join("\n"),
     assigned_to: founder,
     assigned_by: "Polí",
     status: "not_started",
     priority: f.why === "overdue" || f.why === "no-owner" ? "high" : "medium",
+    due_date: due,
     ...(t.brand ? { brand: t.brand } : {}),
     source: POLI_SOURCE,
     poli: { path: f.path, why: f.why, record: f.record, ...(t.ref ? { record_ref: t.ref } : {}), agent_task: f.id },

@@ -25,7 +25,7 @@ import { assignedTaskRows } from "../core-model/waiting"
 import { defaultAssigneeFilter } from "../task-default-filter"
 import {
   DATE_EMPTIED, DATE_INVALID, DATE_MISSING, NO_DEFERRAL, OWNER_EMPTIED, OWNER_MISSING, STATUS_EMPTIED,
-  hasDueDate, hasOwner, isOpenTask, isRealDay, newTaskProblem, savedTaskProblem,
+  hasDueDate, hasOwner, isOpenTask, isRealDay, newTaskProblem, nextBusinessDay, savedTaskProblem,
 } from "../task-rule"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { installMemoryFirestore } from "./helpers/memory-firestore"
@@ -110,6 +110,30 @@ test("the rule: what a new row and a save are refused for; a save is judged only
   ] as const) assert.equal(savedTaskProblem(fields), problem, JSON.stringify(fields))
   // The deferral's refusal says what to do instead.
   assert.match(NO_DEFERRAL, /Keep the task open and set its due date to the day it comes back/)
+})
+
+test("the rule: the next business day is Central's, skips the weekend, and a clock change does not move it", () => {
+  for (const [now, due, why] of [
+    ["2026-12-29T15:00:00.000Z", "2026-12-30", "a Tuesday"],
+    ["2026-12-04T15:00:00.000Z", "2026-12-07", "a Friday: Monday"],
+    ["2026-12-05T15:00:00.000Z", "2026-12-07", "a Saturday: Monday"],
+    ["2026-12-06T15:00:00.000Z", "2026-12-07", "a Sunday: Monday"],
+    // 11 PM Central is already the next day in UTC.
+    ["2026-12-30T05:00:00.000Z", "2026-12-30", "Tuesday 11 PM: Wednesday, not Thursday"],
+    ["2026-12-05T05:00:00.000Z", "2026-12-07", "Friday 11 PM: Monday"],
+    ["2026-12-07T05:00:00.000Z", "2026-12-07", "Sunday 11 PM: Monday, not Tuesday"],
+    // Clocks go forward on Sunday 2026-03-08 and back on Sunday 2026-11-01, each at 2 AM Central.
+    ["2026-03-08T05:30:00.000Z", "2026-03-09", "11:30 PM on the Saturday before they go forward"],
+    ["2026-03-08T08:30:00.000Z", "2026-03-09", "3:30 AM, just after"],
+    ["2026-03-09T05:30:00.000Z", "2026-03-10", "12:30 AM on the Monday after: already Monday in summer time"],
+    ["2026-11-01T06:30:00.000Z", "2026-11-02", "1:30 AM, before they go back"],
+    ["2026-11-01T07:30:00.000Z", "2026-11-02", "1:30 AM again, after"],
+    ["2026-11-02T05:30:00.000Z", "2026-11-02", "11:30 PM on that Sunday: still Sunday in winter time"],
+    // No holiday list.
+    ["2026-12-31T15:00:00.000Z", "2027-01-01", "New Year's Day is a Friday"],
+  ] as const) assert.equal(nextBusinessDay(now), due, why)
+  assert.equal(nextBusinessDay(new Date("2026-12-29T15:00:00.000Z")), "2026-12-30")
+  assert.throws(() => nextBusinessDay("not a time"), RangeError)
 })
 
 // ── 1. "deferred" is gone ───────────────────────────────────────────────────────────────────────────────────────────
