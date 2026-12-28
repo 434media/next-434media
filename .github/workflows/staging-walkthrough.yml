@@ -4,12 +4,17 @@ name: staging-walkthrough
 # area as each roster role (e2e/walkthrough) against that preview, which runs on staging with made-up data, and writes
 # the role × area table to the job summary.
 #
-# Report only. It is not a required check, and a failed walk shows as a warning on the run, not a red check. Making it
-# required is the founder's later decision (plan, PR 4).
+# What the `walk` check shows (TSK-152):
+#   green    every check passed;
+#   red      a check failed, or the walk stopped before it could finish; the run's summary says which;
+#   skipped  not run: the settings are missing, or staging could not be reached (e2e/walkthrough/reach.mjs). The
+#            `find-staging` job says why, as a warning. A skipped walk checked nothing: it is not a pass.
+# It is not a required check: red does not block a merge. Making it required is the founder's later decision (plan, PR 4).
+# GitHub counts a skipped job as satisfying a required check, so that decision has to say what "not run" does.
 #
 # What it may do, by capability register line: CAP-108 (this job). Its settings are in the GitHub environment
 # `staging-walkthrough` (CAP-101) and the Vercel Protection Bypass for Automation (CAP-86), both the founder's to create;
-# the accounts are made by the founder's script (CAP-107). Until they exist the job writes "skipped" and passes.
+# the accounts are made by the founder's script (CAP-107). Until they exist the walk is not run.
 #
 # It never sends, publishes, generates, spends or touches finance: e2e/walkthrough/support/blocklist.ts stops those
 # requests in the browser and in the API helper, and e2e/walkthrough/blocklist.test.ts (in verify) fails when a route
@@ -28,22 +33,22 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  walk:
+  find-staging:
     if: >-
       github.event.deployment_status.state == 'success' &&
       github.event.deployment.environment == 'Preview' &&
       github.event.deployment.creator.login == 'vercel[bot]'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 10
     environment: staging-walkthrough
-    env:
-      WALKTHROUGH_BASE_URL: ${{ github.event.deployment_status.environment_url }}
+    outputs:
+      run: ${{ steps.reach.outputs.run }}
     steps:
       - name: Check the settings
         id: settings
-        # Presence only: this step gets "true" or "false" for each secret, never a value. The secrets themselves reach
-        # the "Walk the admin" step only, so checkout, pnpm install (and the postinstall scripts it allows) and the
-        # Chromium install never hold one.
+        # Presence only: this step gets "true" or "false" for each secret, never a value. The bypass secret reaches the
+        # "Reach staging" step, and all of them reach the "Walk the admin" step; no other step holds one, so checkout,
+        # pnpm install (and the postinstall scripts it allows) and the Chromium install never do.
         env:
           HAS_VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET != '' }}
           HAS_STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL != '' }}
@@ -67,40 +72,57 @@ jobs:
           done
           if [ -n "$missing" ]; then
             {
-              echo "## Staging walkthrough"
+              echo "## Staging walkthrough: not run"
               echo ""
-              echo "Skipped: the \`staging-walkthrough\` environment has no value for:$missing."
+              echo "The \`staging-walkthrough\` environment has no value for:$missing. No page was checked, so this is neither a pass nor a failure."
             } >> "$GITHUB_STEP_SUMMARY"
-            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "::warning title=Staging walkthrough not run::A setting is missing; the run's summary names it. No page was checked."
           else
-            echo "run=true" >> "$GITHUB_OUTPUT"
+            echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - if: steps.settings.outputs.run == 'true'
+      - if: steps.settings.outputs.ready == 'true'
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.event.deployment.sha }}
           persist-credentials: false
-      - if: steps.settings.outputs.run == 'true'
-        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      # Writes run=true, or says why staging was not reached. On the runner's own Node: nothing is installed in this job.
+      - name: Reach staging
+        id: reach
+        if: steps.settings.outputs.ready == 'true'
+        env:
+          WALKTHROUGH_BASE_URL: ${{ github.event.deployment_status.environment_url }}
+          VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
+        run: node e2e/walkthrough/reach.mjs
+
+  walk:
+    needs: find-staging
+    if: needs.find-staging.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: staging-walkthrough
+    env:
+      WALKTHROUGH_BASE_URL: ${{ github.event.deployment_status.environment_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.deployment.sha }}
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 10.4.1
-      - if: steps.settings.outputs.run == 'true'
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 22
           cache: pnpm
-      - if: steps.settings.outputs.run == 'true'
-        run: pnpm install --frozen-lockfile
+      - run: pnpm install --frozen-lockfile
       # Chromium for this run only, on the runner (the version @playwright/test 1.66.1 pins).
-      - if: steps.settings.outputs.run == 'true'
-        run: pnpm exec playwright install --with-deps chromium
+      - run: pnpm exec playwright install --with-deps chromium
 
       - name: Walk the admin
         id: walk
-        if: steps.settings.outputs.run == 'true'
-        continue-on-error: true
-        # The only step that holds the secrets.
+        # The only step in this job that holds the secrets.
         env:
           VERCEL_AUTOMATION_BYPASS_SECRET: ${{ secrets.VERCEL_AUTOMATION_BYPASS_SECRET }}
           STAGING_WALK_SUPER_EMAIL: ${{ secrets.STAGING_WALK_SUPER_EMAIL }}
@@ -116,5 +138,12 @@ jobs:
         run: pnpm exec playwright test
 
       - name: Report
-        if: steps.walk.outcome == 'failure'
-        run: echo "::warning title=Staging walkthrough::Some checks failed. The role × area table and the findings are in this run's summary. Report only; this does not block the merge."
+        if: failure()
+        env:
+          WALK: ${{ steps.walk.outcome }}
+        run: |
+          if [ "$WALK" = failure ]; then
+            echo "::error title=Staging walkthrough failed::A check failed, or the walk stopped before it could finish. The run's summary says which, with the role × area table and the findings."
+          else
+            echo "::error title=Staging walkthrough did not start::The runner could not get ready (see the step that failed). No page was checked."
+          fi
