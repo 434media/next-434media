@@ -9,7 +9,7 @@ import {
   getClientsByStatus,
 } from "@/lib/firestore-crm"
 import { amountsScope, clientForViewer, clientSaveFor, clientsForViewer } from "@/lib/deal-amounts"
-import { dealViewerOf, mayGiveDeal, maySeeDeal } from "@/lib/deal-owners"
+import { dealViewerOf, mayGiveDeal, maySeeDeal, type DealViewer } from "@/lib/deal-owners"
 import { afterClientUpdate } from "@/lib/opportunity-won"
 import { clientDeleteRefusal } from "@/lib/client-delete"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
@@ -87,7 +87,14 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST - Create a new client
+/** The client a new deal is linked to: a client record this person may see, by id. Null for anything else, another deal included. */
+async function linkableClient(id: unknown, viewer: DealViewer): Promise<string | null> {
+  const stored = typeof id === "string" && !id.includes("/") ? await getClientById(id) : null
+  const client = stored && clientForViewer(stored, viewer)
+  return client && !client.is_opportunity ? client.id : null
+}
+
+// POST - Create a new client or a deal. A deal may name the client it is for (`client_id`, TSK-181).
 export async function POST(request: NextRequest) {
   try {
     const authResult = await requireAdmin()
@@ -106,6 +113,12 @@ export async function POST(request: NextRequest) {
         { error: "Client name is required" },
         { status: 400 }
       )
+    }
+
+    const viewer = dealViewerOf(authResult.session)
+    const clientId = body.is_opportunity && body.client_id ? await linkableClient(body.client_id, viewer) : undefined
+    if (clientId === null) {
+      return NextResponse.json({ error: "That client was not found. Choose it again from the list." }, { status: 404 })
     }
 
     const client = await createClient({
@@ -140,11 +153,12 @@ export async function POST(request: NextRequest) {
       doc: body.doc || undefined,
       web_links: body.web_links || [],
       docs: body.docs || [],
+      ...(clientId ? { client_id: clientId } : {}),
     }, authResult.session.email)
 
     // Whoever creates a deal is its creator on record, so they are sent it back, here and afterwards. A session under the
     // founder's address that is not verified as his is told only that it was saved.
-    return NextResponse.json({ success: true, client: clientForViewer(client, dealViewerOf(authResult.session)) ?? { id: client.id } }, { status: 201 })
+    return NextResponse.json({ success: true, client: clientForViewer(client, viewer) ?? { id: client.id } }, { status: 201 })
   } catch (error) {
     console.error("Error creating client:", error)
     return NextResponse.json(

@@ -6,6 +6,8 @@
 // one visible row could not be told apart from the other record (2026-11-14: two client records named for one
 // foundation, one of them a contact at another company).
 
+// The new-deal form's company list (companyChoices) prefers the client record in the same way.
+
 export interface ClientRowInput {
   id: string
   company_name?: string
@@ -36,4 +38,18 @@ export function clientRows<T extends ClientRowInput>(clients: T[]): T[] {
     rows.push(c)
   }
   return rows
+}
+
+/**
+ * The companies the new-deal form offers, one per name. A company stands for its client record when it has one, so the
+ * new deal is linked to that; one the CRM knows only from its deals stands for a deal, which nothing is linked to
+ * (app/api/admin/crm/clients/route.ts refuses it).
+ */
+export function companyChoices<T extends ClientRowInput>(clients: T[]): { id: string; name: string }[] {
+  const byName = new Map<string, { id: string; name: string }>()
+  for (const c of [...clients.filter((x) => !x.is_opportunity), ...clients.filter((x) => x.is_opportunity)]) {
+    const name = (c.company_name || c.name || "").trim()
+    if (name && !byName.has(name.toLowerCase())) byName.set(name.toLowerCase(), { id: c.id, name })
+  }
+  return [...byName.values()].sort((a, b) => a.name.localeCompare(b.name))
 }

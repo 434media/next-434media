@@ -515,6 +515,34 @@ test("whoever creates a deal is its creator, whoever they name is its assignee, 
   }
 }))
 
+test("a new deal for a client in the CRM is stored linked to it, and shows on that client's page", () => quietly(async () => {
+  for (const [who, session] of Object.entries(EVERYONE)) {
+    const made = await as(session, () => post({ name: "Dana Example", company_name: "Example Works", title: `Linked by ${who}`, is_opportunity: true, client_id: "client-1" }))
+    assert.equal(made.status, 201, `${who}: ${made.raw}`)
+    assert.equal(stored(newId(made)).client_id, "client-1", `${who}: the link is stored`)
+    if (session === UNVERIFIED) continue // Their own new deal is not theirs to read (above).
+    assert.ok((await get("admin/crm/clients/[id]/360", "", { id: "client-1" })).raw.includes(`Linked by ${who}`), `${who}: on the client's page`)
+  }
+  // No link asked for, none stored; and a plain account is never given one.
+  for (const body of [{ is_opportunity: true }, { is_opportunity: true, client_id: "" }, { is_opportunity: true, client_id: null }, { is_opportunity: false, client_id: "client-1" }]) {
+    const made = await as(CREATOR, () => post({ name: "Dana Example", ...body }))
+    assert.equal(made.status, 201, JSON.stringify(body))
+    assert.ok(!("client_id" in stored(newId(made))), JSON.stringify(body))
+  }
+}))
+
+test("a new deal is linked to a client record the person may see and nothing else, and a refusal says nothing about the rest", () => quietly(async () => {
+  const before = structuredClone([...db.all("crm_clients")])
+  for (const [who, session] of Object.entries(EVERYONE)) {
+    const link = (client_id: unknown) => as(session, () => post({ name: "Dana Example", title: "Linked film", is_opportunity: true, client_id }))
+    const missing = await link("no-such-client")
+    assert.equal(missing.status, 404, `${who}: ${missing.raw}`)
+    // Another deal is not a client, whoever's it is; its answer is the one an id nobody has gets.
+    for (const id of [...DEALS, "client-1/x", "client-1/x/y", { id: "client-1" }, ["client-1"], 7, true]) assert.deepEqual(await link(id), missing, `${who}: ${JSON.stringify(id)}`)
+  }
+  assert.deepEqual([...db.all("crm_clients")], before, "no deal was stored")
+}))
+
 test("an agent's own deal is there for the founder and its assignee, and for nobody who signs in under an agent's name", () => quietly(async () => {
   const AGENT = "agent:chief-of-staff"
   db.docs.set("crm_clients/deal-agent", { ...stored("deal-open"), title: "Agent film", created_by: AGENT })
@@ -818,4 +846,27 @@ test("the deal form offers delete and the assignee to whoever may give the deal,
   assert.match(creators, /Delete/)
   assert.doesNotMatch(assignees, /Delete/)
   assert.match(assignees, /Archive/)
+})
+
+test("choosing a company in the new-deal form links its client record, and nothing when the CRM knows it only from its deals", () => {
+  mockModule("../../components/admin/DetailDrawer", { DetailDrawer: ({ children }: { children: never }) => createElement("form", null, children) })
+  mockModule("../../hooks/useTeamMembers", { useTeamMembers: () => ({ teamMembers: [], members: [], isLoading: false }) })
+  type Picker = { ariaLabel: string; options: { value: string; label: string }[]; onChange: (value: string, option: { value: string; label: string }) => void }
+  let picker: Picker | undefined
+  mockModule("../../components/crm/Combobox", { Combobox: (props: Picker) => ((picker = props.ariaLabel === "Client / company" ? props : picker), null) })
+  delete load.cache[load.resolve("../../components/crm/OpportunityDetailDrawer")]
+  const { OpportunityDetailDrawer } = load("../../components/crm/OpportunityDetailDrawer") as { OpportunityDetailDrawer: never }
+  const formData = { company_name: "", existing_company_id: null, linked_company_id: null, contacts: [], brand: "", web_links: [], docs: [] }
+  let sentForm: { company_name: string; linked_company_id: string | null } | undefined
+  // The company's deals come first, as they may in the CRM's list.
+  const existingClients = [...DEALS, ...ACCOUNTS].map((id) => ({ id, ...RECORDS[id] }))
+  renderToStaticMarkup(createElement(OpportunityDetailDrawer, { open: true, isSaving: false, isEditing: false, formData, existingClients, onFormChange: (f: typeof sentForm) => (sentForm = f), onSave() {}, onClose() {} } as never))
+  const choose = (label: string) => {
+    const option = picker!.options.find((o) => o.label === label)!
+    picker!.onChange(option.value, option)
+    return [sentForm!.company_name, sentForm!.linked_company_id]
+  }
+  assert.deepEqual(picker!.options.map((o) => o.label), ["Example Works", "Harbor Trust", "Sample Museum"], "each company once")
+  assert.deepEqual(choose("Example Works"), ["Example Works", "client-1"])
+  assert.deepEqual(choose("Harbor Trust"), ["Harbor Trust", null])
 })
