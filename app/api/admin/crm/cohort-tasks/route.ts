@@ -10,6 +10,7 @@ import {
   deleteCohortTask,
 } from "@/lib/firestore-crm"
 import { notifyCohortDeliverableShipped } from "@/lib/cohort-notification"
+import { isDeferral } from "@/lib/task-rule"
 import type { CohortTask } from "@/types/crm-types"
 
 export const runtime = "nodejs"
@@ -19,8 +20,14 @@ export const runtime = "nodejs"
 // manage task cards. Cohort + builder structure stays operator-only.
 
 const VALID_SQUADS = ["domain", "build", "story_media", "gtm", "analytics"]
-const VALID_STATUSES = ["not_started", "in_progress", "completed", "blocked", "deferred"]
+const VALID_STATUSES = ["not_started", "in_progress", "completed", "blocked"]
 const VALID_PRIORITIES = ["low", "medium", "high", "urgent"]
+
+// The board has no due date, so its refusal of a deferral names the statuses it does have.
+const statusRefusal = (status: unknown) =>
+  isDeferral(status)
+    ? 'There is no "deferred" status. Keep the task open: To do, In progress or Blocked.'
+    : `Invalid status: ${status}`
 
 // GET — tasks for a cohort (?cohortId=)
 export async function GET(request: NextRequest) {
@@ -50,7 +57,7 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ success: false, error: "Valid squad is required" }, { status: 400 })
     if (!title?.trim()) return NextResponse.json({ success: false, error: "Title is required" }, { status: 400 })
     if (status && !VALID_STATUSES.includes(status))
-      return NextResponse.json({ success: false, error: `Invalid status: ${status}` }, { status: 400 })
+      return NextResponse.json({ success: false, error: statusRefusal(status) }, { status: 400 })
     if (priority && !VALID_PRIORITIES.includes(priority))
       return NextResponse.json({ success: false, error: `Invalid priority: ${priority}` }, { status: 400 })
 
@@ -108,7 +115,7 @@ export async function PATCH(request: NextRequest) {
     }
     if (body.status !== undefined) {
       if (!VALID_STATUSES.includes(body.status))
-        return NextResponse.json({ success: false, error: `Invalid status: ${body.status}` }, { status: 400 })
+        return NextResponse.json({ success: false, error: statusRefusal(body.status) }, { status: 400 })
       updates.status = body.status
     }
     if (body.priority !== undefined) {

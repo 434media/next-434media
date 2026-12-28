@@ -14,6 +14,7 @@ import type {
   Toast as ToastType,
 } from "../components/crm/types"
 import { sameNextOwner, type NextOwner } from "@/lib/next-owner"
+import { newTaskProblem, savedTaskProblem } from "@/lib/task-rule"
 
 // Task form data shape
 export interface TaskFormData {
@@ -206,7 +207,7 @@ export function useTaskHandlers({
       id: "",
       title: "",
       description: "",
-      assigned_to: currentUser?.name || assigneeFilter || "",
+      assigned_to: currentUser?.name || (assigneeFilter === "all" ? "" : assigneeFilter) || "",
       secondary_assigned_to: [],
       brand: undefined,
       status: "not_started",
@@ -226,7 +227,7 @@ export function useTaskHandlers({
     setSelectedTask(newTask)
     setTaskForm({
       ...EMPTY_TASK_FORM,
-      assigned_to: currentUser?.name || assigneeFilter || "",
+      assigned_to: currentUser?.name || (assigneeFilter === "all" ? "" : assigneeFilter) || "",
     })
     setTaskAttachments([])
     setShowTaskModal(true)
@@ -334,6 +335,13 @@ export function useTaskHandlers({
   // Save task (create or update)
   const handleSaveTask = async () => {
     if (!selectedTask) return
+    // The To do rule, checked before anything is sent: a new task needs its date, and a save cannot empty the date or the
+    // owner. The drawer stays open with what was typed. The route checks the same (lib/task-rule.ts).
+    const broken = selectedTask.id ? savedTaskProblem(changedTaskFields(taskFormFromTask(selectedTask), taskForm)) : newTaskProblem(taskForm)
+    if (broken) {
+      setToast({ message: broken, type: "error" })
+      return
+    }
 
     setIsSavingTask(true)
     try {

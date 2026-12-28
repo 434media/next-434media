@@ -1,3 +1,5 @@
+import { isOpenTask } from "./task-rule"
+
 /**
  * The All tasks board's starting assignee filter. It starts on the viewer's own tasks, as the Opportunities tab did,
  * but only when they have an open one. Otherwise the board would open on "0 of N" while the assignee menu read
@@ -22,5 +24,5 @@ export function isAssignedTo(task: AssignedTask, name: string): boolean {
 export function defaultAssigneeFilter(tasks: AssignedTask[], viewerName: string | null | undefined): string {
   if (!viewerName?.trim()) return "all"
   const name = viewerName.trim()
-  return tasks.some((t) => t.status !== "completed" && isAssignedTo(t, name)) ? name : "all"
+  return tasks.some((t) => isOpenTask(t.status) && isAssignedTo(t, name)) ? name : "all"
 }

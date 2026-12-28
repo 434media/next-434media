@@ -25,6 +25,7 @@ import { askActor } from "@/lib/ask/policy"
 import { viewerOf } from "@/lib/core-model/route-helpers"
 import { createdHisRow, maySeeTask, visibleTasks, type TaskViewer } from "@/lib/founder-rows"
 import { creatorStampOf, taskViewerOf } from "@/lib/founder-rows-server"
+import { OWNER_MISSING, hasOwner, newTaskProblem } from "@/lib/task-rule"
 import type { Task } from "@/types/crm-types"
 
 async function requireAdmin() {
@@ -93,7 +94,20 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST — create a task. `assigned_to` is required; `owner` is no longer needed.
+/**
+ * The owner a new task is saved with: the one given, or the founder when nobody was (TSK-184: "NO ROW without an owner").
+ * His name comes from the roster by his sign-in address (readFounderAssignee), never typed here; when it cannot be read
+ * the create is refused rather than saved without an owner.
+ */
+async function ownerOfNew(given: unknown): Promise<string> {
+  if (hasOwner(given)) return given
+  const { readFounderAssignee } = await import("@/lib/agent/poli-server")
+  const founder = await readFounderAssignee()
+  if (!founder) throw new TaskPutRefused(OWNER_MISSING)
+  return founder
+}
+
+// POST — create a task. A title and a due date are required; without `assigned_to` it is the founder's (lib/task-rule.ts).
 export async function POST(request: NextRequest) {
   try {
     const authResult = await requireAdmin()
@@ -106,11 +120,13 @@ export async function POST(request: NextRequest) {
     if (!body.title?.trim()) {
       return NextResponse.json({ error: "Task title is required" }, { status: 400 })
     }
+    const broken = newTaskProblem(body)
+    if (broken) throw new TaskPutRefused(broken)
 
     const task = await createUnifiedTask({
       title: body.title.trim(),
       description: body.description || "",
-      assigned_to: body.assigned_to || "Unassigned",
+      assigned_to: await ownerOfNew(body.assigned_to),
       secondary_assigned_to: body.secondary_assigned_to || [],
       assigned_by: body.assigned_by || "",
       // Who made it, from the session (lib/founder-rows-server.ts): a teammate keeps a task they put on his list.
@@ -118,7 +134,7 @@ export async function POST(request: NextRequest) {
       brand: body.brand || undefined,
       status: body.status || "not_started",
       priority: body.priority || "medium",
-      due_date: body.due_date || "",
+      due_date: body.due_date,
       completed_date: body.completed_date || "",
       client_id: body.client_id || "",
       client_name: body.client_name || "",

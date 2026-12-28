@@ -15,6 +15,7 @@
  *  - Rollback puts away only migrated tasks nobody has touched since: `updated_at` still equals `migrated_at`.
  */
 import { createHash } from "node:crypto"
+import { isOpenTask } from "./task-rule"
 
 export const MIGRATION_SOURCE = "pilot-migration"
 /** Firestore allows 500 writes in a transaction; each task is one, with the counter and the ledger on top. */
@@ -174,7 +175,7 @@ export function planMigration(pilot: PilotTask[], roster: RosterPerson[], mainOp
     plan.toCreate.push({ pilotId: t.id, docId, title, assignee: who.name })
     for (const m of mainOpen) {
       if (m.data.source === MIGRATION_SOURCE || m.data.assigned_to !== who.name) continue
-      if (m.data.status === "completed" || m.data.status === "deferred") continue
+      if (!isOpenTask(m.data.status)) continue
       const mainTitle = str(m.data.title) ?? ""
       if (similarTitles(title, mainTitle)) plan.likelyDuplicates.push({ pilotId: t.id, title, mainId: m.id, mainRef: str(m.data.ref) ?? null, mainTitle })
     }
@@ -189,9 +190,12 @@ export function rollbackDecision(data: Record<string, unknown> | null): "archive
   return data.updated_at === data.migrated_at ? "archive" : "edited"
 }
 
-/** The patch rollback writes: off every open list (`deferred`), archived, and marked. */
+/**
+ * The patch rollback writes: completed, archived and marked. Completed is what takes it off every open list, since no list
+ * looks at `is_archived` and there is no other closed status (lib/task-rule.ts); the marks say it was put away, not done.
+ */
 export function rollbackPatch(now: string): Record<string, unknown> {
-  return { status: "deferred", is_archived: true, archived_at: now, pilot_rolled_back_at: now, updated_at: now }
+  return { status: "completed", completed_date: now, is_archived: true, archived_at: now, pilot_rolled_back_at: now, updated_at: now }
 }
 
 /** A sha256 of the pilot ids a run touched, for the ledger (which keeps ids and hashes, never text). */

@@ -326,9 +326,9 @@ test("create_task: one task assigned to the caller, with a TSK reference, an age
   assert.equal(routeTask(taskView("task1", task), NOW)?.path, "handled-elsewhere")
 
   // The same item again, while that task is open: refused, nothing written.
-  await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "Reply to the venue", skill_version: PUBLISHED, source_key: "thread-abc" }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
+  await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "Reply to the venue", due_date: "2026-12-02", skill_version: PUBLISHED, source_key: "thread-abc" }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
   // The same key from another person is another item.
-  const other = await createConnectorTask(workDeps(db, { newId: () => "task9" }), STAFF, { title: "Their own follow-up", skill_version: PUBLISHED, source_key: "thread-abc" })
+  const other = await createConnectorTask(workDeps(db, { newId: () => "task9" }), STAFF, { title: "Their own follow-up", due_date: "2026-12-02", skill_version: PUBLISHED, source_key: "thread-abc" })
   assert.equal(other.ref, "TSK-152")
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "task9")!.assigned_to, "Staff Person")
 })
@@ -339,14 +339,18 @@ test("create_task: input is checked, and nothing is written when it fails", asyn
     [{ title: "ok title", skill_version: "latest" }, /skill_version/],
     [{ title: "x", skill_version: PUBLISHED }, /title/],
     [{ title: "a".repeat(141), skill_version: PUBLISHED }, /140/],
-    [{ title: "ok title", skill_version: PUBLISHED, due_date: "12/02/2026" }, /YYYY-MM-DD/],
+    [{ title: "ok title", skill_version: PUBLISHED, due_date: "12/02/2026" }, /real date, YYYY-MM-DD/],
+    [{ title: "ok title", skill_version: PUBLISHED, due_date: "2026-02-30" }, /real date, YYYY-MM-DD/],
+    // Every row has a date (TSK-184): the refusal names it, and nothing is made up.
+    [{ title: "ok title", skill_version: PUBLISHED }, /due_date is missing: every row has a date/],
+    [{ title: "ok title", skill_version: PUBLISHED, due_date: "" }, /due_date is missing/],
     [{ title: "ok title", skill_version: PUBLISHED, priority: "asap" }, /priority/],
     [{ title: "ok title", skill_version: PUBLISHED, brand: "Vemosvamos" }, /brand/],
   ]
   for (const [input, msg] of bad) await assert.rejects(createConnectorTask(workDeps(db), ME, input as never), msg)
   assert.equal(db.col("crm_tasks").size, 0)
   assert.equal(db.col(AGENT_TASKS_COLLECTION).size, 0)
-  assert.equal(checkCreate({ title: "ok title", skill_version: "chief-of-staff@1.3.0" }, "founder").skillVersion, "chief-of-staff@1.3.0")
+  assert.equal(checkCreate({ title: "ok title", due_date: "2026-12-02", skill_version: "chief-of-staff@1.3.0" }, "founder").skillVersion, "chief-of-staff@1.3.0")
 })
 
 test("save_draft: only on the caller's own open task, by reference; kept with its hash and the earlier version; ledger draft_queued", async () => {
@@ -531,7 +535,7 @@ test("my_open_tasks: a CRM read that reaches its cap says so instead of dropping
 
 test("working tools obey the switch and the hourly limit, writing nothing when refused", async () => {
   const db = new MemoryAgentDb()
-  const input = { title: "A follow-up", skill_version: PUBLISHED }
+  const input = { title: "A follow-up", due_date: "2026-12-02", skill_version: PUBLISHED }
   await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: true, skills: { "chief-of-staff": "draft" } }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "stopped")
   await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: false, skills: {} }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "skill-off")
   await assert.rejects(createConnectorTask(workDeps(db, { controls: async () => ({ stopped: false, skills: { "chief-of-staff": "off" } }) }), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "skill-off")
@@ -768,7 +772,7 @@ test("Slice A: every write refuses a stale or missing skill_version, and writes 
   db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Reply", assigned_to: "Marcos", status: "not_started" })
   const stale = (e: unknown) => e instanceof WorkRefused && e.code === "stale-skill-version"
   const mail = { to: ["jane@example.com"], subject: "Re", text: "Hi" + SIGN, sent_at: "2026-11-30T17:50:00Z", gmail_message_id: "19a0b1c2d3e4f5a6", skill_version: "1.6.7" }
-  await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "A follow-up", skill_version: "1.6.7" }), stale)
+  await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "A follow-up", due_date: "2026-12-02", skill_version: "1.6.7" }), stale)
   await assert.rejects(saveConnectorDraft(workDeps(db), ME, { ref: "TSK-1", body: "Hi" + SIGN, skill_version: "1.6.7" }), stale)
   await assert.rejects(closeConnectorTask(workDeps(db), ME, { ref: "TSK-1", note: "Settled by phone.", skill_version: "1.6.7" }), stale)
   await assert.rejects(logSentEmail(workDeps(db), ME, { ...mail, ref: "TSK-1" }), stale)
@@ -776,8 +780,8 @@ test("Slice A: every write refuses a stale or missing skill_version, and writes 
   // Missing: refused before anything else, with the instruction to brief only.
   await assert.rejects(createConnectorTask(workDeps(db), ME, { title: "A follow-up" } as never), (e: unknown) => e instanceof WorkRefused && e.code === "sop-not-loaded" && /SOP not loaded/.test(e.message))
   // Unreadable: fails closed, whatever the call says.
-  await assert.rejects(createConnectorTask(workDeps(db, { publishedVersion: async () => null }), ME, { title: "A follow-up", skill_version: PUBLISHED }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-unavailable")
-  await assert.rejects(createConnectorTask(workDeps(db, { publishedVersion: async () => { throw new Error("GitHub down") } }), ME, { title: "A follow-up", skill_version: PUBLISHED }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-unavailable")
+  await assert.rejects(createConnectorTask(workDeps(db, { publishedVersion: async () => null }), ME, { title: "A follow-up", due_date: "2026-12-02", skill_version: PUBLISHED }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-unavailable")
+  await assert.rejects(createConnectorTask(workDeps(db, { publishedVersion: async () => { throw new Error("GitHub down") } }), ME, { title: "A follow-up", due_date: "2026-12-02", skill_version: PUBLISHED }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-unavailable")
   assert.equal(db.col("crm_tasks").size, 1)
   assert.equal(db.col("crm_activities").size, 0)
   assert.equal(db.col(AGENT_TASKS_COLLECTION).size, 0)
@@ -976,8 +980,8 @@ test("task tools: below the floor the server refuses them and the new inputs, an
   await assert.rejects(updateConnectorTask(d, ME, { ref: "TSK-1", ...old, priority: "high" }), refusedWith("not-offered", /1\.11\.0/))
   await assert.rejects(undoConnectorTaskEdit(d, ME, { edit_id: "connector-edit-t1-1-e1", ...old }), refusedWith("not-offered"))
   await assert.rejects(handTaskToTeammate(d, ME, { ref: "TSK-1", to: "Staff Person", founder_approval: "Yes, give it to Staff.", ...old }), refusedWith("not-offered"))
-  await assert.rejects(createConnectorTask(d, ME, { title: "Follow up", skill_version: v, next_owner: { kind: "agent", agent: "build-coordinator" } }), refusedWith("not-offered"))
-  await assert.rejects(createConnectorTask(d, ME, { title: "Follow up", skill_version: v, web_links: ["https://github.com/434media/x"] }), refusedWith("not-offered"))
+  await assert.rejects(createConnectorTask(d, ME, { title: "Follow up", due_date: "2026-12-02", skill_version: v, next_owner: { kind: "agent", agent: "build-coordinator" } }), refusedWith("not-offered"))
+  await assert.rejects(createConnectorTask(d, ME, { title: "Follow up", due_date: "2026-12-02", skill_version: v, web_links: ["https://github.com/434media/x"] }), refusedWith("not-offered"))
   await assert.rejects(addTaskNote(d, ME, { ref: "TSK-1", note: "Progress made.", ...old }), refusedWith("not-offered"))
   await assert.rejects(closeConnectorTask(d, ME, { ref: "TSK-1", note: "Done here.", ...old }), refusedWith("not-offered"))
   await assert.rejects(listMyOpenTasks(d, ME, undefined, undefined, { kind: "owner" }), refusedWith("not-offered"))
@@ -993,7 +997,7 @@ test("task tools: below the floor the server refuses them and the new inputs, an
   await assert.rejects(undoConnectorTaskEdit(noRead, slack, { edit_id: "connector-edit-t1-1-e1", skill_version: V11, assistant: COS }), refusedWith("not-in-slack"))
   await assert.rejects(handTaskToTeammate(noRead, slack, { ref: "TSK-1", to: "Staff Person", founder_approval: "Yes.", skill_version: V11, assistant: COS }), refusedWith("not-in-slack"))
   await assert.rejects(listMyOpenTasks(noRead, slack, undefined, undefined, { kind: "owner" }), refusedWith("not-offered"))
-  await assert.rejects(createConnectorTask(noRead, slack, { title: "From Slack", skill_version: SLACK_VIA, assistant: COS }), refusedWith("not-offered"))
+  await assert.rejects(createConnectorTask(noRead, slack, { title: "From Slack", due_date: "2026-12-02", skill_version: SLACK_VIA, assistant: COS }), refusedWith("not-offered"))
 })
 
 test("update_task: a field outside the allow-list is refused by name, deal and owner fields included, before anything else, and nothing is written", async () => {
@@ -1150,19 +1154,19 @@ test("update_task: own rows only, read again inside the transaction; an admin ro
   await assert.rejects(updateConnectorTask(taskDeps(db), ME, upd("TSK-1", { title: "Mine" })), refusedWith("unchanged"))
 })
 
-test("update_task: deferring and reopening need a note; a sent task is never reopened; a closed task changes only by reopening", async () => {
+test("update_task: nothing defers a task; reopening needs a note; a sent task is never reopened; a closed task changes only by reopening", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("t1", { ref: "TSK-1", title: "Open", assigned_to: "Marcos", status: "in_progress" })
   db.col("crm_tasks").set("t2", { ref: "TSK-2", title: "Closed", assigned_to: "Marcos", status: "completed", completed_date: "2026-11-29T00:00:00.000Z" })
   db.col("crm_tasks").set("t3", { ref: "TSK-3", title: "Sent", assigned_to: "Marcos", status: "completed", sent: { at: "2026-11-29T00:00:00.000Z" } })
   const d = taskDeps(db)
-  await assert.rejects(updateConnectorTask(d, ME, upd("TSK-1", { status: "deferred" })), refusedWith("note-required", /Deferring/))
-  await updateConnectorTask(d, ME, upd("TSK-1", { status: "deferred", note: "Waiting on the venue until January." }))
-  assert.equal(task(db, "t1").status, "deferred")
-  assert.match(String((task(db, "t1").comments as Record<string, unknown>[])[0].content), /^Deferred: Waiting on the venue/)
+  // TSK-184: a deferral is refused, with a note or without, and the refusal says what to do instead.
+  for (const f of [{ status: "deferred" }, { status: "deferred", note: "Waiting on the venue until January." }, { status: " Deferred ", due_date: "2027-01-10" }]) {
+    await assert.rejects(updateConnectorTask(d, ME, upd("TSK-1", f)), refusedWith("no-deferral", /Keep the task open and set its due date to the day it comes back\. Nothing was written/), JSON.stringify(f))
+  }
+  assert.deepEqual(task(db, "t1"), { ref: "TSK-1", title: "Open", assigned_to: "Marcos", status: "in_progress" })
   const list = await listMyOpenTasks(d, ME)
-  assert.equal(list.total_open, 0)
-  assert.equal(list.deferred, 1)
+  assert.equal(list.total_open, 1)
 
   await assert.rejects(updateConnectorTask(d, ME, upd("TSK-2", { priority: "high" })), refusedWith("closed", /reopen/))
   await assert.rejects(updateConnectorTask(d, ME, upd("TSK-2", { status: "in_progress" })), refusedWith("note-required", /Reopening/))
@@ -1181,7 +1185,7 @@ test("update_task: a security-check row takes next_owner and nothing else; a Pol
   db.col("crm_tasks").set("s1", { ref: "TSK-5", title: "Rotate a key", source: "security-check", status: "not_started" })
   db.col("crm_tasks").set("p1", { ref: "TSK-6", title: "From Polí", source: "poli", status: "not_started" })
   const d = taskDeps(db)
-  for (const f of [{ priority: "high" }, { due_date: "2026-12-10" }, { status: "deferred", note: "Later on." }, { next_owner: { kind: "agent", agent: "build-coordinator" }, title: "Renamed" }]) {
+  for (const f of [{ priority: "high" }, { due_date: "2026-12-10" }, { status: "blocked", note: "Later on." }, { next_owner: { kind: "agent", agent: "build-coordinator" }, title: "Renamed" }]) {
     await assert.rejects(updateConnectorTask(d, ME, upd("TSK-5", f)), refusedWith("security-row"), JSON.stringify(f))
   }
   await updateConnectorTask(d, ME, upd("TSK-5", { next_owner: { kind: "agent", agent: "build-coordinator" }, note: "The coordinator rotates it." }))
@@ -1337,7 +1341,7 @@ test("hand_task_to_teammate: the founder alone, to one active teammate by the ro
   assert.equal(db.entries(ledgerId).at(-1)?.reasonCode, "task-handed")
 })
 
-test("my_open_tasks: the next_owner filter counts its own list, carries itself in the cursor, refuses a cursor from another filter; deferred is counted", async () => {
+test("my_open_tasks: the next_owner filter counts its own list, carries itself in the cursor, refuses a cursor from another filter; a stored deferral is an open row, and deferred stays at 0", async () => {
   const db = new MemoryAgentDb()
   const coord = { kind: "agent", agent: "build-coordinator", set_by: "founder", set_at: NOW }
   for (let i = 0; i < 52; i++) db.col("crm_tasks").set(`c${i}`, { ref: `TSK-${100 + i}`, title: `Coordinator ${i}`, assigned_to: "Marcos", status: "not_started", due_date: "2026-12-01", next_owner: coord })
@@ -1346,18 +1350,19 @@ test("my_open_tasks: the next_owner filter counts its own list, carries itself i
   const d = taskDeps(db, { agentIds: async () => [] })
   const f = { kind: "agent", agent: "build-coordinator" }
   const p1 = await listMyOpenTasks(d, ME, undefined, undefined, f)
-  assert.deepEqual([p1.total_open, p1.returned, p1.left_out, p1.deferred], [52, 50, 2, 1])
+  assert.deepEqual([p1.total_open, p1.returned, p1.left_out, p1.deferred], [53, 50, 3, 0])
   assert.match(p1.notice ?? "", /Filtered to tasks whose next owner is .*build-coordinator/)
   assert.ok(p1.next_cursor)
   const p2 = await listMyOpenTasks(d, ME, undefined, p1.next_cursor, f)
-  assert.deepEqual([p2.returned, p2.next_cursor], [2, undefined])
+  assert.deepEqual([p2.returned, p2.next_cursor], [3, undefined])
+  assert.ok(p2.tasks.some((t) => t.ref === "TSK-300"), "an old deferred row is listed, never dropped")
   await assert.rejects(listMyOpenTasks(d, ME, undefined, p1.next_cursor), refusedWith("bad-input", /another next_owner filter/))
   await assert.rejects(listMyOpenTasks(d, ME, undefined, p1.next_cursor, { kind: "owner" }), refusedWith("bad-input", /another next_owner filter/))
 
   const all = await listMyOpenTasks(d, ME)
-  assert.deepEqual([all.total_open, all.deferred], [55, 1])
+  assert.deepEqual([all.total_open, all.deferred], [56, 0])
   assert.equal(JSON.parse(Buffer.from(all.next_cursor!, "base64url").toString()).v, 1)
-  assert.equal((await listMyOpenTasks(d, ME, undefined, all.next_cursor)).returned, 5)
+  assert.equal((await listMyOpenTasks(d, ME, undefined, all.next_cursor)).returned, 6)
   await assert.rejects(listMyOpenTasks(d, ME, undefined, all.next_cursor, f), refusedWith("bad-input", /another next_owner filter/))
   assert.equal((await listMyOpenTasks(d, ME, undefined, undefined, { kind: "owner" })).total_open, 3)
   assert.equal((await listMyOpenTasks(d, ME, undefined, undefined, { kind: "person" })).total_open, 0)
@@ -1397,16 +1402,16 @@ test("my_open_tasks with a ref reads the task whole, whatever its status: full d
 test("create_task from the floor: next_owner (stamped), web_links and assistant; the older writes keep the assistant", async () => {
   const db = new MemoryAgentDb()
   const d = taskDeps(db)
-  const r = await createConnectorTask(d, { ...ME, client: "chatgpt" }, { title: "Chase the venue", skill_version: V11, assistant: COS, next_owner: { kind: "agent", agent: "build-coordinator" }, web_links: ["https://github.com/434media/x", "https://github.com/434media/x"] })
+  const r = await createConnectorTask(d, { ...ME, client: "chatgpt" }, { title: "Chase the venue", due_date: "2026-12-02", skill_version: V11, assistant: COS, next_owner: { kind: "agent", agent: "build-coordinator" }, web_links: ["https://github.com/434media/x", "https://github.com/434media/x"] })
   const t = task(db, r.id)
   assert.deepEqual(t.next_owner, { kind: "agent", agent: "build-coordinator", set_by: "founder", set_at: NOW, assistant: COS, client: "chatgpt" })
   assert.deepEqual(t.web_links, ["https://github.com/434media/x"])
   assert.equal((t.connector as Record<string, unknown>).assistant, COS)
-  await assert.rejects(createConnectorTask(d, ME, { title: "Bad link", skill_version: V11, web_links: ["https://evil.example.com/"] }), refusedWith("bad-link"))
-  await assert.rejects(createConnectorTask(d, ME, { title: "A teammate", skill_version: V11, next_owner: { kind: "person", name: "Ana Teammate" } }), refusedWith("bad-next-owner"))
-  await assert.rejects(createConnectorTask(d, ME, { title: "Who?", skill_version: V11, assistant: "someone" }), refusedWith("bad-input"))
+  await assert.rejects(createConnectorTask(d, ME, { title: "Bad link", due_date: "2026-12-02", skill_version: V11, web_links: ["https://evil.example.com/"] }), refusedWith("bad-link"))
+  await assert.rejects(createConnectorTask(d, ME, { title: "A teammate", due_date: "2026-12-02", skill_version: V11, next_owner: { kind: "person", name: "Ana Teammate" } }), refusedWith("bad-next-owner"))
+  await assert.rejects(createConnectorTask(d, ME, { title: "Who?", due_date: "2026-12-02", skill_version: V11, assistant: "someone" }), refusedWith("bad-input"))
   // The next owner { kind: "owner" } is stored as none.
-  const owner = await createConnectorTask(d, ME, { title: "Mine to do", skill_version: V11, next_owner: { kind: "owner" } })
+  const owner = await createConnectorTask(d, ME, { title: "Mine to do", due_date: "2026-12-02", skill_version: V11, next_owner: { kind: "owner" } })
   assert.equal(task(db, owner.id).next_owner, undefined)
 
   await addTaskNote(taskDeps(db, { now: () => at(1) }), ME, { ref: r.ref, note: "Called them.", skill_version: V11, assistant: "build-coordinator" })
@@ -1501,7 +1506,7 @@ test("the founder's ruling (2026-12-15): a teammate who created a row of his kee
 
 test("create_task stamps created_by: the caller, so a task they later put on the founder's list stays theirs", async () => {
   const db = new MemoryAgentDb()
-  const out = await createConnectorTask(workDeps(db), STAFF, { title: "Ask the founder about the van", skill_version: PUBLISHED })
+  const out = await createConnectorTask(workDeps(db), STAFF, { title: "Ask the founder about the van", due_date: "2026-12-02", skill_version: PUBLISHED })
   const row = [...db.col("crm_tasks").values()].find((t) => (t as { ref?: string }).ref === out.ref) as Record<string, unknown>
   assert.equal(row.created_by, "Staff Person")
   assert.equal(row.assigned_by, "Staff Person")

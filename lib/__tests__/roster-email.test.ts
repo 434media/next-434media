@@ -177,7 +177,7 @@ async function handlers(o: { assigned_to?: string; secondary?: string[]; comment
   const nothing = () => undefined
   const props = {
     tasks: [], selectedTask: { id: o.taskId ?? "", title: "Invented task", comments: [] },
-    taskForm: { ...EMPTY_TASK_FORM, title: "Invented task", assigned_to: o.assigned_to ?? "", secondary_assigned_to: o.secondary ?? [] },
+    taskForm: { ...EMPTY_TASK_FORM, title: "Invented task", due_date: "2026-12-30", assigned_to: o.assigned_to ?? "", secondary_assigned_to: o.secondary ?? [] },
     taskAttachments: [], showTaskModal: true, currentUser: { name: "Invented Reviewer", email: "reviewer@example.test" },
     teamMembersMap: TEAM, newLink: "", newComment: o.comment ?? "", assigneeFilter: "all", loadTasks: async () => undefined,
     taskOpenedFromLinkedPanel: false, currentOpportunityForLinked: null, setTasks: nothing, setSelectedTask: nothing, setTaskForm: nothing,

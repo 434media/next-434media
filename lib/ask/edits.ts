@@ -30,9 +30,10 @@ import { canonicalJson, contentHash } from "../send-approval"
 import { normalizeNextOwner, type NextOwner } from "../next-owner"
 import { createdHisRow, maySeeTask, type TaskViewer } from "../founder-rows"
 import { UNDO_WINDOW_MS } from "./policy"
+import { isRealDay, savedTaskProblem } from "../task-rule"
 
 export const TASKS_COLLECTION = "crm_tasks"
-export const TASK_STATUSES = ["not_started", "in_progress", "completed", "blocked", "deferred"] as const
+export const TASK_STATUSES = ["not_started", "in_progress", "completed", "blocked"] as const
 export type TaskStatusValue = (typeof TASK_STATUSES)[number]
 
 /**
@@ -66,7 +67,6 @@ export class AskRefused extends Error {
 }
 
 export type Change = { field: string; before: unknown; after: unknown; winner: "crm" }
-const DAY = /^\d{4}-\d{2}-\d{2}$/
 const PRIORITIES = ["low", "medium", "high", "urgent"]
 // Canonical, so a stored map whose keys come back in another order (a next_owner) is still the same value.
 const same = (a: unknown, b: unknown) => canonicalJson(a ?? null) === canonicalJson(b ?? null)
@@ -79,9 +79,12 @@ export function checkTaskPatch(patch: TaskPatch, fields: readonly string[] = ASK
   for (const [k, v] of Object.entries(patch ?? {})) {
     if (v !== undefined && !fields.includes(k)) throw new AskRefused(`${k} cannot be changed here.`)
   }
+  // The To do rule (lib/task-rule.ts): no deferral, and neither the date, the owner nor the status is ever emptied.
+  const broken = savedTaskProblem(patch)
+  if (broken) throw new AskRefused(broken)
   const out: TaskPatch = {}
   if (patch.due_date !== undefined) {
-    if (!DAY.test(patch.due_date) || !Number.isFinite(Date.parse(patch.due_date))) throw new AskRefused("A due date is YYYY-MM-DD.")
+    if (!isRealDay(patch.due_date)) throw new AskRefused("A due date is YYYY-MM-DD.")
     out.due_date = patch.due_date
   }
   if (patch.status !== undefined) {
@@ -170,8 +173,8 @@ export interface TaskEditPlan {
 
 /**
  * A task edit decided, writing nothing: the patch checked against the caller's fields, who may make it, and each field
- * before and after. Throws AskRefused. Ask's commit and the connector's both start here. An edit that would complete or
- * defer an open security-check row is refused for everyone (TSK-115).
+ * before and after. Throws AskRefused. Ask's commit and the connector's both start here. An edit that would complete an
+ * open security-check row is refused for everyone (TSK-115).
  */
 export function planTaskEdit(taskId: string, current: Record<string, unknown> | null, patch: TaskPatch, rules: TaskEditRules): TaskEditPlan {
   const checked = checkTaskPatch(patch, rules.fields)
@@ -358,6 +361,9 @@ export async function undoTaskEdit(i: UndoInput): Promise<{ taskId: string; titl
       if (moved) throw new AskRefused(`The task's ${moved.field} has changed since; change it on the task instead.`, 409)
       // A field that had no value before is removed again: null deletes it (lib/agent/ledger-server.ts mergeDoc).
       const write: Record<string, unknown> = Object.fromEntries(changes.map((c) => [c.field, c.before ?? null]))
+      // An undo is a save too: it never leaves the row without its date or owner, and never brings a deferral back.
+      const broken = savedTaskProblem(write)
+      if (broken) throw new AskRefused(`That change is not undone here. ${broken}`, 409)
       // Undoing a reopen would close the row again: not for a security-check row, which stays open (TSK-115).
       if (closesSecurityRow(current, write.status)) {
         throw new AskRefused(`That change is not undone here: putting it back would close a security-check row, and ${SECURITY_ROW_CLOSERS}. It stays open; tell the founder.`, 403)

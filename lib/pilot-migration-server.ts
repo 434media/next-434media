@@ -7,7 +7,7 @@
  *    target document first, then creates each task with its reference, moves the counter, and records ONE ledger task
  *    for the run (`task_created`, `run_started`, `edit_applied` with reason `pilot-migrated` and the hash of the ids,
  *    then `done`). A task already migrated is left alone, so a repeat run writes nothing for it.
- *  - rollback: one transaction; puts away only migrated tasks nobody has edited since, and records one ledger task
+ *  - rollback: one transaction; puts away (completes and archives) only migrated tasks nobody has edited since, and records one ledger task
  *    (reason `pilot-rolled-back`).
  *
  * `PilotDeps` is injectable so the tests run on the in-memory store.
@@ -19,6 +19,7 @@ import {
   MAX_PER_RUN, MIGRATION_SOURCE, idsHash, mapPilotTask, planMigration, resolvePerson, rollbackDecision, rollbackPatch,
   type MainTask, type MigrationPlan, type PilotTask, type RosterPerson,
 } from "./pilot-migration"
+import { hasDueDate } from "./task-rule"
 
 export const CRM_TASKS = "crm_tasks"
 const SKILL = "chief-of-staff"
@@ -35,7 +36,7 @@ export interface PilotDeps {
 }
 
 export class MigrationRefused extends Error {
-  constructor(message: string, public readonly code: "too-many" | "unmapped" | "nothing") {
+  constructor(message: string, public readonly code: "too-many" | "unmapped" | "undated" | "nothing") {
     super(message)
   }
 }
@@ -78,6 +79,9 @@ export async function writeMigration(deps: PilotDeps, skip: string[], actor = "f
   if (!plan.toCreate.length) throw new MigrationRefused("Nothing to migrate.", "nothing")
   if (plan.toCreate.length > MAX_PER_RUN) throw new MigrationRefused(`${plan.toCreate.length} tasks is more than one run takes (${MAX_PER_RUN}). Skip some and run again.`, "too-many")
   const byId = new Map(pilot.map((t) => [t.id, t]))
+  // Every To do row has a date (lib/task-rule.ts), and none is made up for a task that came without one.
+  const undated = plan.toCreate.filter((p) => !hasDueDate(byId.get(p.pilotId)?.data.due_date))
+  if (undated.length) throw new MigrationRefused(`${undated.length} open pilot task(s) have no due date: ${undated.map((p) => p.pilotId).join(", ")}. Skip them or date them in the pilot; nothing was written.`, "undated")
   const now = deps.now()
   const runId = `pilot-migration-${Date.parse(now)}`
   return deps.db.run(async (tx) => {

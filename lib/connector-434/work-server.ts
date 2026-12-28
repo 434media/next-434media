@@ -51,7 +51,7 @@ import {
   draftRefusal, messageKey, openTaskPage, openTaskRows, replyDraftRecord, sentMark, sentRefusal, workAllowed, writesInLastHour, TASK_READ_CAP,
   type CloseTaskInput, type ClosedMark, type Closer, type LogEmailInput, type CreateTaskInput, type LogSentInput, type OpenTaskPage, type SaveDraftInput,
   CONTACT_TOOLS_FLOOR, DEAL_TOOLS_FLOOR, HOUR_MS, contactToolsOffered, dealToolsOffered,
-  CONNECTOR_TASK_FIELDS, CREATE_TASK_TOOL_INPUTS, HAND_OBJECTIVE, HAND_TASK_FIELDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkHandOff, checkNextOwnerFilter, checkUndo, checkUpdate, deferredCount,
+  CONNECTOR_TASK_FIELDS, CREATE_TASK_TOOL_INPUTS, HAND_OBJECTIVE, HAND_TASK_FIELDS, TASK_TOOLS_FLOOR, UPDATE_OBJECTIVE, checkHandOff, checkNextOwnerFilter, checkUndo, checkUpdate,
   descriptionHashOf, handComment, handRefusal, isListedFor, matchesNextOwner, taskDetailRow, taskToolsOffered, updateNoteComment, updateRefusal, usesTaskToolInputs,
   type HandOffInput, type NextOwnerFilter, type OpenTaskRow, type TaskDetailRow, type UndoEditInput, type UpdateTaskInput,
 } from "./work"
@@ -59,6 +59,7 @@ import { CRM_COLLECTIONS } from "../../types/crm-types"
 import { AskRefused, connectorEditTaskId, editActivity, editActivityId, editVisibility, isConnectorEditId, planTaskEdit, undoTaskEdit, type Change, type TaskEditPlan, type TaskPatch } from "../ask/edits"
 import { UNDO_WINDOW_MS } from "../ask/policy"
 import { contentHash } from "../send-approval"
+import { isOpenTask } from "../task-rule"
 import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
 import type { VisibilityViewer } from "../core-model/visibility"
 import { createdHisRow, maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
@@ -278,11 +279,11 @@ function ledgerTask(id: string, objective: string, step: string, record: string,
 }
 
 /**
- * What my_open_tasks returns: `can_send`, one page of the caller's open tasks and how it stands against all of them, and
- * `deferred`: how many of their tasks are deferred, so a deferral is never silent (review H2). With a ref, the one task
- * read whole (TaskDetailRow).
+ * What my_open_tasks returns: `can_send`, and one page of the caller's open tasks and how it stands against all of them.
+ * With a ref, the one task read whole (TaskDetailRow). `deferred` is always 0, since no row is deferred (lib/task-rule.ts):
+ * the Chief of Staff's brief still reads the key, so it stays until the SOP stops naming it (TSK-184 part 3).
  */
-export type MyOpenTasks = { can_send: boolean; read_capped?: true; deferred: number } & Omit<OpenTaskPage, "tasks"> & { tasks: (OpenTaskRow | TaskDetailRow)[] }
+export type MyOpenTasks = { can_send: boolean; read_capped?: true; deferred: 0 } & Omit<OpenTaskPage, "tasks"> & { tasks: (OpenTaskRow | TaskDetailRow)[] }
 
 /** The caller as the next-owner rules see them: the founder alone reads a private Person's name. */
 export const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (caller.role ?? null) as VisibilityViewer["role"], founder: caller.actor === "founder" })
@@ -301,7 +302,7 @@ export const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (call
  */
 export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: string, cursor?: string, filter?: unknown): Promise<MyOpenTasks> {
   let f: NextOwnerFilter | null = null
-  // The filter, and reading a closed or deferred task by ref, come with the floor: an SOP below it never meets them.
+  // The filter, and reading a closed task by ref, come with the floor: an SOP below it never meets them.
   // Slack has no SOP version and reads neither, so it never reads the published version here.
   const floor = (filter !== undefined && filter !== null) || !!ref
   const published = floor && caller.via !== SLACK_VIA ? await deps.publishedVersion().catch(() => null) : null
@@ -325,7 +326,6 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
   const viewer = await rowViewerOf(deps, caller)
   const listed = reads.flat().filter((d) => maySeeTask(d.data, viewer))
   const founder = caller.actor === "founder"
-  const deferred = deferredCount(listed, caller.assignee, sources, f)
   let page: OpenTaskPage
   if (ref && offered) {
     // The one-row read (any status, the whole description, the notes) comes with the 1.11.0 floor, like the tools that
@@ -336,7 +336,7 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
       .filter(({ data }) => want !== null && data.ref === want && (isListedFor(data, caller.assignee, sources) || !!created?.(data)) && (!f || matchesNextOwner(data, f)))
       .map(({ id, data }) => taskDetailRow(id, data, { founder }))
     page = { total_open: one.length, returned: one.length, left_out: 0, tasks: one }
-    const closed = one.filter((t) => t.status === "completed" || t.status === "deferred")
+    const closed = one.filter((t) => !isOpenTask(t.status))
     if (closed.length) page.notice = `${closed.map((t) => `${t.ref ?? t.id} is ${t.status}`).join("; ")}: not open, read here whole.`
   } else {
     page = openTaskPage(openTaskRows(listed, caller.assignee, ref || undefined, sources, { founder, filter: f }), cursor || undefined, readCapped, f)
@@ -344,7 +344,7 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
   await withOpportunityRefs(deps, page.tasks)
   const { tasks, ...counts } = page
   // The counts and any notice come before the rows, so an assistant reads them first.
-  return { can_send: canSend(controls), ...(readCapped ? { read_capped: true as const } : {}), ...counts, deferred, tasks }
+  return { can_send: canSend(controls), ...(readCapped ? { read_capped: true as const } : {}), ...counts, deferred: 0, tasks }
 }
 
 /** The OPP reference of each row's linked opportunity, read once per page. A failed read leaves them null. */
@@ -361,7 +361,7 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, CREATE_TASK_TOOL_INPUTS) })
   const nextOwner = c.nextOwner !== undefined ? await nextOwnerOf(deps, caller, c.nextOwner, now, c.assistant) : null
   if (c.sourceKeyHash) {
-    const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => data.status !== "completed" && data.status !== "deferred")
+    const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => isOpenTask(data.status))
     if (open.length) {
       const ref = typeof open[0].data.ref === "string" ? open[0].data.ref : open[0].id
       throw new WorkRefused(`An open task already covers this item: ${ref}. Nothing was written.`, "duplicate")
@@ -705,7 +705,7 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
     const write: Record<string, unknown> = Object.fromEntries(plan.changes.map((x) => [x.field, x.after]))
     const noteId = c.note ? `${ledgerId}-note` : undefined
     if (c.note) {
-      const what = reopened ? "reopened" : c.status === "deferred" && current!.status !== "deferred" ? "deferred" : "progress"
+      const what = reopened ? "reopened" : "progress"
       write.comments = [...(Array.isArray(current!.comments) ? current!.comments : []), updateNoteComment(c.note, what, { name: caller.assignee, email: caller.email }, noteId!, now, c.assistant)]
     }
     const { task, entries } = ledgerTask(ledgerId, UPDATE_OBJECTIVE, "update-task", record, caller, now, {

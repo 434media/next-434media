@@ -155,6 +155,10 @@
 /app/api/admin/crm/route.ts                  @434media/founder
 /app/api/admin/todo/mine/route.ts            @434media/founder
 /lib/task-comments.ts                        @434media/founder
+# TSK-184: the To do rule (open or closed, an owner, a date), which every path that lists, creates or saves a row asks,
+# the security-row guard (lib/agent/poli.ts) among them.
+/lib/task-rule.ts                            @434media/founder
+/lib/__tests__/task-rule.test.ts             @434media/founder
 /lib/next-owner.ts                           @434media/founder
 /lib/next-owner-server.ts                    @434media/founder
 # TSK-113: the founder's To do rows are his alone; which rows are his, and who may see or change one.

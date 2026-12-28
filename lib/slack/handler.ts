@@ -26,7 +26,7 @@ import { logCall, type SlackPerson } from "../connector-434/dispatch"
 import { SLACK_VIA, WORK_SKILL, WorkRefused, workAllowed } from "../connector-434/work"
 import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
 import type { SlackApi } from "./api"
-import { HELP, parseCommand, type SlackCommand } from "./commands"
+import { HELP, NEW_NEEDS_DATE, parseCommand, type SlackCommand } from "./commands"
 import { memberOf, type SlackMember } from "./members"
 import { checkSlackSignature } from "./signature"
 
@@ -209,6 +209,10 @@ async function respond(e: SlackEventFields, eventId: string, deps: SlackDeps): P
         return { reply: taskLines(r.tasks, r.total_open), code: CODE_OF.tasks, actor: w.actor }
       }
       case "new": {
+        if (!command.due) {
+          logCall(tool, who, { refused: "date-required" })
+          return { reply: NEW_NEEDS_DATE, code: "date-required", actor: w.actor }
+        }
         const r = await createConnectorTask(await deps.workDeps(), w, { title: command.title, due_date: command.due, skill_version: SLACK_VIA, source_key: `slack:${eventId}` })
         logCall(tool, who, { ref: r.ref })
         return { reply: `${r.ref} created, assigned to you.`, code: CODE_OF.new, actor: w.actor }

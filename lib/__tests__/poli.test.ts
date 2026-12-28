@@ -10,10 +10,11 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { verifyChain } from "../agent/ledger"
-import { IDLE_DAYS, MAX_OPEN_POLI, planPass, poliTodayLine, routeTask, type PoliMode, type PoliTaskView } from "../agent/poli"
+import { IDLE_DAYS, MAX_OPEN_POLI, findingId, planPass, poliTaskRecord, poliTodayLine, routeTask, type PoliMode, type PoliTaskView } from "../agent/poli"
 import { CRM_TASKS, readPoliMode, runPoliPass, summarize, taskView, toIso, type PoliPassDeps } from "../agent/poli-server"
 import { todayBrief } from "../agent/today"
 import { STAGING_PROJECT_ID } from "../preview-auth"
+import { hasOwner, isOpenTask, newTaskProblem } from "../task-rule"
 
 const NOW = "2026-11-21T15:00:00.000Z"
 const DAY = 24 * 3_600_000
@@ -70,7 +71,8 @@ test("each open task takes one declared path, or none", () => {
   assert.deepEqual(routeTask(base("a", { source: "connector", assigned_to: "" }), NOW), { path: "handled-elsewhere", why: "assistant-created" })
   // Closed tasks and Polí's own are never routed.
   assert.equal(routeTask(base("a", { status: "completed", assigned_to: "" }), NOW), null)
-  assert.equal(routeTask(base("a", { status: "deferred", assigned_to: "" }), NOW), null)
+  // Only completed is closed: any other status is routed like an open task (lib/task-rule.ts).
+  assert.deepEqual(routeTask(base("a", { status: "deferred", assigned_to: "" }), NOW), { path: "assign", why: "no-owner" })
   assert.equal(routeTask(base("a", { source: "poli", due_date: undefined }), NOW), null)
 })
 
@@ -113,6 +115,59 @@ test("draft: a finding becomes a founder-owned task and three chained ledger ent
   assert.equal(db.task(id)?.state, "done")
   assert.equal(db.task(id)?.budgetUsd, 0)
   assert.deepEqual(numbered, [id])
+})
+
+/** One task for each reason Polí raises a row. */
+const EACH_REASON = [base("owner", { assigned_to: "" }), base("late", { due_date: "2026-11-01" }), base("idle", { updated_at: daysAgo(20) }), base("nodate", { due_date: undefined })]
+
+test("every row Polí raises keeps the To do rule: the founder's, due the next business day, whatever the reason (TSK-184)", () => {
+  const { raise } = planPass(EACH_REASON, NOW)
+  assert.deepEqual(raise.map((f) => f.why), ["no-owner", "overdue", "idle", "no-due-date"])
+  for (const f of raise) {
+    // NOW is a Saturday, so Monday.
+    const rec = poliTaskRecord(f, "Founder Name", NOW)
+    assert.equal(rec.due_date, "2026-11-23", f.why)
+    assert.equal(newTaskProblem(rec), null, f.why)
+    assert.ok(hasOwner(rec.assigned_to) && isOpenTask(rec.status), f.why)
+    const text = String(rec.description)
+    assert.deepEqual(text.split("\n").slice(-3), ["Next owner: you", "Due: 2026-11-23", "Back to a person if: it is already with you"])
+    // To do shows what comes before these words (review-server.ts readPoliRows).
+    assert.doesNotMatch(text.split(" Raised by Polí")[0], /\n|Due:/)
+    // The date is in no id: the same finding is the same row, so nothing is raised twice.
+    assert.equal(f.id, `poli-${f.path}-${f.task.id}-${Date.parse(f.task.updated_at!)}`)
+    assert.equal(findingId(f.path, f.task), f.id)
+  }
+  assert.equal(poliTaskRecord(raise[0], "Founder Name", "2026-11-25T05:00:00.000Z").due_date, "2026-11-25", "Tuesday 11 PM Central: Wednesday")
+})
+
+test("a dated Polí row is never raised about: not when it falls due, goes idle, or loses its date or owner (TSK-184)", async () => {
+  const db = store(EACH_REASON)
+  assert.equal((await runPoliPass(deps(db))).raised.length, 4)
+  const rows = poliTasks(db).map(([id, d]) => taskView(id, d as Record<string, unknown>))
+  assert.deepEqual(rows.map((t) => t.due_date), Array(4).fill("2026-11-23"))
+  const later = new Date(Date.parse(NOW) + 30 * DAY).toISOString()
+  for (const t of rows) {
+    for (const over of [{}, { assigned_to: "" }, { due_date: undefined }]) assert.equal(routeTask({ ...t, ...over }, later), null, t.id)
+  }
+  assert.deepEqual([planPass(rows, later).raise, planPass(rows, later).held], [[], []])
+  // A month on, every one of them overdue: the pass raises nothing and writes nothing.
+  const commits = db.commits
+  const r = await runPoliPass(deps(db, { now: () => later }))
+  assert.deepEqual([r.raised, r.held, db.commits, poliTasks(db).length], [[], 0, commits, 4])
+})
+
+test("an open Polí row from before the rule keeps its place: it is not touched, and its record is not raised again (TSK-184)", async () => {
+  const id = findingId("assign", EACH_REASON[0])!
+  const old: PoliTaskView = { id, title: "Who owns this? Task owner", assigned_to: "Founder Name", status: "not_started", source: "poli", poli: { path: "assign", record: "crm_tasks:owner" }, created_at: fresh, updated_at: fresh }
+  const db = store([EACH_REASON[0], old])
+  const before = structuredClone(db.get<Record<string, unknown>>(CRM_TASKS, id))
+  const r = await runPoliPass(deps(db))
+  assert.deepEqual([r.raised, db.commits], [[], 0])
+  assert.deepEqual(db.get<Record<string, unknown>>(CRM_TASKS, id), before, "no date is written to it")
+  // Even with that row left out of the read, the fixed id finds it.
+  const alone = await runPoliPass(deps(db, { listOpen: async () => ({ tasks: [EACH_REASON[0]], truncated: false }) }))
+  assert.deepEqual([alone.raised, alone.skipped, poliTasks(db).length], [[], 1, 1])
+  assert.deepEqual(db.get<Record<string, unknown>>(CRM_TASKS, id), before)
 })
 
 test("idempotent: a second pass over the same state writes nothing, even after the Polí task is completed", async () => {

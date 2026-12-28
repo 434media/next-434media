@@ -16,6 +16,7 @@ import { Pill, when } from "@/components/admin/review/DraftDrawer"
 import { NextPill } from "@/components/admin/people/NextPill"
 import { NOT_NOW_REASONS, NOTE_MAX, type NotNowReason, type ScoutDrawer as Proposal } from "@/lib/agent/scout"
 import type { AssignedTaskRow } from "@/lib/core-model/waiting"
+import { isOpenTask } from "@/lib/task-rule"
 
 /** The Scout drawer's address on To do: Mine stays under it. */
 export const scoutHref = (id: string) => `/admin/todo?scout=${encodeURIComponent(id)}`
@@ -148,7 +149,7 @@ export function ScoutDrawer() {
 
   if (!id) return <DetailDrawer open={false} onClose={close} title="">{null}</DetailDrawer>
   const p = proposal
-  const open = !!p && p.status !== "completed" && p.status !== "deferred"
+  const open = !!p && isOpenTask(p.status)
   const undecided = open && !p?.decision
   const trimmed = note.trim()
   const canConfirm = !!reason && (reason !== "other" || trimmed.length > 0)

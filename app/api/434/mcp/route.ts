@@ -360,7 +360,8 @@ async function serverFor(p: Person) {
           inputSchema: shapeOf(taskTools, {
             title: z.string().describe("What needs doing, at most 140 characters."),
             description: z.string().optional().describe("Context and the hand-off: next owner, due date, what brings it back."),
-            due_date: z.string().optional().describe("YYYY-MM-DD."),
+            // Optional here so a call without it reaches the server, whose refusal names the missing date in plain words.
+            due_date: z.string().optional().describe("Required: the day it is due, YYYY-MM-DD. Every task has one."),
             priority: z.enum(["low", "medium", "high", "urgent"]).optional(),
             brand: z.enum(TASK_BRANDS as [string, ...string[]]).optional(),
             skill_version: VERSION_ARG,
@@ -421,11 +422,11 @@ async function serverFor(p: Person) {
             ref: REF_ARG,
             skill_version: VERSION_ARG,
             assistant: ASSISTANT_ARG,
-            note: z.string().optional().describe("Why, in a sentence or two; kept on the task as your comment. Required to defer a task or reopen a closed one."),
+            note: z.string().optional().describe("Why, in a sentence or two; kept on the task as your comment. Required to reopen a closed one."),
             description_hash: z.string().optional().describe("With description: the description_hash my_open_tasks returned when you read the task with ref."),
             due_date: z.string().optional().describe("YYYY-MM-DD: a real date, at most five years ahead. Never cleared."),
             next_owner: NEXT_OWNER_ARG.optional(),
-            status: z.string().optional().describe("not_started, in_progress, blocked or deferred. To complete a task, use close_task."),
+            status: z.string().optional().describe("not_started, in_progress or blocked. To complete a task, use close_task. To put one off, keep it open and change due_date."),
             priority: z.enum(TASK_PRIORITIES).optional(),
             title: z.string().optional().describe("One line, at most 140 characters."),
             description: z.string().optional().describe("The whole new description (it replaces the old one); needs description_hash."),

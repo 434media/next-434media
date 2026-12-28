@@ -329,8 +329,8 @@ test("To do: every open Polí and security row and every open drafted task shows
   // Closed rows sort first by id, as the real ids may: 250 closed security rows and 120 closed tasks with a saved draft.
   for (let i = 0; i < 250; i++) docs.push(row(`a-sec-${String(i).padStart(3, "0")}`, { source: "security-check", status: "completed" }))
   for (let i = 0; i < 120; i++) docs.push(row(`a-drf-${String(i).padStart(3, "0")}`, { source: "connector", status: "completed", reply_draft: { by: "founder", body: "x" } }))
-  for (let i = 0; i < 3; i++) docs.push(row(`a-def-${i}`, { source: "poli", status: "deferred" }))
-  // The open rows To do must show.
+  // The open rows To do must show; a status nobody knows is open, as is a deferral stored before it was dropped (TSK-184).
+  docs.push(row("z-old-1", { source: "poli", status: "deferred" }), row("z-old-2", { source: "security-check", status: "parked" }))
   for (let i = 0; i < 30; i++) docs.push(row(`z-sec-${String(i).padStart(2, "0")}`, { source: "security-check", status: "not_started", description: "Finding. Row: x" }))
   for (let i = 0; i < 5; i++) docs.push(row(`z-poli-${i}`, { source: "poli", status: i % 2 ? "in_progress" : "not_started" }))
   docs.push(row("z-drf-1", { source: "connector", status: "not_started", reply_draft: { by: "founder", subject: "Re", body: "Draft", saved_at: "2026-12-01T00:00:00.000Z", hash: "h" } }))
@@ -341,7 +341,7 @@ test("To do: every open Polí and security row and every open drafted task shows
 
   const { rows, notice } = await readPoliRows(memoryTasks(docs))
   const ids = rows.map((r) => r.id).sort()
-  const expected = [...Array.from({ length: 30 }, (_, i) => `z-sec-${String(i).padStart(2, "0")}`), ...Array.from({ length: 5 }, (_, i) => `z-poli-${i}`), "z-drf-1", "z-drf-2"].sort()
+  const expected = [...Array.from({ length: 30 }, (_, i) => `z-sec-${String(i).padStart(2, "0")}`), ...Array.from({ length: 5 }, (_, i) => `z-poli-${i}`), "z-drf-1", "z-drf-2", "z-old-1", "z-old-2"].sort()
   assert.deepEqual(ids, expected, "every open row, and only those")
   assert.equal(notice, undefined, "nothing was cut, so nothing is said")
   assert.ok(rows.filter((r) => r.id.startsWith("z-sec")).every((r) => r.path === "security"))

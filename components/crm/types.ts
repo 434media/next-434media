@@ -1,4 +1,5 @@
 import type { NextOwner } from "@/lib/next-owner"
+import { isOpenTask } from "../../lib/task-rule"
 
 // CRM Types & Constants
 
@@ -578,7 +579,6 @@ export const TASK_STATUS_COLORS: Record<string, string> = {
   pending_review: "bg-cyan-100 text-cyan-700",
   on_hold: "bg-amber-100 text-amber-700",
   blocked: "bg-red-100 text-red-700",
-  deferred: "bg-amber-100 text-amber-700",
 }
 
 // Brand options
@@ -666,7 +666,7 @@ export function parseLocalDate(date: string): Date {
 
 // Helper function to check due date status
 export function getDueDateStatus(dueDate: string | undefined, status: string): "overdue" | "approaching" | "normal" | null {
-  if (!dueDate || status === "completed") return null
+  if (!dueDate || !isOpenTask(status)) return null
   
   const now = new Date()
   now.setHours(0, 0, 0, 0) // Start of today

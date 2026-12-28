@@ -7,12 +7,14 @@
  *    added since. A `comments` array on PUT is refused.
  *  - Only a comment's author edits or deletes it. The drawer hid the buttons; now the server says no.
  *  - A field save never writes a system-owned field (TASK_SYSTEM_FIELDS in lib/admin-roles.ts).
+ *  - A field save keeps the To do rule (lib/task-rule.ts): it never defers a task, nor empties its date or owner.
  *  - A save that completes or reopens writes its other fields first, then the status step, and says what it saved
  *    when the step fails. It used to return early and drop every other field.
  */
 import type { TaskComment } from "../types/crm-types"
 import { TASK_SYSTEM_FIELDS } from "./admin-roles"
 import { nextOwnerForViewer, normalizeNextOwner } from "./next-owner"
+import { savedTaskProblem } from "./task-rule"
 
 /**
  * A task as this viewer may see it: a next owner linked to a private Person shows "Someone outside 434" and no
@@ -135,6 +137,9 @@ export function checkTaskPut(body: unknown): TaskPut {
   const { id: _id, owner: _owner, ...updates } = body
   void _id
   void _owner // legacy field, ignored
+  // The To do rule: no deferral, and a save cannot empty the date, the owner or the status.
+  const broken = savedTaskProblem(updates)
+  if (broken) throw new TaskPutRefused(broken)
   return { kind: "fields", id, updates }
 }
 

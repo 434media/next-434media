@@ -284,18 +284,32 @@ test("new: one task with the event as its item key and the Slack provenance; don
   assert.match(String(connector.source_key), /^[a-f0-9]{64}$/)
   // The same item key (the event id) again is refused as a duplicate by the connector itself.
   const eventId = JSON.parse(body).event_id
-  await assert.rejects(createConnectorTask(workDeps(db, { newId: () => "task99" }), FOUNDER, { title: "Call the venue", skill_version: SLACK_VIA, source_key: `slack:${eventId}` }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
+  await assert.rejects(createConnectorTask(workDeps(db, { newId: () => "task99" }), FOUNDER, { title: "Call the venue", due_date: "2026-12-09", skill_version: SLACK_VIA, source_key: `slack:${eventId}` }), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate")
 
   const done = await run(envelope(dm("UFOUNDER", "done TSK-40 Booked for Friday")), d)
   assert.deepEqual(done, { reply: "TSK-40 closed.", code: "slack-done" })
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "task1")!.status, "completed")
 })
 
+test("new without a date: refused in plain words that name the date and show how to send it, and nothing is written (TSK-184)", async () => {
+  const db = new MemoryAgentDb()
+  const { d } = slackDeps(db)
+  for (const text of ["new Call the venue", "new Call the venue due Friday"]) {
+    const r = await run(envelope(dm("UFOUNDER", text)), d)
+    assert.equal(r?.code, "date-required", text)
+    assert.match(r!.reply!, /due date is missing/)
+    assert.match(r!.reply!, /`new <title> due YYYY-MM-DD`/)
+  }
+  assert.equal(db.col("crm_tasks").size, 0)
+  assert.match(HELP, /`new <title> due YYYY-MM-DD`/)
+  assert.doesNotMatch(HELP, /\[due/, "the help no longer calls the date optional")
+})
+
 test("a repeated event_id is claimed once: the second delivery stops before any work", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_meta").set("ref_counter_TSK", { next: 1 })
   const { d, posts } = slackDeps(db)
-  const body = envelope(dm("UFOUNDER", "new Once only"))
+  const body = envelope(dm("UFOUNDER", "new Once only due 2026-12-09"))
   assert.equal((await run(body, d))?.code, "slack-new")
   assert.deepEqual(await run(body, d), { reply: null, code: "duplicate-event" })
   assert.equal(db.col("crm_tasks").size, 1)
@@ -357,7 +371,7 @@ test("the Slack provenance is for the Slack route's caller only; an assistant pa
   db.col("crm_tasks").set("mine", { ref: "TSK-5", title: "Mine", assigned_to: "Staff Person", status: "in_progress" })
   const { via: _via, ...assistant } = STAFF
   await assert.rejects(addTaskNote(workDeps(db), assistant, { ref: "TSK-5", note: "sneaky", skill_version: SLACK_VIA }), (e: unknown) => e instanceof WorkRefused && e.code === "sop-not-loaded")
-  await assert.rejects(createConnectorTask(workDeps(db), assistant, { title: "sneaky", skill_version: SLACK_VIA }), (e: unknown) => e instanceof WorkRefused)
+  await assert.rejects(createConnectorTask(workDeps(db), assistant, { title: "sneaky", due_date: "2026-12-09", skill_version: SLACK_VIA }), (e: unknown) => e instanceof WorkRefused)
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "mine")!.comments, undefined)
 })
 

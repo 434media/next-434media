@@ -27,6 +27,7 @@ import { POLI_SKILL } from "./poli"
 import { SCOUT_SKILL } from "./scout"
 import type { Activity, Organization } from "../../types/core-model"
 import type { Viewer } from "../core-model/read"
+import { isOpenTask } from "../task-rule"
 
 const db = (): AgentDb => firestoreAgentDb()
 
@@ -415,7 +416,7 @@ export async function readPoliRows(collection?: TasksCollection, viewer: { found
       d.source === POLI_SOURCE || d.source === SECURITY_SOURCE || (!!d.reply_draft && typeof d.reply_draft === "object" && (d.reply_draft as { by?: unknown }).by === "founder")
     const rows = snap.docs
       .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
-      .filter(({ d, v }) => v.status !== "completed" && v.status !== "deferred" && mine(d))
+      .filter(({ d, v }) => isOpenTask(v.status) && mine(d))
       .map(({ d, v }): PoliRow => {
         const nextOwner = nextOwnerLabel(normalizeNextOwner(d.next_owner), viewer)
         const poli = (d.poli ?? {}) as Record<string, unknown>
