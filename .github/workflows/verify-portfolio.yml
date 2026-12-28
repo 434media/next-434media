@@ -275,6 +275,8 @@ jobs:
       - run: tsx --test lib/__tests__/owned-meta-tool.test.ts
       # The 434 connector, slice 1 (2026-11-17): sign-in, roster skill permissions, the per-caller tool list and the 434 context.
       - run: tsx --test lib/__tests__/connector-434.test.ts
+      # The connector's deal tools (TSK-180): who may use them, whose deals they find, the floor, the switch, one win.
+      - run: tsx --test lib/__tests__/connector-434-deals.test.ts
       # read_brand_profile on the connector: offered only with its skill, the published version only, a client brand to the
       # owner alone, and it reads only. On the invented fixture.
       - run: tsx --test lib/__tests__/connector-434-brand-profile.test.ts

@@ -60,9 +60,13 @@ export const ADD_CONTACT_OBJECTIVE = "connector-add-contact"
 export const UPDATE_CONTACT_OBJECTIVE = "connector-update-contact"
 export const REMOVE_CONTACT_OBJECTIVE = "connector-remove-contact"
 export const RESTORE_CONTACT_OBJECTIVE = "connector-restore-contact"
+/** The deal tools' objectives (TSK-180). */
+export const CREATE_DEAL_OBJECTIVE = "connector-create-deal"
+export const UPDATE_DEAL_OBJECTIVE = "connector-update-deal"
 export const CONNECTOR_OBJECTIVES = [
   CREATE_OBJECTIVE, DRAFT_OBJECTIVE, SENT_OBJECTIVE, CLOSE_OBJECTIVE, LOGGED_OBJECTIVE, NOTE_OBJECTIVE, UPDATE_OBJECTIVE, HAND_OBJECTIVE,
   ADD_CONTACT_OBJECTIVE, UPDATE_CONTACT_OBJECTIVE, REMOVE_CONTACT_OBJECTIVE, RESTORE_CONTACT_OBJECTIVE,
+  CREATE_DEAL_OBJECTIVE, UPDATE_DEAL_OBJECTIVE,
 ] as const
 /** At most this many contacts removed an hour (TSK-116), on top of WRITES_PER_HOUR. A restore does not count. */
 export const REMOVES_PER_HOUR = 10
@@ -81,6 +85,12 @@ export const TASK_TOOLS_FLOOR = "1.11.0"
  */
 export const CONTACT_TOOLS_FLOOR = "1.12.0"
 
+/**
+ * The Chief of Staff version that documents the deal tools (TSK-180: read_deal, create_deal, update_deal). Below it they
+ * are neither listed nor run, so they ship switched off.
+ */
+export const DEAL_TOOLS_FLOOR = "1.13.0"
+
 /** Whether a published version is at least a floor. Unknown or unreadable: no (fails closed). */
 function atLeast(published: string | null | undefined, floor: string): boolean {
   const parts = (v: string) => v.split(".").map((n) => Number(n))
@@ -93,6 +103,8 @@ function atLeast(published: string | null | undefined, floor: string): boolean {
 export const taskToolsOffered = (published: string | null | undefined): boolean => atLeast(published, TASK_TOOLS_FLOOR)
 /** Whether the published Chief of Staff version is at least CONTACT_TOOLS_FLOOR. */
 export const contactToolsOffered = (published: string | null | undefined): boolean => atLeast(published, CONTACT_TOOLS_FLOOR)
+/** Whether the published Chief of Staff version is at least DEAL_TOOLS_FLOOR. */
+export const dealToolsOffered = (published: string | null | undefined): boolean => atLeast(published, DEAL_TOOLS_FLOOR)
 
 /**
  * The provenance a Slack command's write carries in place of a skill version (Polí slice 4, decision D2; founder,
@@ -136,7 +148,7 @@ export class WorkRefused extends Error {
   }
 }
 
-/** One text input, checked and trimmed. Shared with the contact tools (./contacts.ts). */
+/** One text input, checked and trimmed. Shared with the contact and deal tools (./contacts.ts, ./deals.ts). */
 export const text = (v: unknown, field: string, max: number, opts: { min?: number; oneLine?: boolean } = {}): string => {
   if (typeof v !== "string") throw new WorkRefused(`${field} is text.`, "bad-input")
   const s = opts.oneLine ? v.replace(/\s+/g, " ").trim() : v.replace(/\r\n/g, "\n").trim()
@@ -1030,14 +1042,19 @@ const realDay = (s: string) => {
   return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s
 }
 
-/** A new due date: a real day, at most MAX_DUE_YEARS ahead. Never cleared: the Process Log wants every row dated. */
-export function dueDateOf(v: unknown, now: string): string {
-  if (v === "" || v === null) throw new WorkRefused("due_date is never cleared: every row keeps a date. Give the new date. Nothing was written.", "bad-input")
-  if (typeof v !== "string" || !DAY.test(v) || !realDay(v)) throw new WorkRefused("due_date is a real date, YYYY-MM-DD. Nothing was written.", "bad-input")
+/** A date an assistant sets: a real day, at most MAX_DUE_YEARS ahead. `field` is its name in the refusal. */
+export function dayOf(v: unknown, field: string, now: string): string {
+  if (typeof v !== "string" || !DAY.test(v) || !realDay(v)) throw new WorkRefused(`${field} is a real date, YYYY-MM-DD. Nothing was written.`, "bad-input")
   const limit = new Date(now)
   limit.setUTCFullYear(limit.getUTCFullYear() + MAX_DUE_YEARS)
-  if (Date.parse(`${v}T00:00:00Z`) > limit.getTime()) throw new WorkRefused(`due_date is at most ${MAX_DUE_YEARS} years ahead. Nothing was written.`, "bad-input")
+  if (Date.parse(`${v}T00:00:00Z`) > limit.getTime()) throw new WorkRefused(`${field} is at most ${MAX_DUE_YEARS} years ahead. Nothing was written.`, "bad-input")
   return v
+}
+
+/** A new due date (dayOf). Never cleared: the Process Log wants every row dated. */
+export function dueDateOf(v: unknown, now: string): string {
+  if (v === "" || v === null) throw new WorkRefused("due_date is never cleared: every row keeps a date. Give the new date. Nothing was written.", "bad-input")
+  return dayOf(v, "due_date", now)
 }
 
 /**

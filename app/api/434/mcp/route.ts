@@ -33,6 +33,10 @@
  * CONTACT_TOOLS_FLOOR (lib/connector-434/contacts-server.ts). Logged by record id and outcome, never a name, an address
  * or what was searched for.
  *
+ * The deal tools (`read_deal`, `create_deal`, `update_deal`; TSK-180, founder, 2026-12-27) are registered for the founder's
+ * sign-in and for a holder of `connector:deals`, while the published Chief of Staff is at least DEAL_TOOLS_FLOOR
+ * (lib/connector-434/deals-server.ts). Logged by record id and outcome, never a client, a title or an amount.
+ *
  * Refuses every call outside Production, and in Production until its `CONNECTOR_434_*` settings exist. They were set
  * once agent hardening SEC-1 to SEC-5 closed (2026-11-18).
  */
@@ -45,9 +49,11 @@ import { getOne } from "@/lib/sor/read"
 import { BRAND_VOICE_KEY, brandVoiceOf, build434Context, contextProblems } from "@/lib/connector-434/context"
 import { CONNECTOR_434_ENV_PREFIX, CONNECTOR_434_HANDLER_OPTIONS, CONNECTOR_434_SCOPE, CONTEXT_TOOL, callerOf, connectorToolsFor, type Caller434, type SkillTool434, type Tool434 } from "@/lib/connector-434/tools"
 import { catalogCommit, logCall, personOf, readCatalog, type Person } from "@/lib/connector-434/dispatch"
-import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, contactToolsOffered, taskToolsOffered } from "@/lib/connector-434/work"
+import { NOTE_KINDS, TASK_BRANDS, TASK_PRIORITIES, WORK_SKILL, WorkRefused, contactToolsOffered, dealToolsOffered, taskToolsOffered } from "@/lib/connector-434/work"
 import { addContact, liveContactDeps, readContact, removeContact, updateContact } from "@/lib/connector-434/contacts-server"
 import { CONTACT_ACTIONS, loggableId } from "@/lib/connector-434/contacts"
+import { createDeal, liveDealDeps, readDeal, updateDeal } from "@/lib/connector-434/deals-server"
+import { DEAL_SOURCES, DEAL_STAGES, OPEN_DEAL_STAGES } from "@/lib/connector-434/deals"
 import { ASSISTANT_IDS } from "@/lib/next-owner"
 import { MANIFEST_FILE, servedSkillOf, SOP_FILE, SOP_NOT_LOADED, type ServedSkill } from "@/lib/connector-434/sop"
 import { isReadable, READ_SKILL_FILE, skillPayload } from "@/lib/connector-434/skill-files"
@@ -299,6 +305,15 @@ const NEXT_OWNER_ARG = z.strictObject({
 const WEB_LINKS_ARG = z.array(z.string()).describe("The task's https record links, the full list: Gmail, Google Docs, Drive or Calendar, GitHub, claude.ai, 434media.com or vercel.com; at most 10. Any other link goes in a note as text.")
 const REF_ARG = z.string().describe("The task's reference, e.g. TSK-142.")
 
+// What create_deal and update_deal both set. Each is checked again by the server (lib/connector-434/deals.ts).
+const DEAL_ARGS = {
+  value: z.number().min(0).optional().describe("What the deal is worth, in dollars, as a number."),
+  source: z.enum(DEAL_SOURCES).optional().describe("How it came to us."),
+  next_step: z.string().optional().describe("The next step, in one line."),
+  next_step_date: z.string().optional().describe("When the next step is due: YYYY-MM-DD, a real date, at most five years ahead."),
+  web_links: z.array(z.string()).optional().describe("The deal's https links, the full list: Gmail, Google Docs, Drive or Calendar, GitHub, claude.ai, 434media.com or vercel.com; at most 10. A link the deal already holds may stay, wherever it goes."),
+}
+
 /**
  * An input schema: with the task tools on, the shape plus the inputs that come with them; below the floor, the shape
  * as before, passing unknown inputs through so the server refuses a new one by name (lib/connector-434/work-server.ts).
@@ -308,7 +323,7 @@ function shapeOf<S extends z.ZodRawShape, E extends z.ZodRawShape>(taskTools: bo
   return (taskTools ? z.object({ ...shape, ...extra }) : z.object(shape).loose()) as unknown as z.ZodObject<S & E>
 }
 
-/** What a contact call logs: the record's id and the outcome, and nothing else about the person. */
+/** What a contact or deal call logs: the record's id and the outcome, and nothing else about the person or the deal. */
 const contactLogged = (id: string, outcome: string) => ({ ...(loggableId(id) ? { id } : {}), outcome })
 
 /** One MCP server for one caller, holding only that caller's tools. */
@@ -318,8 +333,9 @@ async function serverFor(p: Person) {
   const taskTools = p.caller.skills.includes(WORK_SKILL) ? taskToolsOffered(await published()) : false
   const founder = p.work?.actor === "founder"
   const contactTools = founder && p.caller.skills.includes(WORK_SKILL) ? contactToolsOffered(await published()) : false
+  const dealTools = (founder || p.work?.deals === true) && p.caller.skills.includes(WORK_SKILL) ? dealToolsOffered(await published()) : false
   return createMcpHandler((server) => {
-    for (const tool of connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools })) {
+    for (const tool of connectorToolsFor(p.caller, p.servable, { taskTools, founder, contactTools, dealTools })) {
       const meta = { title: tool.title, description: tool.description, annotations: annotations(tool) }
       if (tool.name === CONTEXT_TOOL.name) {
         server.registerTool(tool.name, meta, async () => contextTool(p.caller))
@@ -439,6 +455,48 @@ async function serverFor(p: Person) {
             assistant: ASSISTANT_ARG,
           }),
         }, async (args) => work(tool.name, p, async (w) => handTaskToTeammate(await liveWorkDeps(published), w, args), (r) => ({ ref: r.ref, fields: r.changes.map((c) => c.field) }), args.assistant))
+      } else if (tool.name === "read_deal") {
+        // The deal tools are strict too: an owner, an amount of another kind, an archive mark or any other field is refused.
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            id: z.string().optional().describe("One deal, by the id a search or the CRM gave."),
+            query: z.string().optional().describe("Words from the client, the title or the brand, or a reference, e.g. OPP-1045. Give id or query, not both."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => readDeal(await liveDealDeps(published), w, args),
+          (r) => ("deal" in r ? contactLogged(r.deal.id, "read") : { outcome: "searched", matched: r.matched }), args.assistant))
+      } else if (tool.name === "create_deal") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            client: z.string().describe("The client's company name, or their account's id when the name fits more than one."),
+            title: z.string().describe("The work, in one line, e.g. \"Spring recruiting film\"."),
+            brand: z.enum(TASK_BRANDS as [string, ...string[]]),
+            stage: z.enum(OPEN_DEAL_STAGES as [string, ...string[]]).optional().describe("discovery (the default) or proposal."),
+            ...DEAL_ARGS,
+            different_work: z.boolean().optional().describe("true only after possible-duplicate, when the person says it is different work."),
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => createDeal(await liveDealDeps(published), w, args), (r) => contactLogged(r.id, "created"), args.assistant))
+      } else if (tool.name === "update_deal") {
+        server.registerTool(tool.name, {
+          ...meta,
+          inputSchema: z.strictObject({
+            id: z.string().describe("The deal's id, from read_deal."),
+            revision: z.string().describe("The revision read_deal returned for this deal."),
+            client: z.string().optional().describe("The client's company name, or their account's id when the name fits more than one."),
+            title: z.string().optional().describe("The work, in one line."),
+            brand: z.enum(TASK_BRANDS as [string, ...string[]]).optional(),
+            stage: z.enum(DEAL_STAGES as [string, ...string[]]).optional().describe("discovery, proposal, closed_won or closed_lost."),
+            ...DEAL_ARGS,
+            skill_version: VERSION_ARG,
+            assistant: ASSISTANT_ARG,
+          }),
+        }, async (args) => work(tool.name, p, async (w) => updateDeal(await liveDealDeps(published), w, args),
+          (r) => ({ ...contactLogged(r.id, r.changed.length ? "updated" : "no-change"), fields: r.changed }), args.assistant))
       } else if (tool.name === "read_contact") {
         // The contact tools are strict too: consent, stage, source, country or any other field is refused by name.
         server.registerTool(tool.name, {
