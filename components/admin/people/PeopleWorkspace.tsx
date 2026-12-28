@@ -1200,6 +1200,12 @@ function PersonDrawer({
               </Field>
             )}
           </dl>
+          {p.notes && (
+            <div>
+              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Notes</h3>
+              <p className="whitespace-pre-wrap break-words text-sm text-neutral-800">{p.notes}</p>
+            </div>
+          )}
           {p.address_book && <AddressBookFields book={p.address_book} />}
           <div>
             <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Organizations</h3>
