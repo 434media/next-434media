@@ -197,7 +197,6 @@ const STATUS_WORDS: Record<string, string> = {
   in_progress: "In progress",
   ready_for_review: "Ready for review",
   blocked: "Blocked",
-  deferred: "Deferred",
 }
 
 /** "Dec 8" from YYYY-MM-DD, read as a calendar day, not a UTC instant. */

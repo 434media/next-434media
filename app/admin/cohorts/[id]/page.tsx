@@ -26,7 +26,7 @@ const BUILDER_STATUS_LABELS: Record<BuilderStatus, string> = {
   demoed: "Demoed",
   withdrawn: "Withdrawn",
 }
-// Which column a task renders in (blocked/deferred fall into "To do" with a badge).
+// Which column a task renders in (a blocked one falls into "To do" with a badge).
 const columnFor = (s: TaskStatus): TaskStatus =>
   s === "in_progress" || s === "completed" ? s : "not_started"
 
@@ -352,7 +352,7 @@ function CohortDetailInner({ cohortRef }: { cohortRef: string }) {
                                   Archived
                                 </span>
                               )}
-                              {!t.is_archived && (t.status === "blocked" || t.status === "deferred") && (
+                              {!t.is_archived && t.status === "blocked" && (
                                 <span className="inline-block mt-1 px-1.5 py-0.5 rounded text-[9px] font-semibold uppercase tracking-wider bg-red-50 text-red-600">
                                   {t.status}
                                 </span>

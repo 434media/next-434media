@@ -167,7 +167,7 @@ test("Undo puts the values back once, for the maker or the founder, inside the w
 test("the founder may undo another person's edit; a field changed again since is never overwritten", async () => {
   const { db, turn } = await editSetup()
   const e = await applyTaskEdit({ db, turnTaskId: turn, n: 1, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: STAFF, now: at(0) })
-  db.col(TASKS_COLLECTION).set("task9", { ...db.get<object>(TASKS_COLLECTION, "task9"), status: "deferred" })
+  db.col(TASKS_COLLECTION).set("task9", { ...db.get<object>(TASKS_COLLECTION, "task9"), status: "completed" })
   await assert.rejects(undoTaskEdit({ db, activityId: e.activityId, by: FOUNDER.email, founder: true, actor: "founder", now: at(1000) }), /changed since/)
   db.col(TASKS_COLLECTION).set("task9", { ...db.get<object>(TASKS_COLLECTION, "task9"), status: "blocked" })
   await undoTaskEdit({ db, activityId: e.activityId, by: FOUNDER.email, founder: true, actor: "founder", now: at(2000) })

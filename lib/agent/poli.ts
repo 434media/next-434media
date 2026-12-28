@@ -20,6 +20,7 @@
  *
  * Pure. lib/agent/poli-server.ts reads and writes.
  */
+import { isOpenTask } from "../task-rule"
 import type { TodayLine } from "./today"
 
 export const POLI_SKILL = "chief-of-staff"
@@ -43,7 +44,7 @@ export const SCOUT_SOURCE = "skill-scout"
  * Who closes a security row (TSK-115; founder, 2026-12-15, "Yes, build it"): the daily security check, once the fix is
  * confirmed (Security Policy 4.4; TSK-94), or the founder by hand in the admin's task drawer. No agent path does. The 434
  * connector's close_task and log_sent_email, Slack's `done`, and the Ask panel's task edit and its Undo all refuse to
- * complete or defer an open one; the connector's update_task already lets it take next_owner only. The check writes to
+ * complete an open one; the connector's update_task already lets it take next_owner only. The check writes to
  * Firestore directly (434-context `04 Build/security_closed_loop.py`), never through any of these, so this never stops
  * it, and the drawer's task route does not use it.
  */
@@ -53,13 +54,12 @@ export const SECURITY_CLOSE_REFUSAL = `That is a security-check row: ${SECURITY_
 /** Whether a task is a security-check row. */
 export const isSecurityRow = (task: Record<string, unknown> | null | undefined): boolean => String(task?.source ?? "") === SECURITY_SOURCE
 /**
- * Whether writing `status` would take an open security row off the founder's To do: to completed, or to deferred (a
- * deferred row leaves To do's list as a completed one does). A row already closed, any other status, or any other
- * task: false.
+ * Whether writing `status` would close an open security row, taking it off the founder's To do: only `completed` does
+ * (lib/task-rule.ts). A row already completed, any other status, or any other task: false. The status that once took one
+ * off his list without closing it, a deferral, is refused for every task by the same rule.
  */
 export function closesSecurityRow(task: Record<string, unknown> | null | undefined, status: unknown): boolean {
-  if (!task || !isSecurityRow(task) || CLOSED.has(String(task.status ?? ""))) return false
-  return status === "completed" || status === "deferred"
+  return isSecurityRow(task) && isOpenTask(task?.status) && !isOpenTask(status)
 }
 
 /** A security row links only to a line of the security log in 434-context, at a commit. */
@@ -120,7 +120,6 @@ export interface PoliFinding {
   id: string
 }
 
-const CLOSED = new Set(["completed", "deferred"])
 const UNOWNED = new Set(["", "unassigned"])
 
 export const recordKey = (taskId: string) => `crm_tasks:${taskId}`
@@ -147,7 +146,7 @@ export const isScoutRow = (t: Pick<PoliTaskView, "id" | "source" | "scout">): bo
 /** The declared path for one open CRM task, or null when there is nothing to do. Polí's own tasks, the security
  * check's and the skill scout's are never routed. */
 export function routeTask(t: PoliTaskView, now: string): { path: PoliPath; why: PoliWhy } | null {
-  if (CLOSED.has(t.status ?? "") || t.source === POLI_SOURCE || t.source === SECURITY_SOURCE || isScoutRow(t)) return null
+  if (!isOpenTask(t.status) || t.source === POLI_SOURCE || t.source === SECURITY_SOURCE || isScoutRow(t)) return null
   if (t.source === CONNECTOR_SOURCE) return { path: "handled-elsewhere", why: "assistant-created" }
   const at = Date.parse(now)
   if (UNOWNED.has((t.assigned_to ?? "").trim().toLowerCase())) return { path: "assign", why: "no-owner" }
@@ -188,7 +187,7 @@ export function planPass(tasks: PoliTaskView[], now: string, maxOpen = MAX_OPEN_
   let lastTrueUp: string | null = null
   for (const t of tasks) {
     if (t.source === CONNECTOR_SOURCE && t.created_at && (!lastTrueUp || t.created_at > lastTrueUp)) lastTrueUp = t.created_at
-    if (t.source !== POLI_SOURCE || CLOSED.has(t.status ?? "")) continue
+    if (t.source !== POLI_SOURCE || !isOpenTask(t.status)) continue
     if (t.poli?.record) raised.add(t.poli.record)
     if (t.poli?.path === "assign" || t.poli?.path === "follow-up") open[t.poli.path]++
   }

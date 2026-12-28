@@ -35,12 +35,11 @@ test("any source counts: session, person, Polí; the match ignores case and oute
   assert.deepEqual(rows.map((r) => r.id).sort(), ["a", "b", "c"])
 })
 
-test("someone else's task, a completed one and a deferred one are not Mine", () => {
+test("someone else's task and a completed one are not Mine", () => {
   const rows = assignedTaskRows(
     [
       doc("x", { title: "X", assigned_to: "Someone Else", status: "to_do" }),
       doc("y", { title: "Y", assigned_to: "Polí Example", status: "completed" }),
-      doc("z", { title: "Z", assigned_to: "Polí Example", status: "deferred" }),
     ],
     POLI,
     new Set(),
@@ -121,14 +120,14 @@ test("Next: no next owner, or one that is malformed, is the owner: null, so no p
   assert.equal(nextOf("Coordinator"), null)
 })
 
-test("a blocked task is an open row with its status; a deferred one stays off Mine", () => {
+test("a blocked task is an open row with its status, and so is one with any status but completed (TSK-184)", () => {
   const rows = assignedTaskRows(
-    [doc("b", { title: "B", assigned_to: "Polí Example", status: "blocked" }), doc("d", { title: "D", assigned_to: "Polí Example", status: "deferred" })],
+    [doc("b", { title: "B", assigned_to: "Polí Example", status: "blocked" }), doc("d", { title: "D", assigned_to: "Polí Example", status: "deferred" }), doc("u", { title: "U", assigned_to: "Polí Example", status: "parked" })],
     POLI,
     new Set(),
     TODAY,
   )
-  assert.deepEqual(rows.map((r) => [r.id, r.status]), [["b", "blocked"]])
+  assert.deepEqual(rows.map((r) => [r.id, r.status]), [["b", "blocked"], ["d", "deferred"], ["u", "parked"]])
 })
 
 // All tasks on To do (follow-ups from the ADM-5/6 preview test; founder, 2026-12-08: "Build both"): the board starts

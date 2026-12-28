@@ -7,13 +7,12 @@ import { Combobox, type ComboboxOption } from "./Combobox"
 import { SQUAD_LABELS } from "@/components/crm/types"
 import type { CohortTask, TaskStatus } from "@/types/crm-types"
 
-const TASK_STATUSES: TaskStatus[] = ["not_started", "in_progress", "completed", "blocked", "deferred"]
+const TASK_STATUSES: TaskStatus[] = ["not_started", "in_progress", "completed", "blocked"]
 const TASK_STATUS_LABELS: Record<TaskStatus, string> = {
   not_started: "To do",
   in_progress: "In progress",
   completed: "Done",
   blocked: "Blocked",
-  deferred: "Deferred",
 }
 
 const LABEL = "block text-[11px] font-semibold text-neutral-500 uppercase tracking-wider mb-1"
@@ -48,7 +47,8 @@ export function CohortTaskDrawer({ task, open, onClose, onChange, onDelete, team
   useEffect(() => {
     if (!task) return
     setTitle(task.title)
-    setStatus(task.status)
+    // A status the list no longer has (an old deferral) opens as To do, so the select shows what a save would send.
+    setStatus(TASK_STATUSES.includes(task.status) ? task.status : "not_started")
     setWeek(typeof task.week === "number" ? String(task.week) : "")
     setIsDeliverable(!!task.isDeliverable)
     setAssignedTo(task.assigned_to ?? "")

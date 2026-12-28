@@ -74,13 +74,13 @@ const row = (db: MemoryAgentDb, id: string) => db.get<Record<string, unknown>>("
 const ledgerOf = (db: MemoryAgentDb, objective: string) => [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.objective === objective)
 const close = (ref: string) => ({ ref, note: "Fixed: the key was rotated.", skill_version: PUBLISHED })
 
-test("the rule: completing or deferring an open security row closes it; any other status, a closed row or another task does not", () => {
+test("the rule: completing an open security row closes it, whatever open status it has; any other status, a completed row or another task does not", () => {
   const open = securityRow()
-  for (const s of ["completed", "deferred"]) assert.equal(closesSecurityRow(open, s), true, s)
+  assert.equal(closesSecurityRow(open, "completed"), true)
   for (const s of ["not_started", "in_progress", "blocked", undefined, null, ""]) assert.equal(closesSecurityRow(open, s), false, String(s))
-  for (const st of ["in_progress", "blocked"]) assert.equal(closesSecurityRow(securityRow({ status: st }), "completed"), true, st)
+  // A row stored with an unknown status, or as deferred before that was dropped, is open, so it is protected too (TSK-184).
+  for (const st of ["in_progress", "blocked", "parked", "deferred"]) assert.equal(closesSecurityRow(securityRow({ status: st }), "completed"), true, st)
   assert.equal(closesSecurityRow(securityRow({ status: "completed" }), "completed"), false, "already closed: nothing to close")
-  assert.equal(closesSecurityRow(securityRow({ status: "deferred" }), "completed"), false)
   for (const source of ["poli", "connector", "", undefined]) assert.equal(closesSecurityRow({ ...open, source }, "completed"), false, String(source))
   assert.equal(closesSecurityRow(null, "completed"), false)
   // Who closes it is named in the refusal.
@@ -173,12 +173,13 @@ test("log_sent_email: the read again inside the transaction refuses a row that i
   assert.equal(ledgerOf(db, "connector-log-sent").length, 0)
 })
 
-test("update_task (confirmed, unchanged): completing is close_task's, and deferring a security row is refused", async () => {
+test("update_task: completing is close_task's, and deferring a security row is refused, as for every row", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("s1", securityRow())
   const upd = (fields: Record<string, unknown>) => ({ ref: "TSK-20", skill_version: PUBLISHED, assistant: "chief-of-staff", ...fields }) as never
   await assert.rejects(updateConnectorTask(workDeps(db), ME, upd({ status: "completed" })), refusedWith("use-close-task"))
-  await assert.rejects(updateConnectorTask(workDeps(db), ME, upd({ status: "deferred", note: "Later, after the audit." })), refusedWith("security-row"))
+  await assert.rejects(updateConnectorTask(workDeps(db), ME, upd({ status: "deferred", note: "Later, after the audit." })), refusedWith("no-deferral"))
+  await assert.rejects(updateConnectorTask(workDeps(db), ME, upd({ status: "blocked", note: "Later, after the audit." })), refusedWith("security-row"))
   assert.equal(row(db, "s1").status, "not_started")
 })
 
@@ -196,8 +197,8 @@ const ask = (db: MemoryAgentDb, turn: string, n: number, taskId: string, patch: 
 test("Ask panel: a task edit never completes or defers an open security row, for anyone, the founder included; nothing is written", async () => {
   const { db, turn } = await askSetup()
   const before = row(db, "security-SP-27")
-  for (const status of ["completed", "deferred"]) {
-    await assert.rejects(ask(db, turn, 1, "security-SP-27", { status }), (e: unknown) => e instanceof AskRefused && e.status === 403 && /security-check row/.test(e.message), status)
+  for (const [status, says] of [["completed", /security-check row/], ["deferred", /There is no "deferred" status/]] as const) {
+    await assert.rejects(ask(db, turn, 1, "security-SP-27", { status }), (e: unknown) => e instanceof AskRefused && says.test(e.message), status)
     // Mixed with another field: the whole edit is refused.
     await assert.rejects(ask(db, turn, 1, "security-SP-27", { status, due_date: "2026-12-30" }), AskRefused, status)
   }

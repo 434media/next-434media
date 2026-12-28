@@ -13,6 +13,8 @@ import {
   type PilotTask, type RosterPerson,
 } from "../pilot-migration"
 import { CRM_TASKS, MigrationRefused, dryRun, rollbackMigration, writeMigration, type PilotDeps } from "../pilot-migration-server"
+import { openTaskRows } from "../connector-434/work"
+import { assignedTaskRows } from "../core-model/waiting"
 import { MemoryAgentDb } from "./helpers/agent-db"
 
 const NOW = "2026-12-06T15:00:00.000Z"
@@ -67,7 +69,7 @@ function deps(db: MemoryAgentDb, pilot = PILOT): PilotDeps {
   }
 }
 
-test("states: completed is closed, deferred is cancelled, archived is its own, the rest are open", () => {
+test("states, in the pilot's own store: completed is closed, deferred is cancelled, archived is its own, the rest are open", () => {
   assert.equal(pilotState({ status: "not_started" }), "open")
   assert.equal(pilotState({ status: "blocked" }), "open")
   assert.equal(pilotState({ status: "completed" }), "closed")
@@ -183,6 +185,15 @@ test("write: one transaction, TSK references from the counter, one ledger task f
   assert.equal(again.counts.already, 3)
 })
 
+test("write refuses an open task with no due date, naming it, and writes nothing (TSK-184)", async () => {
+  const db = new MemoryAgentDb()
+  const pilot = [pilotTask("p1"), pilotTask("p7", { due_date: "" }), pilotTask("p8", { due_date: "soon" }), pilotTask("p9", { status: "completed", due_date: "" })]
+  await assert.rejects(writeMigration(deps(db, pilot), []), (e: unknown) => e instanceof MigrationRefused && e.code === "undated" && /2 open pilot task\(s\) have no due date: p7, p8\./.test(e.message))
+  assert.equal(db.commits, 0)
+  // Skipped, as an unmapped one is, the rest goes through.
+  assert.deepEqual((await writeMigration(deps(db, pilot), ["p7", "p8"])).created.map((c) => c.pilotId), ["p1"])
+})
+
 test("write: a task a racing run already created is left alone", async () => {
   const db = new MemoryAgentDb()
   db.col(CRM_TASKS).set("pilot_p1", { title: "already here" })
@@ -204,8 +215,16 @@ test("rollback puts away only untouched migrated tasks, with one ledger task", a
   assert.deepEqual(out.archived, ["pilot_p1", "pilot_p6"])
   assert.deepEqual(out.edited, ["pilot_p2"])
   const p1 = db.get<Record<string, unknown>>(CRM_TASKS, "pilot_p1")!
-  assert.equal(p1.status, "deferred")
+  // Completed, the only status that takes a row off the open lists, and marked as put away rather than done (TSK-184).
+  assert.equal(p1.status, "completed")
+  assert.equal(p1.completed_date, "2026-12-08T00:00:00.000Z")
   assert.equal(p1.is_archived, true)
+  assert.equal(p1.pilot_rolled_back_at, "2026-12-08T00:00:00.000Z")
+  for (const id of ["pilot_p1", "pilot_p6"]) {
+    const put = { id, data: db.get<Record<string, unknown>>(CRM_TASKS, id)! }
+    assert.deepEqual(openTaskRows([put], "Staff Person"), [], `${id} is on no connector list`)
+    assert.deepEqual(assignedTaskRows([put], { name: "Staff Person" }, new Set(), "2026-12-08"), [], `${id} is not on To do`)
+  }
   assert.equal(db.get<Record<string, unknown>>(CRM_TASKS, "pilot_p2")!.status, "in_progress")
   assert.equal(db.get<Record<string, unknown>>(CRM_TASKS, "m1")!.status, "not_started")
   const tasks = [...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[]

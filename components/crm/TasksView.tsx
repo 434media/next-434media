@@ -20,6 +20,7 @@ import type { Task } from "./types"
 import { useSelection, BulkActionBar } from "@/components/admin/SubmissionStateUI"
 import { RecordRef } from "./RecordRef"
 import { refMatches } from "@/lib/record-refs"
+import { isOpenTask } from "@/lib/task-rule"
 
 type UrgencyFilter = "all" | "overdue" | "due-soon" | "on-track"
 
@@ -43,7 +44,7 @@ const STATUS_LABEL: Record<string, string> = {
 
 // Helper to check if a completed task is within the 60-day visibility window
 function isCompletedTaskVisible(task: Task): boolean {
-  if (task.status !== "completed") return true
+  if (isOpenTask(task.status)) return true
 
   let referenceDate: Date
   if (task.due_date) {
@@ -145,7 +146,7 @@ export function TasksView({
   const filteredTasks = tasks.filter((task) => {
     if (!isCompletedTaskVisible(task)) return false
     // Choosing "Completed" in the Status menu shows completed tasks too, not only the "N completed" pill.
-    if (task.status === "completed" && !showCompleted && statusSort !== "completed") return false
+    if (!isOpenTask(task.status) && !showCompleted && statusSort !== "completed") return false
 
     const secondaryAssigneesStr = task.secondary_assigned_to
       ? (Array.isArray(task.secondary_assigned_to)
@@ -176,7 +177,7 @@ export function TasksView({
 
   // Count completed tasks for the toggle button
   const completedCount = tasks.filter(t => {
-    if (t.status !== "completed" || !isCompletedTaskVisible(t)) return false
+    if (isOpenTask(t.status) || !isCompletedTaskVisible(t)) return false
     if (assigneeFilter !== "all" && !isAssignedTo(t, assigneeFilter)) return false
     if (brandFilter !== "all" && t.brand !== brandFilter) return false
     if (searchQuery) {
@@ -205,15 +206,15 @@ export function TasksView({
       if (!aMatches && bMatches) return 1
     }
 
-    if (a.status === "completed" && b.status === "completed") {
+    if (!isOpenTask(a.status) && !isOpenTask(b.status)) {
       const dateA = a.due_date ? parseLocalDate(a.due_date).getTime() : parseLocalDate(a.updated_at || a.created_at).getTime()
       const dateB = b.due_date ? parseLocalDate(b.due_date).getTime() : parseLocalDate(b.updated_at || b.created_at).getTime()
       return dateB - dateA
     }
 
     if (statusSort !== "completed") {
-      if (a.status === "completed" && b.status !== "completed") return 1
-      if (a.status !== "completed" && b.status === "completed") return -1
+      if (!isOpenTask(a.status) && isOpenTask(b.status)) return 1
+      if (isOpenTask(a.status) && !isOpenTask(b.status)) return -1
     }
 
     const statusA = getDueDateStatus(a.due_date, a.status)
@@ -469,7 +470,7 @@ export function TasksView({
                         <div className="flex items-start gap-2.5 max-w-md">
                           <span
                             className={`mt-1.5 inline-block h-1.5 w-1.5 rounded-full shrink-0 ${
-                              task.status === "completed"
+                              !isOpenTask(task.status)
                                 ? "bg-emerald-500"
                                 : dueDateStatus === "overdue"
                                 ? "bg-red-500"
@@ -482,7 +483,7 @@ export function TasksView({
                           <div className="min-w-0">
                             <div className="flex items-center gap-2 min-w-0">
                               <RecordRef value={task.ref} className="shrink-0" />
-                              <p className={`font-medium text-sm line-clamp-1 ${task.status === "completed" ? "text-neutral-500 line-through" : "text-neutral-900"}`}>
+                              <p className={`font-medium text-sm line-clamp-1 ${!isOpenTask(task.status) ? "text-neutral-500 line-through" : "text-neutral-900"}`}>
                                 {task.title || "Untitled task"}
                               </p>
                             </div>
@@ -498,13 +499,13 @@ export function TasksView({
                       {/* Status cell — overdue/due-soon flag + status pill */}
                       <td className="px-4 py-3.5" onClick={(e) => e.stopPropagation()}>
                         <div className="flex flex-col gap-1.5">
-                          {dueDateStatus === "overdue" && task.status !== "completed" && (
+                          {dueDateStatus === "overdue" && isOpenTask(task.status) && (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-neutral-100 text-neutral-700 w-fit">
                               <span className="inline-block h-1 w-1 rounded-full bg-red-500" aria-hidden="true" />
                               Overdue
                             </span>
                           )}
-                          {dueDateStatus === "approaching" && task.status !== "completed" && (
+                          {dueDateStatus === "approaching" && isOpenTask(task.status) && (
                             <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-medium bg-neutral-100 text-neutral-700 w-fit">
                               <span className="inline-block h-1 w-1 rounded-full bg-amber-500" aria-hidden="true" />
                               Due soon

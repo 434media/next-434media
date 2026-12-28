@@ -39,7 +39,6 @@ export type TaskStatus =
   | "in_progress" 
   | "completed" 
   | "blocked" 
-  | "deferred"
 
 // Platform types
 export type PlatformType = 

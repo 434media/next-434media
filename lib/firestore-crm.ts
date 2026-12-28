@@ -29,6 +29,7 @@ import { convertLeadOnce, type ConvertOutcome } from "./lead-convert"
 import { clientDeleteRefusal, type ClientDependents } from "./client-delete"
 import { assigneeAddress, assigneeKey, dealCreatorStamp, withoutDealOwners } from "./deal-owners"
 import { readTaskMigrationFlag } from "./task-migration-flag"
+import { OWNER_MISSING, hasOwner, newTaskProblem } from "./task-rule"
 
 // Re-export collection names
 export { CRM_COLLECTIONS } from "../types/crm-types"
@@ -1792,9 +1793,15 @@ export async function getUnifiedTaskById(id: string): Promise<Task | null> {
   return all.find((t) => t.id === id) ?? null
 }
 
+/**
+ * A new To do row. It has a date and an owner, and is never deferred (lib/task-rule.ts): the callers see to both and say
+ * so in words, and this refuses a caller that did not, so no code path can store such a row through here.
+ */
 export async function createUnifiedTask(
-  data: Omit<Task, "id" | "created_at" | "updated_at">,
+  data: Omit<Task, "id" | "created_at" | "updated_at" | "due_date"> & { due_date: string },
 ): Promise<Task> {
+  const broken = newTaskProblem(data) ?? (hasOwner(data.assigned_to) ? null : OWNER_MISSING)
+  if (broken) throw new Error(`createUnifiedTask: ${broken}`)
   const migrated = await isTaskMigrationCompleted()
   if (migrated) {
     const db = getDb()

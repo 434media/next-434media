@@ -70,7 +70,8 @@ test("each open task takes one declared path, or none", () => {
   assert.deepEqual(routeTask(base("a", { source: "connector", assigned_to: "" }), NOW), { path: "handled-elsewhere", why: "assistant-created" })
   // Closed tasks and Polí's own are never routed.
   assert.equal(routeTask(base("a", { status: "completed", assigned_to: "" }), NOW), null)
-  assert.equal(routeTask(base("a", { status: "deferred", assigned_to: "" }), NOW), null)
+  // Only completed is closed: any other status is routed like an open task (lib/task-rule.ts).
+  assert.deepEqual(routeTask(base("a", { status: "deferred", assigned_to: "" }), NOW), { path: "assign", why: "no-owner" })
   assert.equal(routeTask(base("a", { source: "poli", due_date: undefined }), NOW), null)
 })
 

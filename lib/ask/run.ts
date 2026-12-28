@@ -25,6 +25,7 @@ import { RunRefused, startSkillRun } from "../engine/run"
 import type { SkillFiles } from "../skills/loader"
 import { ASK_OWNER_TOOLS, ASK_SKILL, toolsFor } from "../connector-434/tools"
 import { AskRefused, applyTaskEdit, recordStageEdit, recordTriage, stageUndoable, TASK_STATUSES, type TaskPatch } from "./edits"
+import { NO_DEFERRAL, isDeferral } from "../task-rule"
 import {
   ASK_DAILY_TURNS,
   ASK_DECLARATIONS,
@@ -326,11 +327,11 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
         }),
     }),
     update_task: tool({
-      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo. A security-check row is never completed or deferred here: the daily security check closes it, or the founder in the task drawer.",
+      description: "Change one task's due date (YYYY-MM-DD), status or assignee, by its task id or reference (TSK-142). Applies at once with a two-minute Undo. There is no deferral: to put a task off, keep it open and change its due date to the day it comes back. A task always keeps a due date and an owner. A security-check row is never completed here: the daily security check closes it, or the founder in the task drawer.",
       inputSchema: z.object({
         task_id: z.string().min(1).max(200),
         due_date: z.string().optional(),
-        status: z.enum(TASK_STATUSES).optional(),
+        status: z.enum(TASK_STATUSES, { error: (issue) => (isDeferral(issue.input) ? NO_DEFERRAL : undefined) }).optional(),
         assigned_to: z.string().max(100).optional(),
       }),
       execute: ({ task_id, ...patch }) =>

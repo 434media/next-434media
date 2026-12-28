@@ -8,6 +8,7 @@ import { runDue, label, type ChoiceTasks, type WorkerDeps } from "./worker"
 import type { McuDraft, McuJob } from "./store"
 import { adoptablePost, createPipelinePostOnce, pipelineMarked } from "./ownership"
 import { brandPostRows } from "./roundup"
+import { hasOwner } from "../task-rule"
 
 /** Every post the pipeline writes carries the published profile version it ran under (crm_content_posts). */
 export const profileStamp = () => ({ profile_version_id: activeProfile().versionId })
@@ -19,6 +20,13 @@ export const choiceTasks: ChoiceTasks = {
     await updateUnifiedTask(taskId, { status: "completed", completed_date: new Date().toISOString().slice(0, 10), notes: note })
   },
 }
+
+/**
+ * Whose an ICYMI choice is: the requester's, or the founder's when their session carried no name (lib/task-rule.ts).
+ * Blank when neither is known, which createUnifiedTask refuses: the Slack notice and the email still go.
+ */
+export const choiceOwner = async (actorName: string, founder: () => Promise<string | null>): Promise<string> =>
+  hasOwner(actorName) ? actorName.trim() : ((await founder().catch(() => null)) ?? "")
 
 /**
  * Production wiring for the content pipeline worker. The Canva fill, the export staging and the content-post lookup
@@ -106,13 +114,13 @@ export async function pipelineDeps(): Promise<WorkerDeps> {
     closeChoiceTask: choiceTasks.close,
     // An ICYMI roundup with more stories than it takes: the requester chooses on the draft, in the Admin.
     askChoice: async (job: McuJob, draft: McuDraft) => {
-      const [{ postSlackNotice }, { createUnifiedTask }] = await Promise.all([import("@/lib/owned-meta-slack"), import("@/lib/firestore-crm")])
+      const [{ postSlackNotice }, { createUnifiedTask }, { readFounderAssignee }] = await Promise.all([import("@/lib/owned-meta-slack"), import("@/lib/firestore-crm"), import("@/lib/agent/poli-server")])
       const path = `/admin/content?icymiDraft=${encodeURIComponent(draft.id)}`, url = `${process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"}${path}`
       const n = draft.story.roundup?.length ?? 0, { min, max } = draft.choice ?? { min: 3, max: 5 }
       const message = `${BRAND.name} ICYMI: ${n} published stories qualify; choose ${min}–${max} for the roundup on ${draft.id}`
       const task = await createUnifiedTask({
         title: `Choose the ICYMI stories (${draft.id})`, description: `${message}.\n\nOpen the draft in the Admin to choose: ${url}`,
-        assigned_to: job.request.actorName || "Unassigned", assigned_by: "Content pipeline",
+        assigned_to: await choiceOwner(job.request.actorName, readFounderAssignee), assigned_by: "Content pipeline",
         status: "not_started", priority: "high", due_date: new Date().toISOString().slice(0, 10), web_links: [url], tags: ["content-pipeline", "icymi"],
       }).catch(err => { console.error("[content-pipeline] choice task failed", draft.id, err instanceof Error ? err.message : err); return null })
       await Promise.all([

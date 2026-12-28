@@ -40,6 +40,7 @@ import { BRANDS } from "../../components/crm/types"
 import { ASSISTANT_IDS, RESERVED_AGENT_IDS, agentLabel, nextOwnerForViewer, normalizeNextOwner, type AssistantId, type NextOwner } from "../next-owner"
 import { wrappedLinks } from "./draft-rules"
 import { FOUNDER_TODO_SOURCES } from "../founder-rows"
+import { NO_DEFERRAL, isDeferral, isOpenTask, isRealDay } from "../task-rule"
 
 /** The skill whose grant offers the working tools. */
 export const WORK_SKILL = POLI_SKILL
@@ -136,8 +137,6 @@ export const TASK_PRIORITIES = ["low", "medium", "high", "urgent"] as const
 /** The CRM's stored brand values, from their owner (components/crm/types.ts BRANDS). */
 export const TASK_BRANDS: readonly string[] = BRANDS
 
-export const OPEN = (status: unknown) => status !== "completed" && status !== "deferred"
-const DAY = /^\d{4}-\d{2}-\d{2}$/
 const VERSION = /^\d{1,4}\.\d{1,4}\.\d{1,6}$/
 
 export class WorkRefused extends Error {
@@ -256,7 +255,7 @@ export const CREATE_TASK_TOOL_INPUTS = ["next_owner", "web_links", "assistant"] 
 export interface CheckedCreate {
   title: string
   description: string
-  due_date?: string
+  due_date: string
   priority: (typeof TASK_PRIORITIES)[number]
   brand?: string
   skillVersion: string
@@ -268,9 +267,16 @@ export interface CheckedCreate {
   nextOwner?: unknown
 }
 
+/** A new row's date: every row has one (lib/task-rule.ts), so a create without it is refused by name and nothing is made up. */
+function newDueDateOf(v: unknown): string {
+  if (v === undefined || v === null || v === "") throw new WorkRefused("due_date is missing: every row has a date. Give the day it is due, YYYY-MM-DD. Nothing was written.", "date-required")
+  if (!isRealDay(v)) throw new WorkRefused("due_date is a real date, YYYY-MM-DD. Nothing was written.", "bad-input")
+  return v
+}
+
 /** create_task's input, checked. Throws WorkRefused. */
 export function checkCreate(i: CreateTaskInput, actor: string, via?: Via): CheckedCreate {
-  const out: CheckedCreate = {
+  const out: Omit<CheckedCreate, "due_date"> = {
     title: text(i.title, "title", 140, { min: 3, oneLine: true }),
     description: i.description === undefined || i.description === "" ? "" : text(i.description, "description", 4000),
     priority: "medium",
@@ -280,10 +286,6 @@ export function checkCreate(i: CreateTaskInput, actor: string, via?: Via): Check
   const assistant = assistantOf(i.assistant, false)
   if (assistant) out.assistant = assistant
   if (i.next_owner !== undefined && i.next_owner !== null) out.nextOwner = i.next_owner
-  if (i.due_date !== undefined && i.due_date !== "") {
-    if (!DAY.test(i.due_date) || !Number.isFinite(Date.parse(i.due_date))) throw new WorkRefused("due_date is YYYY-MM-DD.", "bad-input")
-    out.due_date = i.due_date
-  }
   if (i.priority !== undefined && i.priority !== "") {
     if (!(TASK_PRIORITIES as readonly string[]).includes(i.priority)) throw new WorkRefused(`priority is one of ${TASK_PRIORITIES.join(", ")}.`, "bad-input")
     out.priority = i.priority as CheckedCreate["priority"]
@@ -293,7 +295,8 @@ export function checkCreate(i: CreateTaskInput, actor: string, via?: Via): Check
     out.brand = i.brand
   }
   if (i.source_key !== undefined && i.source_key !== "") out.sourceKeyHash = sha256(`${actor}\n${text(i.source_key, "source_key", 300, { oneLine: true })}`)
-  return out
+  // Last, so a call made without loading the SOP is told that first.
+  return { ...out, due_date: newDueDateOf(i.due_date) }
 }
 
 /** How a write records what it ran under: `skill_version`, or for a Slack command `via` (decision D2). */
@@ -315,7 +318,7 @@ export function connectorTaskRecord(c: CheckedCreate, who: { assignee: string; a
     created_by: who.assignee,
     status: "not_started",
     priority: c.priority,
-    ...(c.due_date ? { due_date: c.due_date } : {}),
+    due_date: c.due_date,
     ...(c.brand ? { brand: c.brand } : {}),
     ...(c.webLinks?.length ? { web_links: c.webLinks } : {}),
     ...(nextOwner ? { next_owner: nextOwner } : {}),
@@ -400,7 +403,7 @@ export function replyDraftRecord(d: CheckedDraft, actor: string, existing: unkno
 export function draftRefusal(task: Record<string, unknown> | null, assignee: string): WorkRefused | null {
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   if (String(task.assigned_to ?? "").trim().toLowerCase() !== assignee.trim().toLowerCase()) return new WorkRefused("That task is not assigned to you. A draft is saved only on your own task.", "not-yours")
-  if (!OPEN(task.status)) return new WorkRefused("That task is closed.", "closed")
+  if (!isOpenTask(task.status)) return new WorkRefused("That task is closed.", "closed")
   return null
 }
 
@@ -639,7 +642,7 @@ export function openTaskPage(rows: OpenTaskRow[], cursor?: string, readCapped = 
   const page: OpenTaskPage = { total_open: rows.length, returned: tasks.length, left_out: rows.length - tasks.length, tasks }
   if (later > 0) page.next_cursor = encodeCursor(rowKey(tasks[tasks.length - 1]), filter)
   const said: string[] = []
-  if (filter) said.push(`Filtered to tasks whose next owner is ${filterWords(filter)}: total_open, returned, left_out and deferred count those tasks only, not all of your open tasks.`)
+  if (filter) said.push(`Filtered to tasks whose next owner is ${filterWords(filter)}: total_open, returned, left_out count those tasks only, not all of your open tasks.`)
   if (page.left_out > 0) {
     const span = tasks.length ? ` (rows ${before + 1} to ${before + tasks.length}, earliest due first, undated last)` : ""
     said.push(`This response holds ${tasks.length} of your ${rows.length} open tasks${span}.`)
@@ -667,17 +670,11 @@ export function openTaskRows(docs: { id: string; data: Record<string, unknown> }
   const want = ref ? parseRef(ref)?.ref ?? "\u0000" : null
   const filter = opts.filter
   return [...new Map(docs.map((d) => [d.id, d])).values()]
-    .filter(({ data }) => isListedFor(data, assignee, founderSources) && OPEN(data.status))
+    .filter(({ data }) => isListedFor(data, assignee, founderSources) && isOpenTask(data.status))
     .filter(({ data }) => !want || data.ref === want)
     .filter(({ data }) => !filter || matchesNextOwner(data, filter))
     .map(({ id, data }) => rowOf(id, data, { founder: opts.founder }, 1000))
     .sort((x, y) => compareKeys(rowKey(x), rowKey(y)))
-}
-
-/** How many of the caller's tasks are deferred (with a filter, of those it matches): a deferral is never silent (review H2). */
-export function deferredCount(docs: { id: string; data: Record<string, unknown> }[], assignee: string, founderSources: readonly string[] = [], filter?: NextOwnerFilter | null): number {
-  return [...new Map(docs.map((d) => [d.id, d])).values()]
-    .filter(({ data }) => data.status === "deferred" && isListedFor(data, assignee, founderSources) && (!filter || matchesNextOwner(data, filter))).length
 }
 
 /** How many connector writes this actor made in the hour before `now`, from their ledger tasks. */
@@ -812,7 +809,7 @@ export function sentRefusal(task: Record<string, unknown> | null, assignee: stri
   if (closesSecurityRow(task, "completed")) {
     return new WorkRefused(`That is a security-check row, and logging a send would complete it: ${SECURITY_ROW_CLOSERS}. The email was not logged against it: store it with log_email, and tell the founder. Nothing was written.`, "security-row")
   }
-  if (!OPEN(task.status)) return new WorkRefused("That task is already closed. The email was not logged against it; tell the person.", "closed")
+  if (!isOpenTask(task.status)) return new WorkRefused("That task is already closed. The email was not logged against it; tell the person.", "closed")
   return null
 }
 
@@ -878,7 +875,7 @@ export function closeRefusal(task: Record<string, unknown> | null, who: Closer):
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   if (!who.admin && !isOwnTask(task, who)) return new WorkRefused("That task is not assigned to you. You can close only your own tasks.", "not-yours")
   if (closesSecurityRow(task, "completed")) return new WorkRefused(SECURITY_CLOSE_REFUSAL, "security-row")
-  if (!OPEN(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
+  if (!isOpenTask(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
   return null
 }
 
@@ -959,7 +956,7 @@ export function noteRefusal(task: Record<string, unknown> | null, who: Closer): 
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
   const by = String(task.assigned_by ?? "").trim().toLowerCase()
   if (!isOwnTask(task, who) && by !== who.assignee.trim().toLowerCase()) return new WorkRefused("That task is not yours: you can note only a task you own or are assigned.", "not-yours")
-  if (!OPEN(task.status)) return new WorkRefused("That task is closed. Nothing was written.", "closed")
+  if (!isOpenTask(task.status)) return new WorkRefused("That task is closed. Nothing was written.", "closed")
   return null
 }
 
@@ -985,8 +982,8 @@ export const UPDATE_FIELDS = ["due_date", "next_owner", "status", "priority", "t
 type UpdateField = (typeof UPDATE_FIELDS)[number]
 /** What update_task takes besides its fields. */
 const UPDATE_META = ["ref", "skill_version", "assistant", "note", "description_hash"]
-/** The statuses update_task sets. Completed is close_task's, so closing always carries its note. */
-export const UPDATE_STATUSES = ["not_started", "in_progress", "blocked", "deferred"] as const
+/** The statuses update_task sets. Completed is close_task's, so closing always carries its note; nothing defers a row. */
+export const UPDATE_STATUSES = ["not_started", "in_progress", "blocked"] as const
 /** A due date is at most this many years ahead. */
 export const MAX_DUE_YEARS = 5
 
@@ -1036,15 +1033,9 @@ export interface CheckedUpdate {
   next_owner?: unknown
 }
 
-/** Whether a YYYY-MM-DD is a day the calendar has (2026-02-30 is not). */
-const realDay = (s: string) => {
-  const d = new Date(`${s}T00:00:00Z`)
-  return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s
-}
-
 /** A date an assistant sets: a real day, at most MAX_DUE_YEARS ahead. `field` is its name in the refusal. */
 export function dayOf(v: unknown, field: string, now: string): string {
-  if (typeof v !== "string" || !DAY.test(v) || !realDay(v)) throw new WorkRefused(`${field} is a real date, YYYY-MM-DD. Nothing was written.`, "bad-input")
+  if (!isRealDay(v)) throw new WorkRefused(`${field} is a real date, YYYY-MM-DD. Nothing was written.`, "bad-input")
   const limit = new Date(now)
   limit.setUTCFullYear(limit.getUTCFullYear() + MAX_DUE_YEARS)
   if (Date.parse(`${v}T00:00:00Z`) > limit.getTime()) throw new WorkRefused(`${field} is at most ${MAX_DUE_YEARS} years ahead. Nothing was written.`, "bad-input")
@@ -1074,6 +1065,7 @@ export function checkUpdate(i: unknown, now: string): CheckedUpdate {
   if (o.due_date !== undefined) out.due_date = dueDateOf(o.due_date, now)
   if (o.status !== undefined) {
     if (o.status === "completed") throw new WorkRefused("update_task never completes a task: close it with close_task and a note. Nothing was written.", "use-close-task")
+    if (isDeferral(o.status)) throw new WorkRefused(`${NO_DEFERRAL} Nothing was written.`, "no-deferral")
     if (typeof o.status !== "string" || !(UPDATE_STATUSES as readonly string[]).includes(o.status)) throw new WorkRefused(`status is one of ${UPDATE_STATUSES.join(", ")}.`, "bad-input")
     out.status = o.status as CheckedUpdate["status"]
   }
@@ -1115,7 +1107,7 @@ export const updatedFields = (c: CheckedUpdate): UpdateField[] => UPDATE_FIELDS.
 /**
  * Why the caller may not make this update to this task, or null. Read again inside the transaction. Own rows only
  * (review M8); a security-check row takes next_owner and nothing else (review H1); a closed row changes only by being
- * reopened, with a note, and never when its reply was sent (review H4); a deferral needs a note (review H2).
+ * reopened, with a note, and never when its reply was sent (review H4).
  */
 export function updateRefusal(task: Record<string, unknown> | null, c: CheckedUpdate, who: Closer): WorkRefused | null {
   if (!task) return new WorkRefused("No task has that reference.", "not-found")
@@ -1129,15 +1121,12 @@ export function updateRefusal(task: Record<string, unknown> | null, c: CheckedUp
     if (task.sent && typeof task.sent === "object") return new WorkRefused("That task's reply was sent, so it is never reopened (its saved draft would show as ready again). Create a follow-up task instead. Nothing was written.", "sent")
     if (!c.note) return new WorkRefused("Reopening a task needs a note saying why. Nothing was written.", "note-required")
   }
-  if (c.status === "deferred" && task.status !== "deferred" && !c.note) {
-    return new WorkRefused("Deferring a task needs a note: why, and when it comes back. A deferred task leaves my_open_tasks and To do's list. Nothing was written.", "note-required")
-  }
   return null
 }
 
 /** The comment an update's note becomes on the task, in the CRM's TaskComment shape, worded as what happened. */
-export function updateNoteComment(note: string, what: "deferred" | "reopened" | "progress", who: { name: string; email: string }, id: string, now: string, assistant?: string) {
-  const prefix = what === "deferred" ? "Deferred" : what === "reopened" ? "Reopened" : "Progress"
+export function updateNoteComment(note: string, what: "reopened" | "progress", who: { name: string; email: string }, id: string, now: string, assistant?: string) {
+  const prefix = what === "reopened" ? "Reopened" : "Progress"
   return { id, content: `${prefix}: ${note}`, author_name: who.name, author_email: who.email, created_at: now, ...(assistant ? { assistant } : {}) }
 }
 
@@ -1192,7 +1181,7 @@ export function handRefusal(task: Record<string, unknown> | null, who: Closer): 
   if (!isOwnTask(task, who)) return new WorkRefused("That task is not yours to hand on. Nothing was written.", "not-yours")
   const source = String(task.source ?? "")
   if (FOUNDER_TODO_SOURCES.includes(source)) return new WorkRefused("A Polí, security-check or skill scout row stays on the founder's To do: it is never handed to a teammate. Nothing was written.", "founder-row")
-  if (!OPEN(task.status)) return new WorkRefused("That task is not open. Nothing was written.", "closed")
+  if (!isOpenTask(task.status)) return new WorkRefused("That task is not open. Nothing was written.", "closed")
   return null
 }
 

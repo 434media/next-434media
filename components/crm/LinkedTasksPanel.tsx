@@ -3,6 +3,7 @@
 import { Target, Users, CheckCircle2 } from "lucide-react"
 import type { Client, Task } from "./types"
 import { RecordRef } from "./RecordRef"
+import { isOpenTask } from "@/lib/task-rule"
 
 interface LinkedTasksPanelProps {
   linkedTasks: Task[]
@@ -119,7 +120,7 @@ export default function LinkedTasksPanel({
                     key={task.id}
                     onClick={() => onOpenTask(task)}
                     className={`w-full text-left p-4 rounded-xl border transition-all group ${
-                      task.status === "completed"
+                      !isOpenTask(task.status)
                         ? "border-gray-200 bg-gray-50 opacity-60 hover:opacity-100 hover:bg-gray-100"
                         : "border-gray-200 bg-white hover:bg-gray-50 hover:border-teal-200 hover:shadow-md"
                     }`}
@@ -127,7 +128,7 @@ export default function LinkedTasksPanel({
                     <div className="flex items-start gap-3">
                       <div
                         className={`p-2 rounded-lg ${
-                          task.status === "completed"
+                          !isOpenTask(task.status)
                             ? "bg-gray-200"
                             : task.status === "in_progress"
                               ? "bg-blue-100"
@@ -136,7 +137,7 @@ export default function LinkedTasksPanel({
                       >
                         <CheckCircle2
                           className={`w-4 h-4 ${
-                            task.status === "completed"
+                            !isOpenTask(task.status)
                               ? "text-gray-500"
                               : task.status === "in_progress"
                                 ? "text-blue-600"

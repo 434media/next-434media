@@ -13,6 +13,7 @@ import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
 import { taskViewerOf } from "@/lib/founder-rows-server"
+import { isOpenTask } from "@/lib/task-rule"
 import type { OpportunityStage } from "@/types/crm-types"
 
 // Check admin access
@@ -123,12 +124,12 @@ export async function GET() {
     // Today's tasks
     const today = new Date().toISOString().split("T")[0]
     const tasksToday = allTasks.filter(
-      (t) => t.due_date?.startsWith(today) && t.status !== "completed"
+      (t) => t.due_date?.startsWith(today) && isOpenTask(t.status)
     ).length
     
     // Overdue tasks
     const tasksOverdue = allTasks.filter((t) => {
-      if (!t.due_date || t.status === "completed") return false
+      if (!t.due_date || !isOpenTask(t.status)) return false
       return new Date(t.due_date) < now
     }).length
 

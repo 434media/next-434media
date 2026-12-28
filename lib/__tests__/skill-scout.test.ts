@@ -288,14 +288,14 @@ test("guardrail: the scout calls no model and sends nothing; it writes only a pr
       assert.ok(!src(f).toLowerCase().includes(banned.toLowerCase()), `${f} must not reference ${banned}`)
     }
   }
-  // The decision is pure: no store at all, and it imports types, the console's pure functions, Polí's sources and the
-  // pure next-owner stamp only.
+  // The decision is pure: no store at all, and it imports types, the console's pure functions, Polí's sources, the
+  // pure next-owner stamp and the pure open test (lib/task-rule.ts) only.
   for (const banned of ["createDoc", "mergeDoc", "setDoc", "appendEntry", "putTask", "firebase-admin", "getDb"]) {
     assert.ok(!src("scout.ts").includes(banned), `scout.ts must not reference ${banned}`)
   }
   const imports = src("scout.ts").split("\n").filter((l) => l.startsWith("import "))
   for (const l of imports) {
-    assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"') || l.endsWith('from "./poli"') || l === 'import { stampNextOwner } from "../next-owner"', `scout.ts imports only types, ./review, ./poli and the next-owner stamp: ${l}`)
+    assert.ok(l.startsWith("import type ") || l.endsWith('from "./review"') || l.endsWith('from "./poli"') || l === 'import { stampNextOwner } from "../next-owner"' || l === 'import { isOpenTask } from "../task-rule"', `scout.ts imports only types, ./review, ./poli, the next-owner stamp and the open test: ${l}`)
   }
   // The stamp it borrows is itself pure: no store.
   const nextOwner = readFileSync(join(__dirname, "..", "next-owner.ts"), "utf8")

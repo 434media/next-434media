@@ -311,7 +311,6 @@ export function TaskDetailDrawer({
                       <option value="not_started">Not Started</option>
                       <option value="in_progress">In Progress</option>
                       <option value="blocked">Blocked</option>
-                      <option value="deferred">Deferred</option>
                       <option value="to_do">To Do</option>
                       <option value="ready_for_review">Ready for Review</option>
                       <option value="completed">Completed</option>
@@ -334,7 +333,7 @@ export function TaskDetailDrawer({
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">Due Date</label>
+                    <label className="block text-sm font-medium text-neutral-700 mb-1.5">Due Date *</label>
                     <input
                       type="date"
                       value={formData.due_date}
@@ -406,10 +405,7 @@ export function TaskDetailDrawer({
                         searchPlaceholder="Search members…"
                         value={formData.assigned_to || ""}
                         onChange={(val) => onFormChange({ ...formData, assigned_to: val })}
-                        options={[
-                          { value: "Unassigned", label: "Unassigned" },
-                          ...teamMembers.map((m) => ({ value: m.name, label: m.name, sublabel: m.email || undefined })),
-                        ]}
+                        options={teamMembers.map((m) => ({ value: m.name, label: m.name, sublabel: m.email || undefined }))}
                       />
                     </div>
 

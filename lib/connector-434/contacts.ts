@@ -26,7 +26,8 @@ import { FREE_MAIL_DOMAINS, domainFromEmail, normalizeDomain, normalizeEmail, or
 import { normalizeArchivedMark } from "../core-model/lookup-mark"
 import { agentMayUse, effectiveVisibility, type AgentPurpose, type VisibilityViewer } from "../core-model/visibility"
 import { revisionOf } from "../ask/policy"
-import { OPEN, WorkRefused, assistantOf, sha256, skillVersionOf, text } from "./work"
+import { isOpenTask } from "../task-rule"
+import { WorkRefused, assistantOf, sha256, skillVersionOf, text } from "./work"
 
 export const NOTHING = "Nothing was written."
 /** The most contacts, or deals, one search returns. `matched` says how many there are. */
@@ -397,7 +398,7 @@ export function openItemsOf(person: Person, from: { tasks: Task[]; clients: Clie
   const dealIds = new Set(deals.map((d) => d.id))
   const leads = from.leads.filter((l) => leadRows.has(l.id) || holds(l.email))
   return {
-    tasks: from.tasks.filter((t) => OPEN(t.status) && (ids.has(t.next_owner?.person_id ?? "") || dealIds.has(t.opportunity_id ?? "") || clientRows.has(t.client_id ?? ""))).length,
+    tasks: from.tasks.filter((t) => isOpenTask(t.status) && (ids.has(t.next_owner?.person_id ?? "") || dealIds.has(t.opportunity_id ?? "") || clientRows.has(t.client_id ?? ""))).length,
     deals: deals.length,
     open_lead: leads.some((l) => l.status !== "converted" && l.status !== "archived"),
     live_outreach: leads.some((l) => l.outreach_sequence?.status === "active"),

@@ -303,7 +303,7 @@ test("creator: another teammate, a full admin included, gets none of it; nor doe
 
 test("creator: the create stamps who made it from the session, never from the request", async () => {
   const route = taskRoute(CREATOR, { rows: CREATOR_ROWS, stamp: "Staff Person" })
-  const res = await route.create({ title: "Approve the van rental", assigned_to: "Invented Founder", created_by: "Other Teammate" })
+  const res = await route.create({ title: "Approve the van rental", assigned_to: "Invented Founder", due_date: "2026-12-30", created_by: "Other Teammate" })
   assert.equal(res.status, 201)
   assert.deepEqual(route.writes, ["create:Staff Person"])
 })

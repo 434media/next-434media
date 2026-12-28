@@ -40,6 +40,7 @@ import type { TodayLine } from "./today"
 import { RULE_REPEATS, WEEK_MS, groupReasons, runSummary, type StoredApproval } from "./review"
 import { SCOUT_SOURCE } from "./poli"
 import { stampNextOwner } from "../next-owner"
+import { isOpenTask } from "../task-rule"
 
 export const SCOUT_SKILL = "skill-scout"
 /** How far back the pass reads the one log: runs, failures and exams. */
@@ -366,14 +367,13 @@ export interface ScoutRowView {
   codes: string[]
   status: string
   raisedAt: string | null
-  /** When it was completed or deferred; null while it is open. */
+  /** When it was completed; null while it is open. */
   closedAt: string | null
   /** His decision in the Scout drawer. A row closed any other way has none, and holds the same. */
   decision?: "approved" | "not-now"
 }
 
-const CLOSED_ROW = new Set(["completed", "deferred"])
-export const isOpenRow = (r: Pick<ScoutRowView, "status">): boolean => !CLOSED_ROW.has(r.status)
+export const isOpenRow = (r: Pick<ScoutRowView, "status">): boolean => isOpenTask(r.status)
 
 /** A stored task as a Scout row, or null when it is not one the scout wrote: its source, and a proposal that is its id. */
 export function scoutRowView(id: string, d: Record<string, unknown>): ScoutRowView | null {
@@ -388,7 +388,7 @@ export function scoutRowView(id: string, d: Record<string, unknown>): ScoutRowVi
     codes: Array.isArray(s.codes) ? s.codes.filter((c): c is string => typeof c === "string") : [],
     status,
     raisedAt: isoOf(d.created_at),
-    closedAt: CLOSED_ROW.has(status) ? (isoOf(d.completed_date) ?? isoOf(d.updated_at) ?? isoOf(d.created_at)) : null,
+    closedAt: !isOpenTask(status) ? (isoOf(d.completed_date) ?? isoOf(d.updated_at) ?? isoOf(d.created_at)) : null,
     ...(decision === "approved" || decision === "not-now" ? { decision } : {}),
   }
 }

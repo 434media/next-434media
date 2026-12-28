@@ -9,6 +9,7 @@
 import type { InboxItem } from "@/types/core-model"
 import { inboxOf, type CoreView } from "./assemble"
 import { nextOwnerLabel, normalizeNextOwner } from "../next-owner"
+import { isOpenTask } from "../task-rule"
 
 /** The inbox: untriaged activities with their Person and Organization (fit and grade). */
 export function inboxItems(view: CoreView): InboxItem[] {
@@ -79,7 +80,6 @@ export interface AssignedTaskRow {
   nextOwner: string | null
 }
 
-const OPEN_TASK = (status: unknown) => status !== "completed" && status !== "deferred"
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined)
 
 /**
@@ -99,7 +99,7 @@ export function assignedTaskRows(
   const mine = new Set([who.name, who.email].map((v) => (v ?? "").trim().toLowerCase()).filter(Boolean))
   if (mine.size === 0) return []
   const rows = [...new Map(docs.map((d) => [d.id, d])).values()]
-    .filter(({ id, data }) => !exclude.has(id) && OPEN_TASK(data.status) && mine.has(String(data.assigned_to ?? "").trim().toLowerCase()))
+    .filter(({ id, data }) => !exclude.has(id) && isOpenTask(data.status) && mine.has(String(data.assigned_to ?? "").trim().toLowerCase()))
     .map(({ id, data, createdAt }): AssignedTaskRow => {
       const due = str(data.due_date)?.slice(0, 10)
       const detail = (str(data.description) ?? "").split("\n").map((l) => l.trim()).find(Boolean) ?? ""
