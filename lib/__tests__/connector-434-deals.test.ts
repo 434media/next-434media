@@ -429,6 +429,23 @@ it("update_deal: every field, and only what changed, with its history before and
   await assert.rejects(change(HOLDER, "deal-own", {}), refusedWith("bad-input"))
 })
 
+it("the client: an id no account holds is not a name, and the client as it stands keeps its link", async () => {
+  const gone = "k3JxQ9fT2mLwZ8vB1nRc"
+  await assert.rejects(createDeal(await deps(), HOLDER, { ...NEW, client: gone }), refusedWith("no-account"))
+  await assert.rejects(change(HOLDER, "deal-own", { client: gone }), refusedWith("no-account"))
+  db.docs.set("crm_clients/acct-1", { ...stored("acct-1"), company_name: "Renamed Works" })
+  assert.deepEqual((await change(HOLDER, "deal-own", { client: "Example Works, Inc.", title: "Another film" })).changed, ["title"])
+  assert.equal(stored("deal-own").client_id, "acct-1")
+})
+
+it("update_deal: a re-read that fails is not \"no such deal\", and a deal reopened answers with its new reference", async () => {
+  await assert.rejects(change(HOLDER, "deal-own", { title: "Another film" }, await deps({ client: async () => null })), refusedWith("crm-unreadable"))
+  const unnumbered: Stored = { ...stored("deal-assigned"), disposition: "closed_lost" }
+  delete unnumbered.ref
+  db.docs.set("crm_clients/deal-assigned", unnumbered)
+  assert.equal((await change(HOLDER, "deal-assigned", { stage: "proposal" })).ref, "OPP-1007")
+})
+
 it("the next step is the notes' first line, and only that line is replaced", async () => {
   for (const [notes, step] of [["Next step: call\nrest", "call"], ["next step:  call  \r\nrest", "call"], ["Next step: call", "call"], ["Met.\nNext step: call", null], ["Next step:\nrest", null], ["", null], [undefined, null]] as const) assert.equal(nextStepOf(notes), step, String(notes))
   assert.equal(withNextStep("Next step: call\nrest", "write"), "Next step: write\nrest")

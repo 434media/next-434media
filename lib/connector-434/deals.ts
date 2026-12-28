@@ -223,6 +223,9 @@ export const dealNotFound = () => new WorkRefused(`No deal has that id. Search w
 /** A client's name, or a title, as two are compared: the CRM's own key, or the plain text when that key is empty. */
 const nameKey = (name: string) => organizationNameKey(plain(name)) || plain(name).trim()
 
+/** The shape of an id the CRM makes: 20 letters and digits, with at least one digit. */
+const RECORD_ID = /^(?=.*\d)[A-Za-z0-9]{20}$/
+
 /**
  * The client account a name (or an account's id) means, among the accounts given, or null when the CRM has none. Refused
  * when the name fits more than one, unless the deal is linked to one of them already: the caller then gives the id.
@@ -237,6 +240,8 @@ export function accountFor(accounts: ClientRecord[], client: string, linked?: st
     const which = named.slice(0, 5).map((a) => `${clientOf(a)}${a.name && a.name !== clientOf(a) ? `, ${a.name}` : ""} (id ${a.id}, ${a.status})`).join("; ")
     throw new WorkRefused(`More than one client account has that name: ${which}. Ask the person which, then give its id as client. ${NOTHING}`, "ambiguous-client")
   }
+  // An id the accounts do not hold is not a company's name.
+  if (!named.length && RECORD_ID.test(client)) throw new WorkRefused(`No client account has that id. Give the company's name. ${NOTHING}`, "no-account")
   return named[0] ?? null
 }
 
@@ -330,7 +335,9 @@ export function dealUpdates(d: ClientRecord, c: CheckedUpdateDeal, account: Clie
     Object.assign(updates, stored)
   }
   if (c.client !== undefined) {
-    const { company_name, client_id } = clientFields(account, c.client)
+    const same = !account && nameKey(c.client) === nameKey(now.client)
+    // The client as it stands keeps its link: the account may only have been renamed since.
+    const { company_name, client_id } = same ? { company_name: c.client, client_id: d.client_id } : clientFields(account, c.client)
     // Null takes the old account's link off the deal (lib/firestore-crm.ts updateDocument).
     const link = { client_id: client_id ?? null }
     change("client_id", now.client_id, client_id, link)

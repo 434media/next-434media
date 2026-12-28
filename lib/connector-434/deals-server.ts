@@ -65,11 +65,11 @@ function mayUseDeals(caller: WorkCaller): void {
 /** Whose deals these are: always the person who signed in, never their assistant. */
 const dealViewer = (caller: WorkCaller) => dealViewerAt(caller.email, caller.actor === "founder")
 
+const unreadable = () => new WorkRefused(`The CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
+
 /** The deals this person may see and, when asked for, the client accounts, from one fresh read. */
 async function records(deps: DealDeps, caller: WorkCaller): Promise<{ deals: ClientRecord[]; accounts: () => Promise<ClientRecord[]> }> {
-  const all = await deps.clients().catch(() => {
-    throw new WorkRefused(`The CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
-  })
+  const all = await deps.clients().catch(() => { throw unreadable() })
   const viewer = dealViewer(caller)
   return {
     deals: clientsForViewer(all, viewer).filter((c) => c.is_opportunity),
@@ -200,7 +200,7 @@ export async function updateDeal(deps: DealDeps, caller: WorkCaller, input: Upda
   const { updates, changes } = dealUpdates(found, c, account)
   if (!changes.length) return { id, ref, changed: [], notice: "The deal already reads that way, so nothing was written." }
 
-  const { closed } = await countedWrite(deps, caller, {
+  const { out, closed } = await countedWrite(deps, caller, {
     noun: "deal", objective: UPDATE_DEAL_OBJECTIVE, collection: DEALS, about, reasonCode: "deal-edited", asRefusal: asRefusal(about),
     // One change to a deal at a time, so two moves to Won at once are one win.
     refuse: (recent, now) => underWay(recent, now, (t) => t.objective === UPDATE_DEAL_OBJECTIVE && t.lineage?.event === `${DEALS}:${id}`)
@@ -208,11 +208,14 @@ export async function updateDeal(deps: DealDeps, caller: WorkCaller, input: Upda
     write: async () => {
       // Read once more just before the write: whose it is, and that it still reads as it did.
       const before = await deps.client(id)
+      // It was there a moment ago, and a read that fails gives null too (lib/firestore-crm.ts getById).
+      if (!before) throw unreadable()
       const save = clientSaveFor(updates as Partial<ClientRecord>, dealViewer(caller), before)
-      if (!before || "error" in save) throw dealNotFound()
+      if ("error" in save) throw dealNotFound()
       if (dealRevision(before) !== c.revision) throw changedSince(id)
-      deps.afterUpdate(before, await deps.update(id, save.updates))
-      return { id }
+      const after = await deps.update(id, save.updates)
+      deps.afterUpdate(before, after)
+      return { id, ref: after.ref ?? ref }
     },
     history: (_, taskId) => historyOf(deps, caller, c, "changed", { id, title: found.title || dealRecord(found).client, changes }, taskId),
   })
@@ -222,7 +225,7 @@ export async function updateDeal(deps: DealDeps, caller: WorkCaller, input: Upda
     ...(changes.some((x) => x.field === "client") && found.contacts?.length ? ["The contact people on the deal were not changed: check them in the admin."] : []),
     ...(closed ? [] : [NO_HISTORY]),
   ]
-  return { id, ref, changed: changes.map((x) => x.field), ...(notices.length ? { notice: notices.join(" ") } : {}) }
+  return { id, ref: out.ref, changed: changes.map((x) => x.field), ...(notices.length ? { notice: notices.join(" ") } : {}) }
 }
 
 /** The live stores. `publishedVersion` is the connector's served Chief of Staff version (app/api/434/mcp/route.ts). */
