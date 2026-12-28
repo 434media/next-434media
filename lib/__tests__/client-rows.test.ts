@@ -1,6 +1,7 @@
 /**
  * Offline. The Clients list rows (lib/crm/client-rows.ts): two client records that share a company name are two rows,
- * so neither is hidden behind the other; opportunities still collapse into their company's row.
+ * so neither is hidden behind the other; opportunities still collapse into their company's row. And the new-deal form's
+ * company list: a company stands for its client record, so the deal is linked to that and never to another deal (TSK-181).
  *
  * Run: tsx --test lib/__tests__/client-rows.test.ts
  */
@@ -8,7 +9,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import { clientRows } from "../crm/client-rows"
+import { clientRows, companyChoices } from "../crm/client-rows"
 
 test("two client records with one company name are two rows (neither hidden)", () => {
   const rows = clientRows([
@@ -36,6 +37,18 @@ test("departments stay separate rows; a record with no name is left out", () => 
     { id: "c", company_name: "", name: "" },
   ])
   assert.deepEqual(rows.map((r) => r.id), ["a", "b"])
+})
+
+test("the new-deal form offers each company once, as its client record when it has one", () => {
+  const rows = companyChoices([
+    { id: "opp1", company_name: "Acme ", is_opportunity: true },
+    { id: "client", company_name: "acme" },
+    { id: "opp2", company_name: "Acme", is_opportunity: true },
+    { id: "opp3", company_name: "Solo Co", is_opportunity: true },
+    { id: "person", company_name: "", name: "Dana Example" },
+    { id: "blank", company_name: " ", name: "" },
+  ])
+  assert.deepEqual(rows, [{ id: "client", name: "acme" }, { id: "person", name: "Dana Example" }, { id: "opp3", name: "Solo Co" }])
 })
 
 test("the Clients view uses it", () => {

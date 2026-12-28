@@ -168,6 +168,19 @@ test("a failed save keeps the drawer open and shows the server's error", async (
   assert.ok(!replacements.some((u) => !u.includes("openOpportunity=deal-1")), "the deep link stays")
 })
 
+test("a new deal for a client chosen in the form is sent with the link to that client (TSK-181)", async () => {
+  params = new URLSearchParams("tab=pipeline&new=opportunity")
+  backend(() => response({ success: true }))
+  const reads = globalThis.fetch
+  let sent: Record<string, unknown> | null = null
+  globalThis.fetch = async (input, options) => (options?.method === "POST" && String(input) === "/api/admin/crm/clients" ? ((sent = JSON.parse(String(options.body))), response({ success: true }, 201)) : reads(input, options))
+  await mount()
+  await act(async () => drawer.onFormChange({ ...drawer.formData, company_name: "Example Works", brand: "434 Media", linked_company_id: "client-1" }))
+  await act(async () => { await drawer.onSave() })
+  await settle()
+  assert.deepEqual([sent!["company_name"], sent!["client_id"], sent!["is_opportunity"]], ["Example Works", "client-1", true])
+})
+
 test("a follow-up card links to its exact opportunity, whatever name it is assigned to", async () => {
   process.env.ADMIN_FOUNDER_EMAIL = "founder@example.com"
   mockModule("../../lib/auth", { getSession: async () => ({ email: "me@example.com" }), isAuthorizedAdmin: () => true })
