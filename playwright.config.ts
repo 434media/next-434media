@@ -2,7 +2,7 @@ import { defineConfig, devices } from "@playwright/test"
 
 /**
  * The staging walkthrough (TSK-86): every admin area, walked as each roster role on a Vercel preview, from
- * .github/workflows/staging-walkthrough.yml. It reports; it does not block a merge.
+ * .github/workflows/staging-walkthrough.yml. A failed check turns that run red.
  *
  * Nothing is recorded that could hold a session or an address: no traces, videos, screenshots or HTML report. The
  * results go to the runner's temporary folder (e2e/walkthrough/support/env.ts), and the reporter in

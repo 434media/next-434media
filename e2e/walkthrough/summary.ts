@@ -43,11 +43,12 @@ export function renderSummary(all: Row[], heading = "Staging walkthrough", stopp
   const out = [`## ${heading}`, ""]
   if (!rows.length) {
     out.push(`No results: the run stopped before any journey${stoppedBy ? `: ${cell(stoppedBy)}` : " (see the job log)"}.`)
+    out.push("", "No page was checked. The cause can be staging itself rather than this change: re-run the walk before looking for a fault in the code.")
     return out.join("\n") + "\n"
   }
   const failed = rows.filter((r) => r.outcome === "fail")
   const passed = rows.filter((r) => r.outcome === "pass").length
-  out.push(`${passed} of ${passed + failed.length} checks passed${failed.length ? `; ${failed.length} failed` : ""}. Report only: this does not block the merge.`, "")
+  out.push(`${passed} of ${passed + failed.length} checks passed${failed.length ? `; ${failed.length} failed` : ""}.`, "")
   out.push(`| Area | ${COLUMNS.map((c) => LABEL[c]).join(" | ")} |`, `|---|${COLUMNS.map(() => "---").join("|")}|`)
   for (const area of ADMIN_AREAS) {
     const mine = rows.filter((r) => r.area === area.id)
