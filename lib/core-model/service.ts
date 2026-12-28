@@ -15,8 +15,10 @@
 //     Person never reaches the lead path, so it never reaches a sequence or broadcast. An arrival that matches a
 //     private Person by email is refused for anyone but the founder, without saying whose the address is.
 //   - clients never revert: no write moves a stage back from `customer` (lib/core-model/lifecycle.ts).
-//   - automation never edits address-book fields (name, emails, phones, title, notes, the Google record): enrichment
-//     writes to the Organization only, so only people edit a person's own details.
+//   - automation never edits a person's own details (name, emails, phones, title, notes, the Google record): enrichment
+//     writes to the Organization only, so only people edit them.
+//   - from the phone, the CRM keeps a name, emails, phones, a job title and labels, and nothing else (the founder's rule
+//     of 2026-12-28; ./address-book.ts). A Person's `notes` are typed here, never filled from the phone.
 //   - the Lookup (TSK-117; lib/core-model/lookup-mark.ts): a record carrying the `archived` mark is out of the CRM.
 //     Only setLookupMark writes the mark (NewPerson and NewOrganization leave it out, so no ordinary update, sync
 //     merge or edit can set or clear it), and nothing here brings a marked Person back: an arrival that matches one by
@@ -49,6 +51,7 @@ import type {
   Visibility,
 } from "@/types/core-model"
 import { validateActivity, type ActivityInput } from "./activity"
+import { businessDetailsOnly, type PersonalDetail } from "./address-book"
 import { laterStage } from "./assemble"
 import { consentFromSource, mergeConsent } from "./consent"
 import { isOwnDomain, normalizeEmail, organizationDomain, organizationNameKey } from "./identity"
@@ -102,6 +105,13 @@ export interface CoreStore {
    */
   mergePeopleAtomically(keepId: string, absorbId: string, plan: (keep: Person | null, absorb: Person | null) => PersonMergePlan): Promise<Person>
   /**
+   * The only write that changes a stored Activity (the founder's rule of 2026-12-28; ./contact-trim.ts): one transaction
+   * that reads the Person, merged-away ones included, and every Activity recorded on them, lets `plan` decide on those
+   * reads (it throws CoreRuleError to refuse, or returns null for nothing to do), then writes the Person's patch, the
+   * entries' redactions and one triaged history entry together. Returns the plan as written.
+   */
+  trimPersonAtomically(id: string, plan: (person: Person | null, activities: Activity[]) => PersonTrimPlan | null): Promise<PersonTrimPlan | null>
+  /**
    * The only writer of the Lookup mark (TSK-117). One transaction, on its own read: a mark is set only on a record that
    * has none, and cleared only from one that has one; a missing or merged record is refused. Refusals are
    * CoreRuleError: 404 `not_found`, 409 `merged`, `already_in_lookup`, `not_in_lookup` or `changed`.
@@ -133,6 +143,21 @@ export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: s
 export function restoredByPatch(current: { archived?: LookupMark } | null, mark: LookupMark | null, opts: LookupMarkOptions | undefined, at: string): { restored_by_run?: LookupRestoredBy } {
   return !mark && opts?.restoredByRun && current?.archived ? { restored_by_run: { run_id: opts.restoredByRun, at, mark: current.archived } } : {}
 }
+
+/** What a contact trim writes, decided by planContactTrim (./contact-trim.ts) on the transaction's own reads. */
+export interface PersonTrimPlan {
+  /** A key whose value is undefined clears the field. */
+  patch: Partial<NewPerson>
+  /** The history entries that held a personal detail, with it taken out. Only what an entry held is ever rewritten. */
+  activities: { id: string; patch: ActivityRedaction }[]
+  /** The names of what came out: never a value. */
+  removed: PersonalDetail[]
+  /** The history entry saying so. */
+  entry: ActivityInput
+}
+
+/** The parts of a stored Activity a trim may rewrite. `body: null` clears it. */
+export type ActivityRedaction = Partial<Pick<Activity, "change" | "contact">> & { body?: null }
 
 /** What a merge writes, decided by planPersonMerge on the transaction's own reads. */
 export interface PersonMergePlan {
@@ -188,7 +213,7 @@ export interface PersonArrival {
   relationship?: Relationship
   /** True only when the founder is acting: an arrival may then match (and update) a private Person. */
   allowPrivate?: boolean
-  /** The whole Google record, for a Person created from the address book. */
+  /** The Google contact, for a Person created from the address book. Kept under the rule (`businessDetailsOnly`). */
   address_book?: AddressBook
   /** The Google link, written with a new Person in the same write (the sync's import). */
   google?: GoogleLink
@@ -253,7 +278,7 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
   if (rv.relationship === "personal" && stage !== "contact") {
     throw new CoreRuleError("A lead or client is a business contact; add them as business.", 400)
   }
-  const book = input.address_book
+  const book = input.address_book && businessDetailsOnly(input.address_book)
   const person = await store.createPerson({
     name,
     emails: book ? Array.from(new Set(book.emails.map((e) => normalizeEmail(e.value)).filter(Boolean))) : email ? [email] : [],
@@ -266,7 +291,6 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
     country: input.contact.country || undefined,
     location: input.contact.location || undefined,
     ...rv,
-    notes: book?.notes || undefined,
     address_book: book,
     google: input.google,
     added_by: input.actor,
@@ -869,8 +893,10 @@ export async function promoteToBusiness(store: CoreStore, person: Person, founde
 
 // ── Edits ────────────────────────────────────────────────────────────────────────────────────────────────────
 
-/** The Person fields that come from the phone's address book. Automation (enrichment, agents) never writes them. */
+/** A Person's own details. Automation (enrichment, agents) never writes them. */
 export const ADDRESS_BOOK_PERSON_FIELDS = ["name", "emails", "phones", "title", "notes", "address_book"] as const
+/** Those the phone holds too: an edit to one is stamped, for latest edit wins. Notes are the CRM's alone. */
+const PHONE_PERSON_FIELDS = ADDRESS_BOOK_PERSON_FIELDS.filter((f) => f !== "notes")
 
 /** Null when an automated patch may be written; otherwise the fields it may not touch. */
 export function automationPatchRefusal(patch: Record<string, unknown>): string | null {
@@ -880,7 +906,7 @@ export function automationPatchRefusal(patch: Record<string, unknown>): string |
 
 /**
  * Edit a stored Person. Refuses a backward move from `customer` (clients never revert) and, for anyone but the
- * founder, any change to a private Person or to `relationship`. When `byPerson` is set and an address-book field
+ * founder, any change to a private Person or to `relationship`. When `byPerson` is set and a field the phone holds too
  * changes, the edit time is stamped for latest-edit-wins against Google.
  */
 export async function editPerson(
@@ -914,7 +940,7 @@ export async function editPerson(
   if ((next.relationship ?? current.relationship) === "personal" && (next.lifecycle_stage ?? current.lifecycle_stage) !== "contact") {
     throw new CoreRuleError("A lead or client is a business contact; make this person business first.", 400)
   }
-  if (opts.byPerson && ADDRESS_BOOK_PERSON_FIELDS.some((f) => f in patch)) next.address_book_edited_at = now()
+  if (opts.byPerson && PHONE_PERSON_FIELDS.some((f) => f in patch)) next.address_book_edited_at = now()
   return store.updatePerson(id, next)
 }
 

@@ -192,6 +192,11 @@
 /lib/google-contacts/                        @434media/founder
 /lib/__tests__/core-model-personal.test.ts   @434media/founder
 /lib/__tests__/google-contacts.test.ts       @434media/founder
+# Taking the phone's personal details out of the CRM (the founder's rule of 2026-12-28): it rewrites stored history. Its
+# route is under /app/api/admin/core/ above.
+/lib/core-model/contact-trim.ts              @434media/founder
+/lib/core-model/contact-trim-server.ts       @434media/founder
+/lib/__tests__/core-model-contact-trim.test.ts @434media/founder
 # TSK-117: the Lookup (the `archived` mark that takes a record out of every CRM view and every outreach path), the
 # company rule, and the readers that must honour the mark. The Cleanup classifiers and their runs (which decide what moves
 # out or is added, and do it, founder only); their routes are under /app/api/admin/core/ above.

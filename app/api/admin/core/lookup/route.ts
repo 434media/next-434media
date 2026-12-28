@@ -10,7 +10,10 @@ export const runtime = "nodejs"
 const LIMIT = 100
 const digits = (s: string) => s.replace(/\D/g, "")
 
-/** The phone's company field and notes, which the founder uses as notes (TSK-117): searchable, shown as the phone note. */
+/**
+ * The phone's company field and notes, which the founder uses as notes (TSK-117): searchable, shown as the phone note. Only
+ * records from before his rule of 2026-12-28 hold any; the Lookup keeps theirs, and nothing new brings one over.
+ */
 function phoneNote(p: Person): string {
   const book = p.address_book
   if (!book) return ""

@@ -11,6 +11,8 @@
 //     reopens exactly those.
 //   - Every move and restore writes a `record_edit` Activity (who, when, why, the run), triaged at once so it never
 //     reaches the inbox.
+//   - A Person comes back with business details only: what the founder's phone brought over before his rule of 2026-12-28
+//     is taken out as they leave the Lookup (./contact-trim.ts). Records that stay in the Lookup are not changed by it.
 //   - An add run (./cleanup-add-server.ts) can stop at any write and be run again, so its restore (`forAddRun`) and its
 //     undo (returnToLookup) finish what they started: what they did is on the record itself, written with the mark, and
 //     their history entry has an id of its own, so it is written once.
@@ -18,6 +20,7 @@
 import type { Affiliation, LookupEndedLink, LookupMark, LookupReason, LookupVia, Organization, Person } from "@/types/core-model"
 import { LOOKUP_REASONS, LOOKUP_VIAS } from "@/types/core-model"
 import type { ActivityInput } from "./activity"
+import { trimContact } from "./contact-trim"
 import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 import { CoreRuleError, recordOnce, type CoreStore } from "./service"
 import { canSee, effectiveVisibility, type VisibilityViewer } from "./visibility"
@@ -181,7 +184,10 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
   return mark
 }
 
-/** Restore a record from the Lookup to the CRM: the mark is cleared and the links its move ended are reopened. */
+/**
+ * Restore a record from the Lookup to the CRM: a Person's personal details from the phone are taken out, the mark is
+ * cleared and the links its move ended are reopened.
+ */
 export async function restoreFromLookup(store: CoreStore, input: LookupRestoreInput): Promise<LookupRecord> {
   if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way out of the Lookup.", 400, "bad_via")
   if (!input.actor) throw new CoreRuleError("A restore needs who made it.", 400)
@@ -193,6 +199,9 @@ export async function restoreFromLookup(store: CoreStore, input: LookupRestoreIn
   if (!mark) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
   const at = (input.now ?? (() => new Date().toISOString()))()
   if (inLookup) {
+    // While they are still out of the CRM, so no one there ever sees the details. A stop after this leaves them in the
+    // Lookup, trimmed, for the next try.
+    if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at, restoring: true })
     // Links first, then the mark. A stop in between leaves the mark, and the list of its links, for the next try; an open
     // link to a Lookup record shows nowhere. The other way round, a stop left a link ended with nothing to say so.
     for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })

@@ -303,6 +303,8 @@ const FOUNDER_ONLY = [
   "agent/skills/pin GET", "agent/skills/pin POST", "agent/step-up GET", "agent/step-up POST", "ask/send POST",
   "core/cleanup GET", "core/cleanup/[runId]/add POST", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST",
   "core/cleanup/add-plan POST", "core/cleanup/plan POST",
+  // Taking the phone's personal details out of the CRM (his rule of 2026-12-28).
+  "core/contact-trim GET", "core/contact-trim POST",
   // A brand's yearly goal is the company's (TSK-179).
   "crm/brand-goals GET", "crm/brand-goals PATCH",
   "engine/exam GET", "engine/exam POST",

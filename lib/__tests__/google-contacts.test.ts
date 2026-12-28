@@ -1,13 +1,14 @@
 /**
  * Offline. The Google Contacts sync (434-context `04 Build/434_Core_Data_Model_Spec.md`, "The Google Contacts sync:
  * one way, from the phone"; interface contract 1.5 §2), against a fake People API and the in-memory core store:
- *   1. the import mapping: the whole record, personal unless labeled Business; a business contact's company comes from
- *      a business email domain, never from the phone's company field (TSK-117's company rule), and a personal contact
- *      gets none;
+ *   1. the import mapping: the name, emails, phones, job title and labels, and nothing else (the founder's rule of
+ *      2026-12-28), personal unless labeled Business; a business contact's company comes from a business email domain,
+ *      never from the phone's company field (TSK-117's company rule), and a personal contact gets none;
  *   2. the import saves directly (nothing waits in the inbox) and hands over to the sync token;
  *   3. incremental: a new phone contact waits in the inbox as personal (business when labeled); a deletion in Google
  *      deletes nothing here; an expired token resyncs, and only contacts changed since the last pass arrive;
- *   4. latest edit wins against Google, keeping the overwritten value in the activity history;
+ *   4. latest edit wins against Google, keeping the overwritten value in the activity history; a stored copy from before
+ *      the rule never puts a personal detail there, and a note typed in the CRM is never touched;
  *   5. read only (TSK-117): the client makes two GETs and nothing else, so no call can create, change or delete a contact;
  *      an edit in the CRM stays in the CRM;
  *   6. OAuth: the read-only contacts scope alone, offline access, the broader grant from before TSK-117 flagged, and the
@@ -19,7 +20,8 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync } from "node:fs"
 import { join } from "node:path"
-import type { Person } from "../../types/core-model"
+import type { AddressBook, Person } from "../../types/core-model"
+import { normalizeAddressBook, personalDetailsIn, personFieldsFromBook } from "../core-model/address-book"
 import { fromGooglePerson, relationshipFromLabels, type GooglePerson } from "../google-contacts/mapping"
 import {
   ALLOWED,
@@ -87,6 +89,9 @@ const FULL: GooglePerson = gp("100", {
   photos: [{ url: "https://example.com/ana.jpg" }],
   organizations: [{ name: "Alamo Labs", title: "Producer", department: "Events" }],
 })
+
+/** What FULL holds that must never reach the CRM. */
+const DROPPED = ["Annie", "1 Main St", "anniversary", "https://alamolabs.example", "Sam Reyes", "AIM 2025", "Prefers text.", "ana.jpg", "Alamo Labs", "Events"]
 
 const GROUP_NAMES = new Map([
   [BUSINESS_GROUP, "Business"],
@@ -184,7 +189,7 @@ function harness(state: Partial<SyncState> = {}) {
 
 // ── 1. Mapping ──────────────────────────────────────────────────────────────────────────────────────────────────
 
-test("mapping: the whole Google record comes over under Google's meanings", () => {
+test("mapping: the name, emails, phones, job title and labels come over, and nothing else", () => {
   const m = fromGooglePerson(FULL, GROUP_NAMES)
   assert.equal(m.resource_name, "people/c100")
   assert.equal(m.etag, "etag-100-1")
@@ -192,20 +197,20 @@ test("mapping: the whole Google record comes over under Google's meanings", () =
   assert.equal(m.update_time, "2026-11-13T09:00:00Z")
   const b = m.book
   assert.deepEqual(b.name, { given: "Ana", family: "Reyes", middle: "Q", prefix: undefined, suffix: "Jr." })
-  assert.deepEqual(b.nicknames, ["Annie"])
   assert.deepEqual(b.emails, [{ value: "Ana@AlamoLabs.example", type: "work" }, { value: "ana.home@example.com", type: "home" }])
   assert.deepEqual(b.phones, [{ value: "210-555-0100", type: "mobile" }, { value: "210-555-0101", type: "Studio line" }])
-  assert.equal(b.addresses[0].city, "San Antonio")
-  assert.equal(b.addresses[0].country_code, "US")
-  assert.deepEqual(b.birthday, { year: undefined, month: 4, day: 2, text: undefined })
-  assert.deepEqual(b.events, [{ date: { year: 2015, month: 6, day: 1 }, type: "anniversary" }])
-  assert.deepEqual(b.urls, [{ value: "https://alamolabs.example", type: "work" }])
-  assert.deepEqual(b.relations, [{ person: "Sam Reyes", type: "spouse" }])
-  assert.deepEqual(b.custom_fields, [{ key: "Met at", value: "AIM 2025" }])
-  assert.equal(b.notes, "Prefers text.")
   assert.deepEqual(b.labels, ["Business"])
-  assert.equal(b.photo_url, "https://example.com/ana.jpg")
-  assert.deepEqual(b.organizations, [{ name: "Alamo Labs", title: "Producer", department: "Events" }])
+  assert.deepEqual(b.organizations, [{ title: "Producer" }])
+  assert.deepEqual(personalDetailsIn(b), [])
+  for (const dropped of DROPPED) assert.ok(!JSON.stringify(m).includes(dropped), dropped)
+})
+
+test("mapping: a contact with no name is called by its email or phone, never by its nickname or company field", () => {
+  const nameOf = (over: Partial<GooglePerson>) => personFieldsFromBook(fromGooglePerson(gp("101", { names: [], ...over }), GROUP_NAMES).book).name
+  const personal = { nicknames: [{ value: "Annie" }], organizations: [{ name: "Do not call before noon" }] }
+  assert.equal(nameOf({ ...personal, emailAddresses: [{ value: "Ana@example.com" }], phoneNumbers: [{ value: "210-555-0100" }] }), "ana@example.com")
+  assert.equal(nameOf({ ...personal, phoneNumbers: [{ value: "210-555-0100" }] }), "210-555-0100")
+  assert.equal(nameOf(personal), "")
 })
 
 test("mapping: personal unless labeled Business (any case); system groups are not labels", () => {
@@ -217,7 +222,7 @@ test("mapping: personal unless labeled Business (any case); system groups are no
 
 // ── 2. Import ───────────────────────────────────────────────────────────────────────────────────────────────────
 
-test("import: every contact is saved directly, personal unless labeled Business, with the whole record and the link", async () => {
+test("import: every contact is saved directly, personal unless labeled Business, with the link and business details only", async () => {
   const h = harness()
   const friend = gp("200", {
     names: [{ givenName: "Pat", familyName: "Friend" }],
@@ -239,18 +244,21 @@ test("import: every contact is saved directly, personal unless labeled Business,
   assert.equal(ana.consent.email.status, "none", "the address book carries no consent")
   assert.deepEqual(ana.emails, ["ana@alamolabs.example", "ana.home@example.com"], "emails stay a list")
   assert.deepEqual(ana.phones, ["210-555-0100", "210-555-0101"], "phones stay a list")
-  assert.equal(ana.address_book?.birthday?.month, 4)
+  assert.equal(ana.title, "Producer")
+  assert.equal(ana.notes, undefined, "a note on the phone is not a note in the CRM")
   assert.equal(ana.google?.etag, "etag-100-1")
   assert.equal(ana.google?.resource_name, "people/c100")
 
   const pat = h.person("people/c200")
   assert.equal(pat.relationship, "personal")
   assert.equal(pat.visibility, "private")
-  // The company rule (TSK-117): a personal contact gets no Organization, whatever the phone's company field says; the
-  // field stays in the address-book copy as the founder wrote it.
+  // The company rule (TSK-117): a personal contact gets no Organization, whatever the phone's company field says, and
+  // the field itself stays on the phone.
   assert.equal([...h.store.affs.values()].find((a) => a.person_id === pat.id), undefined)
   assert.equal([...h.store.orgs.values()].some((o) => o.name === "Sunrise Bakery"), false)
-  assert.equal(pat.address_book?.organizations[0]?.name, "Sunrise Bakery")
+  assert.deepEqual(pat.address_book?.organizations, [{ title: "Owner" }])
+  const stored = JSON.stringify([[...h.store.people.values()], [...h.store.activities.values()]])
+  for (const dropped of [...DROPPED, "Sunrise Bakery"]) assert.ok(!stored.includes(dropped), dropped)
   // A business contact's company comes from their business email domain, never the phone's company field.
   const anaAff = [...h.store.affs.values()].find((a) => a.person_id === ana.id)
   assert.equal(anaAff?.role, "works_at")
@@ -372,40 +380,126 @@ test("incremental: an expired sync token means a full resync, and only contacts 
 
 // ── 4. Latest edit wins against Google ──────────────────────────────────────────────────────────────────────────
 
+const mobile = (value: string) => [{ value, type: "mobile" }]
+
 test("latest edit wins: a phone edit made after the CRM's edit wins, and the CRM's value is kept in the activity history", async () => {
   const h = harness()
-  h.api.pages = [{ connections: [gp("700", { biographies: [{ value: "original" }] })], nextSyncToken: "s1" }]
+  h.api.pages = [{ connections: [gp("700", { phoneNumbers: mobile("210-555-0100") })], nextSyncToken: "s1" }]
   await runSync(h.deps)
   const p = h.person("people/c700")
   await h.store.updatePerson(p.id, {
-    address_book: { ...p.address_book!, notes: "CRM edit" },
-    notes: "CRM edit",
+    address_book: { ...p.address_book!, phones: mobile("210-555-0101") },
+    phones: ["210-555-0101"],
     address_book_edited_at: "2026-11-13T10:00:00Z",
   })
-  h.api.syncPages = [{ connections: [gp("700", { biographies: [{ value: "phone edit" }], updateTime: "2026-11-13T11:00:00Z", etag: "etag-700-2" })], nextSyncToken: "s2" }]
+  h.api.syncPages = [{ connections: [gp("700", { phoneNumbers: mobile("210-555-0102"), updateTime: "2026-11-13T11:00:00Z", etag: "etag-700-2" })], nextSyncToken: "s2" }]
   await runSync(h.deps)
   const after = h.person("people/c700")
-  assert.equal(after.address_book?.notes, "phone edit")
-  assert.equal(after.notes, "phone edit")
+  assert.deepEqual(after.address_book?.phones, mobile("210-555-0102"))
+  assert.deepEqual(after.phones, ["210-555-0102"])
   assert.equal(after.google?.etag, "etag-700-2")
   const history = [...h.store.activities.values()].find((a) => a.type === "address_book_change" && a.person_id === p.id)
-  assert.deepEqual(history?.change, [{ field: "notes", before: "CRM edit", after: "phone edit", winner: "google" }])
+  assert.deepEqual(history?.change, [{ field: "phones", before: mobile("210-555-0101"), after: mobile("210-555-0102"), winner: "google" }])
   assert.equal(h.store.triage.has(history!.id), true, "history does not fill the inbox")
   assert.equal(history?.visibility, "private", "a personal contact's history is private")
 })
 
 test("latest edit wins: a CRM edit made after the phone's keeps the CRM value and records the phone's", async () => {
   const h = harness()
-  h.api.pages = [{ connections: [gp("710", { biographies: [{ value: "original" }] })], nextSyncToken: "s1" }]
+  h.api.pages = [{ connections: [gp("710", { phoneNumbers: mobile("210-555-0100") })], nextSyncToken: "s1" }]
   await runSync(h.deps)
   const p = h.person("people/c710")
-  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, notes: "CRM edit" }, address_book_edited_at: "2026-11-13T12:30:00Z" })
-  h.api.syncPages = [{ connections: [gp("710", { biographies: [{ value: "phone edit" }], updateTime: "2026-11-13T11:00:00Z" })], nextSyncToken: "s2" }]
+  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, phones: mobile("210-555-0101") }, address_book_edited_at: "2026-11-13T12:30:00Z" })
+  h.api.syncPages = [{ connections: [gp("710", { phoneNumbers: mobile("210-555-0102"), updateTime: "2026-11-13T11:00:00Z" })], nextSyncToken: "s2" }]
   await runSync(h.deps)
   const after = h.person("people/c710")
-  assert.equal(after.address_book?.notes, "CRM edit")
+  assert.deepEqual(after.address_book?.phones, mobile("210-555-0101"))
   const history = [...h.store.activities.values()].find((a) => a.type === "address_book_change")
-  assert.deepEqual(history?.change, [{ field: "notes", before: "phone edit", after: "CRM edit", winner: "crm" }])
+  assert.deepEqual(history?.change, [{ field: "phones", before: mobile("210-555-0102"), after: mobile("210-555-0101"), winner: "crm" }])
+})
+
+/** Ana as the import stored her before the founder's rule of 2026-12-28: every detail, in the book and in the sync's copy. */
+const OLD_BOOK: AddressBook = normalizeAddressBook({
+  ...fromGooglePerson(FULL, GROUP_NAMES).book,
+  nicknames: ["Annie"],
+  addresses: [{ street: "1 Main St", city: "San Antonio" }],
+  birthday: { month: 4, day: 2 },
+  events: [{ date: { year: 2015, month: 6, day: 1 }, type: "anniversary" }],
+  urls: [{ value: "https://alamolabs.example" }],
+  relations: [{ person: "Sam Reyes", type: "spouse" }],
+  custom_fields: [{ key: "Met at", value: "AIM 2025" }],
+  notes: "Prefers text.",
+  photo_url: "https://example.com/ana.jpg",
+  organizations: [{ name: "Alamo Labs", title: "Producer", department: "Events" }],
+})
+
+for (const [stored, book, snapshot] of [
+  ["the book and the sync's copy", OLD_BOOK, OLD_BOOK],
+  ["the book alone", OLD_BOOK, undefined],
+  ["the sync's copy alone", undefined, OLD_BOOK],
+] as const) {
+  test(`the rule: a sync over personal details still stored in ${stored} logs none of them, and leaves the CRM's note`, async () => {
+    const h = harness()
+    h.api.pages = [{ connections: [FULL], nextSyncToken: "s1" }]
+    await runSync(h.deps)
+    const p = h.person("people/c100")
+    await h.store.updatePerson(p.id, {
+      address_book: book ?? p.address_book,
+      google: { ...p.google!, snapshot: snapshot ?? p.google!.snapshot },
+      notes: "Signed the June contract.",
+    })
+    const before = new Set(h.store.activities.keys())
+    // On the phone: a new number, a new title, and a change to nearly every detail the CRM does not hold.
+    h.api.syncPages = [{
+      connections: [{
+        ...FULL,
+        etag: "etag-100-2",
+        nicknames: [{ value: "Nita" }],
+        birthdays: [],
+        biographies: [{ value: "Changed on the phone." }],
+        phoneNumbers: [{ value: "210-555-0199", type: "mobile" }],
+        organizations: [{ name: "Another private note", title: "Director" }],
+      }],
+      nextSyncToken: "s2",
+    }]
+    await runSync(h.deps)
+    const after = h.person("people/c100")
+    assert.deepEqual(after.phones, ["210-555-0199"])
+    assert.equal(after.title, "Director")
+    assert.equal(after.notes, "Signed the June contract.")
+    const logged = [...h.store.activities.values()].filter((a) => !before.has(a.id))
+    assert.deepEqual(logged.map((a) => a.change?.map((c) => c.field)), [["phones", "organizations"]])
+    assert.deepEqual(logged[0].change?.[1], { field: "organizations", before: [{ title: "Producer" }], after: [{ title: "Director" }], winner: "google" })
+    for (const v of [...DROPPED, "Nita", "Changed on the phone.", "Another private note"]) assert.ok(!JSON.stringify(logged).includes(v), v)
+    // Nothing new from the phone is stored either; what was there before waits for the trim.
+    for (const v of ["Nita", "Changed on the phone.", "Another private note"]) assert.ok(!JSON.stringify(after).includes(v), v)
+    assert.deepEqual(personalDetailsIn(after.address_book), personalDetailsIn(book))
+    assert.deepEqual(personalDetailsIn(after.google?.snapshot), personalDetailsIn(snapshot))
+  })
+}
+
+test("the rule: a later change on the phone to nothing the CRM holds logs nothing, and leaves an edit made here", async () => {
+  const h = harness()
+  h.api.pages = [{ connections: [FULL], nextSyncToken: "s1" }]
+  await runSync(h.deps)
+  const p = h.person("people/c100")
+  // The title was edited here. The sync's copy still holds the company beside the old title, and the phone's copy no
+  // longer does: that is not a change to the title on the phone, so it must not win over the edit.
+  await h.store.updatePerson(p.id, {
+    title: "Partner",
+    address_book: { ...OLD_BOOK, organizations: [{ name: "Alamo Labs", title: "Partner", department: "Events" }] },
+    google: { ...p.google!, snapshot: OLD_BOOK },
+    address_book_edited_at: "2026-11-13T10:00:00Z",
+  })
+  const count = h.store.activities.size
+  const { metadata } = gp("100", { updateTime: "2026-11-13T11:00:00Z" })
+  h.api.syncPages = [{ connections: [{ ...FULL, metadata, etag: "etag-100-2", biographies: [], birthdays: [], relations: [] }], nextSyncToken: "s2" }]
+  await runSync(h.deps)
+  assert.equal(h.store.activities.size, count)
+  const after = h.person("people/c100")
+  assert.equal(after.google?.etag, "etag-100-2")
+  assert.equal(after.title, "Partner")
+  assert.equal(after.address_book?.organizations[0].title, "Partner")
 })
 
 // ── 5. Read only (TSK-117) ──────────────────────────────────────────────────────────────────────────────────────
@@ -493,17 +587,17 @@ test("read only: no code in the sync names a call that writes to Google, and no 
 
 test("read only: an edit in the CRM stays in the CRM, and a run only reads", async () => {
   const h = harness()
-  h.api.pages = [{ connections: [gp("800", { biographies: [{ value: "original" }] })], nextSyncToken: "s1" }]
+  h.api.pages = [{ connections: [gp("800", { phoneNumbers: mobile("210-555-0100") })], nextSyncToken: "s1" }]
   await runSync(h.deps)
   const p = h.person("people/c800")
-  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, notes: "CRM edit" }, notes: "CRM edit", address_book_edited_at: "2026-11-13T12:30:00Z" })
+  await h.store.updatePerson(p.id, { address_book: { ...p.address_book!, phones: mobile("210-555-0101") }, phones: ["210-555-0101"], address_book_edited_at: "2026-11-13T12:30:00Z" })
   // The phone changes another field: that is taken, and his edit is kept.
-  h.api.syncPages = [{ connections: [gp("800", { biographies: [{ value: "original" }], nicknames: [{ value: "Gee" }], updateTime: "2026-11-13T12:40:00Z", etag: "etag-800-2" })], nextSyncToken: "s2" }]
+  h.api.syncPages = [{ connections: [gp("800", { phoneNumbers: mobile("210-555-0100"), emailAddresses: [{ value: "gee@example.com" }], updateTime: "2026-11-13T12:40:00Z", etag: "etag-800-2" })], nextSyncToken: "s2" }]
   await runSync(h.deps)
   const after = h.person("people/c800")
-  assert.equal(after.address_book?.notes, "CRM edit")
-  assert.equal(after.notes, "CRM edit")
-  assert.deepEqual(after.address_book?.nicknames, ["Gee"])
+  assert.deepEqual(after.address_book?.phones, mobile("210-555-0101"))
+  assert.deepEqual(after.phones, ["210-555-0101"])
+  assert.deepEqual(after.emails, ["gee@example.com"])
   assert.deepEqual(h.api.calls.filter((c) => !/^list(Groups| full| sync)/.test(c)), [])
 })
 
