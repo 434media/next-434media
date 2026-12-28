@@ -45,6 +45,7 @@ export const firestoreCoreStore: CoreStore = {
   removeTriage: writes(removeTriage),
   recordMerge: writes(acts.recordMerge),
   mergePeopleAtomically: writes(people.mergePeopleAtomically),
+  trimPersonAtomically: writes(people.trimPersonAtomically),
   setLookupMark: writes((kind: "person" | "organization", id: string, mark: LookupMark | null, opts?: LookupMarkOptions) =>
     kind === "person" ? people.setPersonLookupMark(id, mark, opts) : orgs.setOrganizationLookupMark(id, mark, opts),
   ),

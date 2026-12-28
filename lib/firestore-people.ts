@@ -1,6 +1,6 @@
 import { getDb } from "./firebase-admin"
 import { CRM_COLLECTIONS } from "../types/crm-types"
-import type { CoreRole, CoreSource, LegacyRef, LifecycleStage, LookupMark, Person } from "../types/core-model"
+import type { Activity, CoreRole, CoreSource, LegacyRef, LifecycleStage, LookupMark, Person } from "../types/core-model"
 import { CORE_ROLES, CORE_SOURCES, LIFECYCLE_STAGES } from "../types/core-model"
 import { normalizeConsent } from "./core-model/consent"
 import { normalizeRelationship, normalizeVisibility } from "./core-model/visibility"
@@ -8,8 +8,9 @@ import { stageMoveRefusal } from "./core-model/lifecycle"
 import { normalizeAddressBook } from "./core-model/address-book"
 import { normalizeEmail } from "./core-model/identity"
 import { normalizeArchivedMark, normalizeRestoredBy } from "./core-model/lookup-mark"
-import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type LookupMarkOptions, type NewPerson, type PersonMergePlan } from "./core-model/service"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type LookupMarkOptions, type NewPerson, type PersonMergePlan, type PersonTrimPlan } from "./core-model/service"
 import { asStringArray, emailClaimId, stripUndefined, toIsoString } from "./core-model/firestore-util"
+import { activityFromDoc, invalidateActivities } from "./firestore-activities"
 
 // People (the core model). One Person per email: each address is claimed in `crm_person_emails` inside the same
 // transaction that writes the Person, so two arrivals can never make two People for one email.
@@ -223,4 +224,47 @@ export async function mergePeopleAtomically(
   })
   invalidatePeople()
   return (await getPerson(keepId)) as Person
+}
+
+/**
+ * Take the phone's personal details out of a Person and their history, in one transaction (the founder's rule of
+ * 2026-12-28; lib/core-model/contact-trim.ts decides). The Person, merged-away or not, and every Activity recorded on them
+ * are read, `plan` decides on those reads, then the Person's patch, the entries' redactions, and one triaged history entry
+ * are written together: a failure leaves nothing half-done, and nothing is taken out without the entry that says so. This
+ * is the only write in the CRM that changes a stored Activity.
+ */
+export async function trimPersonAtomically(
+  id: string,
+  plan: (person: Person | null, activities: Activity[]) => PersonTrimPlan | null,
+): Promise<PersonTrimPlan | null> {
+  const db = getDb()
+  const ref = db.collection(COLLECTION).doc(id)
+  const activities = db.collection(CRM_COLLECTIONS.ACTIVITIES)
+  const now = new Date().toISOString()
+  const written = await db.runTransaction(async (tx) => {
+    const [cur, theirs] = await Promise.all([tx.get(ref), tx.get(activities.where("person_id", "==", id))])
+    const person = cur.exists ? normalize(cur.id, cur.data() as FirebaseFirestore.DocumentData) : null
+    const decided = plan(person, theirs.docs.map((d) => activityFromDoc(d.id, d.data())))
+    if (!decided) return null
+    const update: Record<string, unknown> = { updated_at: now }
+    for (const [k, v] of Object.entries(decided.patch)) update[k] = v === undefined ? null : v
+    if (Object.keys(decided.patch).length) tx.update(ref, stripUndefined(update))
+    for (const a of decided.activities) tx.update(activities.doc(a.id), a.patch)
+    // The entry is history, not an arrival: triaged in the same write, so it never reaches the inbox.
+    const entry = activities.doc()
+    tx.create(entry, stripUndefined({ ...decided.entry, created_at: now }))
+    tx.create(db.collection(CRM_COLLECTIONS.ACTIVITY_TRIAGE).doc(entry.id), {
+      activity_id: entry.id,
+      decision: "save",
+      by: decided.entry.created_by ?? "",
+      at: decided.entry.occurred_at,
+      person_id: id,
+    })
+    return decided
+  })
+  if (written) {
+    invalidatePeople()
+    invalidateActivities()
+  }
+  return written
 }

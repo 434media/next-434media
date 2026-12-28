@@ -2,8 +2,8 @@
 
 // "Which company?" (TSK-117; Display Standard 3.14, Provisional): asked once, right after the founder keeps a phone
 // contact as business and the company rule found none (no work email, no card). He picks a company the CRM has, adds a
-// new one, or says no company. The phone's own company field is shown as his note and is never filled in for him: that
-// field is how the CRM once filled with companies that do not exist (lib/core-model/company-rule.ts). The contact is
+// new one, or says no company. The phone's own company field is never read or shown: he keeps private notes there
+// (lib/core-model/address-book.ts), and it is how the CRM once filled with companies that do not exist. The contact is
 // already saved when this opens, so closing it loses nothing; a company can be added later from the person's Edit.
 
 import { useEffect, useMemo, useState } from "react"
@@ -13,8 +13,6 @@ import type { Organization, Person } from "@/types/core-model"
 
 export interface CompanyQuestion {
   person: Person
-  /** What he typed in the phone's company field, if anything. */
-  phoneNote?: string
 }
 
 const SHOWN = 8
@@ -47,7 +45,7 @@ export function CompanyAsk({
 }
 
 function Ask({ question, onClose, onSaved }: { question: CompanyQuestion; onClose: () => void; onSaved: (m: string) => void }) {
-  const { person, phoneNote } = question
+  const { person } = question
   const [orgs, setOrgs] = useState<Organization[] | null>(null)
   const [query, setQuery] = useState("")
   const [picked, setPicked] = useState<Pick>(null)
@@ -121,12 +119,6 @@ function Ask({ question, onClose, onSaved }: { question: CompanyQuestion; onClos
       }
     >
       <div className="space-y-4 p-4 sm:p-5">
-        {phoneNote && (
-          <div>
-            <div className="text-[10px] font-medium uppercase tracking-wide text-neutral-400">Your note on the phone</div>
-            <p className="mt-0.5 text-sm text-neutral-800">{phoneNote}</p>
-          </div>
-        )}
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-neutral-600">Company</span>
           <input

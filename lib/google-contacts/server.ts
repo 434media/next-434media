@@ -7,7 +7,7 @@ import { listPeople, findPersonByResourceName } from "@/lib/firestore-people"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { getCoreView, invalidateCoreView } from "@/lib/core-model/read"
-import { normalizeAddressBook, personFieldsFromBook } from "@/lib/core-model/address-book"
+import { businessDetailsOnly, normalizeAddressBook, personalDetailsIn, personFieldsFromBook } from "@/lib/core-model/address-book"
 import { stripUndefined, toIsoString } from "@/lib/core-model/firestore-util"
 import type { PendingArrivals } from "@/lib/core-model/service"
 import {
@@ -142,7 +142,8 @@ function normalizeArrival(raw: FirebaseFirestore.DocumentData): PendingArrival {
     etag: String(raw.etag ?? ""),
     update_time: toIsoString(raw.update_time) || undefined,
     contact_source: raw.contact_source && typeof raw.contact_source === "object" ? raw.contact_source : undefined,
-    book: normalizeAddressBook(raw.book),
+    // One stored before the founder's rule of 2026-12-28 may hold more: it is never read back.
+    book: businessDetailsOnly(normalizeAddressBook(raw.book)),
     groups: Array.isArray(raw.groups) ? raw.groups.filter((g: unknown): g is string => typeof g === "string") : [],
     relationship: raw.relationship === "business" ? "business" : "personal",
     arrived_at: toIsoString(raw.arrived_at),
@@ -175,7 +176,6 @@ export function arrivalToActivity(a: PendingArrival): Activity {
     occurred_at: a.update_time || a.arrived_at,
     contact: contactFromBook(a.book, name),
     summary: a.relationship === "business" ? "Added on the phone, labeled Business" : "Added on the phone",
-    body: a.book.notes,
     relationship: a.relationship,
     visibility: a.relationship === "personal" ? "private" : "business",
     address_book: a.book,
@@ -189,6 +189,17 @@ export function arrivalToActivity(a: PendingArrival): Activity {
 export async function listArrivalActivities(): Promise<Activity[]> {
   const snap = await getDb().collection(ARRIVALS).get()
   return snap.docs.map((d) => arrivalToActivity(normalizeArrival(d.data())))
+}
+
+/**
+ * The waiting arrivals still stored with personal details from before the founder's rule of 2026-12-28 (nothing reads
+ * them back, normalizeArrival). `write` takes the details out. Returns how many held any.
+ */
+export async function trimStoredArrivals(write: boolean): Promise<number> {
+  const snap = await getDb().collection(ARRIVALS).get()
+  const held = snap.docs.filter((d) => personalDetailsIn(normalizeAddressBook(d.data().book)).length)
+  if (write) for (const d of held) await d.ref.update({ book: stripUndefined(businessDetailsOnly(normalizeAddressBook(d.data().book))) })
+  return held.length
 }
 
 /** Triage's hooks: link a saved Person to its Google contact, and forget the arrival on any decision. */
@@ -238,8 +249,8 @@ export const syncStateStore: SyncStateStore = {
   },
 }
 
-/** One run at a time, for at most five minutes. */
-async function withLock<T>(fn: () => Promise<T>): Promise<T | "busy"> {
+/** One run at a time, for at most five minutes. The contact trim takes it too, so no run writes back what it takes out. */
+export async function withContactsLock<T>(fn: () => Promise<T>): Promise<T | "busy"> {
   const db = getDb()
   const ref = db.collection(META).doc(LOCK)
   const token = Math.random().toString(36).slice(2)
@@ -277,7 +288,7 @@ export async function runSyncNow(budgetMs = 200_000): Promise<RunOutcome> {
   const deps = gcDeps(setup.client)
   if (!(await connectionInfo(deps))) return { state: "not_connected" }
   try {
-    const out = await withLock(async () =>
+    const out = await withContactsLock(async () =>
       runSync({
         api: peopleApi(deps),
         store: firestoreCoreStore,

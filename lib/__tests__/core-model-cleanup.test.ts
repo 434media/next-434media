@@ -5,7 +5,7 @@
  *   1b. a phone contact with no work email stays when a full name or phone number matches a record; a first name or a
  *      short number never matches;
  *   1c. spelling and middle names still match, and someone at a current client, open lead or recent customer stays, by
- *       email domain or by the phone's company note, whether or not their link to a company made from it is still open;
+ *       email domain or by a company they are linked to, never by the phone's own company text;
  *   2. two-way mail counts only both ways, inside 12 months, and never from a broadcast;
  *   3. the stage rule keeps a lead or customer, and the counts say when it is the only tie;
  *   4. organizations: own, set up, named, mailed both ways, linked to a staying person, or on a staying person's
@@ -186,17 +186,11 @@ test("1c. someone at a current client, open lead or recent customer stays", () =
   assert.equal(companyNoteKey("Co"), "")
 })
 
-test("1c. the phone's own company text keeps someone at a current client, after a move ended their link to it", () => {
-  const book = (...companies: (string | undefined)[]) => ({ address_book: { ...emptyAddressBook(), organizations: companies.map((name) => ({ name })) } })
-  const people = [
-    person("in-text", [], book(undefined, "Pim's boss, Sample Works TX")),
-    person("other-text", [], book("Unrelated")),
-    person("no-text", [], book()),
-  ]
-  const note = org("note", { name: "Pim's boss, Sample Works TX", archived: { at: OLD, by: "founder@example.test", reason: "phone-note", via: "cleanup", before: { ended_links: [] } } })
-  const plan = classifyCleanup(view(people, [note], [link("1", "in-text", "note", { active: false })]), { ...NONE, currentNames: ["SampleWorks, LLC"] }, NOW)
-  assert.deepEqual(decisionOf(plan, "in-text")?.ties, ["customer"])
-  for (const id of ["other-text", "no-text"]) assert.equal(decisionOf(plan, id)?.decision, "move", id)
+test("1c. the phone's own company text keeps no one: the CRM no longer holds it (the founder's rule of 2026-12-28)", () => {
+  // As stored before the rule and not trimmed yet: the text is still there, and is not read.
+  const people = [person("in-text", [], { address_book: { ...emptyAddressBook(), organizations: [{ name: "Pim's boss, Sample Works TX" }] } })]
+  const plan = classifyCleanup(view(people, [], []), { ...NONE, currentNames: ["SampleWorks, LLC"] }, NOW)
+  assert.equal(decisionOf(plan, "in-text")?.decision, "move")
 })
 
 test("2. two-way mail: both ways, inside 12 months, never a broadcast", () => {

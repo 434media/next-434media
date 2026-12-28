@@ -7,7 +7,8 @@ import { safeDocId, stripUndefined, toIsoString } from "./core-model/firestore-u
 import { normalizeVisibility } from "./core-model/visibility"
 
 // Activities (the core model): every touch, written once and never edited. This module exports no update and
-// no delete, on purpose. The CRM keeps the full text: `body` is stored whole. Whether an activity is triaged is
+// no delete, on purpose (the one exception, taking the phone's personal details out of old entries, is
+// lib/firestore-people.ts trimPersonAtomically). The CRM keeps the full text: `body` is stored whole. Whether an activity is triaged is
 // not a field on it: triage is its own record in `crm_activity_triage`, keyed on the activity id, which also
 // covers activities read from old collections. Merges are logged in `crm_merges`.
 
@@ -24,7 +25,7 @@ export function invalidateActivities(): void {
   triageCache = null
 }
 
-function normalize(id: string, raw: FirebaseFirestore.DocumentData): Activity {
+export function activityFromDoc(id: string, raw: FirebaseFirestore.DocumentData): Activity {
   const str = (v: unknown) => (typeof v === "string" && v ? v : undefined)
   return {
     id,
@@ -53,14 +54,14 @@ function normalize(id: string, raw: FirebaseFirestore.DocumentData): Activity {
 export async function listActivities(): Promise<Activity[]> {
   if (listCache && Date.now() - listCache.ts < CACHE_TTL) return listCache.data
   const snap = await getDb().collection(COLLECTION).get()
-  const data = snap.docs.map((d) => normalize(d.id, d.data()))
+  const data = snap.docs.map((d) => activityFromDoc(d.id, d.data()))
   listCache = { data, ts: Date.now() }
   return data
 }
 
 export async function getActivity(id: string): Promise<Activity | null> {
   const doc = await getDb().collection(COLLECTION).doc(safeDocId(id)).get()
-  return doc.exists ? normalize(doc.id, doc.data() as FirebaseFirestore.DocumentData) : null
+  return doc.exists ? activityFromDoc(doc.id, doc.data() as FirebaseFirestore.DocumentData) : null
 }
 
 /** Write-once. Validation (lib/core-model/activity.ts) runs in the service before this is called. */

@@ -178,6 +178,9 @@ jobs:
       # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
       # wins, read only (two GETs, no call that could change a contact), the read-only OAuth scope alone.
       - run: tsx --test lib/__tests__/google-contacts.test.ts
+      # Contacts keep only business details (the founder's rule of 2026-12-28): the trim of what the phone import stored
+      # before it, against an in-memory database, and its founder-only route. No value it removes is logged or returned.
+      - run: tsx --test lib/__tests__/core-model-contact-trim.test.ts
       # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
       # reaches a Lookup person (suppression untouched), the sync never re-imports or unmarks one, and the company rule:
       # a business email domain, then a card the person supplied, never a free provider or the phone's notes. A phone contact

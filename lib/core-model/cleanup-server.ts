@@ -29,6 +29,7 @@ import { CRM_COLLECTIONS } from "@/types/crm-types"
 import type { Affiliation, LookupReason, Organization, Person } from "@/types/core-model"
 import { classifyCleanup, countsLine, type CleanupCounts, type CleanupSources } from "./cleanup"
 import type { AddCounts } from "./cleanup-add"
+import { PHONE_COMPANY_NOTE } from "./contact-trim"
 import { firestoreCoreStore } from "./firestore-store"
 import { domainFromEmail, isOwnDomain } from "./identity"
 import { safeDocId } from "./firestore-util"
@@ -546,7 +547,7 @@ async function moveOne(run: CleanupRun, planned: CleanupItem, links: Map<string,
         occurred_at: now,
         contact: { name: person.name, email: person.emails[0] },
         person_id: person.id,
-        summary: "Kept as a note: the phone's company field",
+        summary: PHONE_COMPANY_NOTE,
         body: item.note,
         visibility: effectiveVisibility(person),
         created_by: actor,

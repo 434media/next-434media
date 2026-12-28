@@ -425,7 +425,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       }
       // A phone contact kept as business with no work email: ask him which company, once, now (the company rule).
       if (r.data?.companyNeeded && r.data.person) {
-        setCompanyFor({ question: { person: r.data.person, phoneNote: item.activity.contact.company }, saved })
+        setCompanyFor({ question: { person: r.data.person }, saved })
       } else setToast(saved)
     } catch (e) {
       setToast({ type: "error", message: (e as Error).message })
@@ -939,8 +939,15 @@ function Timeline({ activities }: { activities: Activity[] }) {
             <ul className="mt-2 space-y-1 text-xs text-neutral-600">
               {a.change.map((c, i) => (
                 <li key={i}>
-                  <span className="font-medium text-neutral-800">{c.field}</span>: kept {c.winner === "google" ? "the phone's" : "the CRM's"} edit; replaced{" "}
-                  <span className="font-mono">{short(c.before)}</span>
+                  <span className="font-medium text-neutral-800">{c.field}</span>
+                  {/* Both empty: a personal detail from the phone, taken out of the history (lib/core-model/contact-trim.ts). */}
+                  {(c.before ?? null) === null && (c.after ?? null) === null ? (
+                    ": removed"
+                  ) : (
+                    <>
+                      : kept {c.winner === "google" ? "the phone's" : "the CRM's"} edit; replaced <span className="font-mono">{short(c.before)}</span>
+                    </>
+                  )}
                 </li>
               ))}
             </ul>
@@ -956,23 +963,13 @@ function short(v: unknown): string {
   return t.length > 120 ? `${t.slice(0, 119)}…` : t
 }
 
-const dateText = (d?: { year?: number; month?: number; day?: number; text?: string }) =>
-  !d ? "" : d.text || [d.month, d.day, d.year].filter((x) => typeof x === "number").join("/")
-
-/** The whole Google record, under Google's meanings. Read only here; edits go through the Person's fields. */
+/** What the CRM keeps of the Google contact (lib/core-model/address-book.ts). Read only here; edits go through the Person's fields. */
 function AddressBookFields({ book }: { book: AddressBook }) {
   const rows: Array<[string, string]> = [
     ["Emails", book.emails.map((e) => (e.type ? `${e.value} (${e.type})` : e.value)).join(", ")],
     ["Phones", book.phones.map((e) => (e.type ? `${e.value} (${e.type})` : e.value)).join(", ")],
-    ["Company", book.organizations.map((o) => [o.title, o.name].filter(Boolean).join(", ")).join("; ")],
-    ["Addresses", book.addresses.map((a) => a.formatted || [a.street, a.city, a.region, a.postal_code, a.country].filter(Boolean).join(", ")).join("; ")],
-    ["Birthday", dateText(book.birthday)],
-    ["Dates", book.events.map((e) => `${e.type ?? "Date"} ${dateText(e.date)}`).join(", ")],
-    ["Websites", book.urls.map((u) => u.value).join(", ")],
-    ["Related", book.relations.map((r) => (r.type ? `${r.person} (${r.type})` : r.person)).join(", ")],
-    ["Custom", book.custom_fields.map((c) => `${c.key}: ${c.value}`).join(", ")],
+    ["Job title", book.organizations.map((o) => o.title).filter(Boolean).join("; ")],
     ["Labels", book.labels.join(", ")],
-    ["Notes", book.notes ?? ""],
   ]
   const shown = rows.filter(([, v]) => v)
   return (
@@ -1203,6 +1200,12 @@ function PersonDrawer({
               </Field>
             )}
           </dl>
+          {p.notes && (
+            <div>
+              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Notes</h3>
+              <p className="whitespace-pre-wrap break-words text-sm text-neutral-800">{p.notes}</p>
+            </div>
+          )}
           {p.address_book && <AddressBookFields book={p.address_book} />}
           <div>
             <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Organizations</h3>

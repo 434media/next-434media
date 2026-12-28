@@ -1,5 +1,12 @@
-// The address book on a Person: the whole Google Contacts record under Google's meanings (spec, "What comes over"),
-// and the one rule for two copies of it: **the latest edit wins** (founder, 2026-11-13).
+// The address book on a Person: what the CRM keeps of their Google contact, and the one rule for two copies of it: **the
+// latest edit wins** (founder, 2026-11-13).
+//
+// What it keeps is the founder's rule of 2026-12-28: "The only thing that should be in the CRM is a phone number a name
+// the company and email address", with business details that are plainly relevant. So: the name, emails, phones, job
+// title and labels (`businessDetailsOnly`). The company is the Person's linked Organization, never the phone's company
+// field, which he uses for private notes. Everything else stays on his phone. Records stored before the rule may still
+// hold more: nothing here compares, logs or returns it, a sync leaves it as it is (`keepStoredDetails`), and
+// ./contact-trim.ts takes it out.
 //
 // Who changed what is decided field by field against the snapshot, the copy as Google last held it:
 //   - changed only in the CRM     → the CRM value stays (nothing is written to the phone);
@@ -7,7 +14,7 @@
 //   - changed in both, the same   → nothing to do;
 //   - changed in both, differently→ the later edit wins: Google's update time against the CRM's edit time.
 // Whatever is overwritten is returned as a change, and the caller keeps it in the Person's activity history, so
-// nothing is lost and it can be put back. There is no conflict inbox. Labels and the photo are Google's alone.
+// nothing is lost and it can be put back. There is no conflict inbox. Labels are Google's alone.
 //
 // Pure: no Firestore, no network. Tested in lib/__tests__/core-model-personal.test.ts.
 
@@ -75,6 +82,68 @@ export function normalizeAddressBook(raw: unknown): AddressBook {
   }
 }
 
+/**
+ * The details of a Google contact the CRM does not hold. `company` and `department` are the phone's own company fields,
+ * inside `organizations`; the job title beside them is kept.
+ */
+export const PERSONAL_DETAILS = [
+  "nicknames",
+  "addresses",
+  "birthday",
+  "events",
+  "urls",
+  "relations",
+  "custom_fields",
+  "notes",
+  "photo_url",
+  "company",
+  "department",
+] as const
+export type PersonalDetail = (typeof PERSONAL_DETAILS)[number]
+
+const titlesOf = (organizations: AddressBook["organizations"]) => organizations.filter((o) => o.title).map((o) => ({ title: o.title }))
+
+/** The one rule: the part of a Google contact the CRM may hold. */
+export function businessDetailsOnly(book: AddressBook): AddressBook {
+  return {
+    ...emptyAddressBook(),
+    name: book.name,
+    emails: book.emails,
+    phones: book.phones,
+    labels: book.labels,
+    organizations: titlesOf(book.organizations),
+  }
+}
+
+/** Which details a stored book still holds that the rule leaves out, by name. Never their values. */
+export function personalDetailsIn(book: AddressBook | undefined): PersonalDetail[] {
+  if (!book) return []
+  return PERSONAL_DETAILS.filter((d) => {
+    if (d === "company") return book.organizations.some((o) => o.name)
+    if (d === "department") return book.organizations.some((o) => o.department)
+    const v = book[d]
+    return Array.isArray(v) ? v.length > 0 : Boolean(v)
+  })
+}
+
+/**
+ * `next` (already under the rule), with whatever an older stored book holds beside it left exactly as it is. A sync brings
+ * no personal detail over and takes none away: a record in the Lookup is not changed by the rule, and one in the CRM is
+ * trimmed by ./contact-trim.ts, which has to see the phone's note to tell it from one typed here, and logs what it took.
+ */
+export function keepStoredDetails(stored: AddressBook | undefined, next: AddressBook): AddressBook {
+  if (!stored || !personalDetailsIn(stored).length) return next
+  const phoneFields = stored.organizations.filter((o) => o.name || o.department).map(({ name, department }) => ({ name, department }))
+  return {
+    ...stored,
+    name: next.name,
+    emails: next.emails,
+    phones: next.phones,
+    labels: next.labels,
+    organizations: same(titlesOf(stored.organizations), next.organizations) ? stored.organizations : [...next.organizations, ...phoneFields],
+  }
+}
+
 /** A stable comparison: key order and `undefined` members never make two equal values differ. */
 function canonical(v: unknown): unknown {
   if (Array.isArray(v)) return v.map(canonical)
@@ -99,7 +168,7 @@ export interface FieldChange {
 }
 
 export interface MergeResult {
-  /** The address book the Person should now hold. */
+  /** The address book the Person should now hold, under the rule. */
   book: AddressBook
   /** Every value that was overwritten, for the activity history. */
   changes: FieldChange[]
@@ -113,6 +182,9 @@ const ms = (iso?: string) => {
 /**
  * Latest edit wins, field by field. `crmEditedAt` is when a person last edited an address-book field in the CRM;
  * `googleUpdatedAt` is Google's update time for the contact. A tie goes to Google, the copy on the phone.
+ *
+ * All three copies are put under the rule first. Otherwise a stored copy from before it, met by a trimmed one, would read
+ * as every personal detail deleted on the phone, and the old values would be written to the history.
  */
 export function mergeLatestEditWins(input: {
   crm: AddressBook
@@ -121,8 +193,10 @@ export function mergeLatestEditWins(input: {
   crmEditedAt?: string
   googleUpdatedAt?: string
 }): MergeResult {
-  const { crm, snapshot, google } = input
-  const book: AddressBook = { ...crm, labels: google.labels, photo_url: google.photo_url }
+  const crm = businessDetailsOnly(input.crm)
+  const snapshot = businessDetailsOnly(input.snapshot)
+  const google = businessDetailsOnly(input.google)
+  const book: AddressBook = { ...crm, labels: google.labels }
   const changes: FieldChange[] = []
   const googleLater = ms(input.googleUpdatedAt) >= ms(input.crmEditedAt)
   const set = <F extends AddressBookField>(f: F, v: AddressBook[F]) => {
@@ -154,32 +228,26 @@ export function bookDisplayName(book: AddressBook): string {
 }
 
 /**
- * The Person's own fields as the address book gives them: the name, emails and phones as lists, the notes, and the
- * first title. Company and title also become an Affiliation (lib/google-contacts/sync.ts).
+ * The Person's own fields as the address book gives them: the name, emails and phones as lists, and the job title. Never
+ * the notes: a Person's `notes` are typed in the CRM. A contact saved with no name is called by its email or phone; its
+ * nickname and company field are not the CRM's to show.
  */
-export function personFieldsFromBook(book: AddressBook): Pick<Person, "name" | "emails" | "phones" | "notes" | "title"> {
+export function personFieldsFromBook(book: AddressBook): Pick<Person, "name" | "emails" | "phones" | "title"> {
   return {
-    name:
-      bookDisplayName(book) ||
-      book.nicknames[0] ||
-      normalizeEmail(book.emails[0]?.value) ||
-      book.organizations[0]?.name ||
-      book.phones[0]?.value ||
-      "",
+    name: bookDisplayName(book) || normalizeEmail(book.emails[0]?.value) || book.phones[0]?.value || "",
     emails: Array.from(new Set(book.emails.map((e) => normalizeEmail(e.value)).filter(Boolean))),
     phones: book.phones.map((p) => p.value),
-    notes: book.notes,
-    title: book.organizations[0]?.title,
+    title: book.organizations.find((o) => o.title)?.title,
   }
 }
 
 /**
  * Apply a person's edit in the CRM to the Person's address book, so the next change on the phone is merged against it.
- * Only the fields the Person form edits: name, emails, phones, notes and title. An email or phone that is kept keeps its Google type.
+ * Only the fields both sides hold: name, emails, phones and title. An email or phone that is kept keeps its Google type.
  */
 export function applyPersonEditToBook(
   book: AddressBook,
-  patch: Partial<Pick<Person, "name" | "emails" | "phones" | "notes" | "title">>,
+  patch: Partial<Pick<Person, "name" | "emails" | "phones" | "title">>,
 ): AddressBook {
   const next: AddressBook = { ...book }
   if (patch.name !== undefined && patch.name !== bookDisplayName(book)) {
@@ -194,7 +262,6 @@ export function applyPersonEditToBook(
     const typeOf = new Map(book.phones.map((p) => [p.value, p.type]))
     next.phones = patch.phones.map((value) => ({ value, type: typeOf.get(value) }))
   }
-  if ("notes" in patch) next.notes = patch.notes || undefined
   if ("title" in patch) {
     const [first, ...rest] = book.organizations
     next.organizations = [{ ...(first ?? {}), title: patch.title || undefined }, ...rest]

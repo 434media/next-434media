@@ -4,7 +4,7 @@ import type { Activity, Affiliation, LookupMark, MergeRecord, Organization, Pers
 import type { ActivityInput } from "../../core-model/activity"
 import { normalizeEmail, organizationNameKey } from "../../core-model/identity"
 import { stageMoveRefusal } from "../../core-model/lifecycle"
-import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type CoreStore, type LeadPath, type LookupMarkOptions, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan } from "../../core-model/service"
+import { CoreRuleError, DuplicateError, lookupMarkRefusal, restoredByPatch, type CoreStore, type LeadPath, type LookupMarkOptions, type NewAffiliation, type NewOrganization, type NewPerson, type PersonMergePlan, type PersonTrimPlan } from "../../core-model/service"
 
 export const AT = "2026-11-13T15:00:00.000Z"
 
@@ -142,6 +142,21 @@ export class MemoryStore implements CoreStore {
     for (const e of kept.emails) this.emailIndex.set(e, keepId)
     this.merges.push(decided.record)
     return kept
+  }
+  /** As the Firestore store: the plan runs on the current reads and every write lands, or none does. */
+  async trimPersonAtomically(id: string, plan: (person: Person | null, activities: Activity[]) => PersonTrimPlan | null) {
+    const decided = plan(this.people.get(id) ?? null, [...this.activities.values()].filter((a) => a.person_id === id))
+    if (!decided) return null
+    this.writes++
+    if (Object.keys(decided.patch).length) this.people.set(id, { ...(this.people.get(id) as Person), ...decided.patch, updated_at: AT })
+    for (const { id: activityId, patch } of decided.activities) {
+      const { body, ...rest } = patch
+      this.activities.set(activityId, { ...(this.activities.get(activityId) as Activity), ...rest, ...(body === null ? { body: undefined } : {}) })
+    }
+    const entry: Activity = { ...decided.entry, id: this.id("act"), triaged: false, created_at: AT }
+    this.activities.set(entry.id, entry)
+    this.triage.set(entry.id, { id: entry.id, decision: "save", by: decided.entry.created_by ?? "", at: decided.entry.occurred_at, person_id: id })
+    return decided
   }
   /** As the Firestore store: checked on the current read, then written; nothing else is touched. */
   async setLookupMark(kind: "person" | "organization", id: string, mark: LookupMark | null, opts?: LookupMarkOptions) {

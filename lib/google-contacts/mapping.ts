@@ -1,15 +1,19 @@
 // Google People API person → the Person's address book (lib/core-model/address-book.ts). Pure.
 //
-// Field names follow https://developers.google.com/people/api/rest/v1/people (read 2026-11-13). Everything Google
-// holds comes over under its own meaning: names, nicknames, emails and phones as lists, addresses, birthday, events,
-// websites, relations, custom fields (userDefined), notes (biographies), labels (contact group memberships), the photo
-// and the organizations (company and title, which also become an Affiliation).
+// Field names follow https://developers.google.com/people/api/rest/v1/people (read 2026-11-13). What comes over is the
+// name, emails and phones as lists, the job title and the labels (contact group memberships), and nothing else: birthdays,
+// addresses, relations, notes, the company field and the rest stay on the phone (the founder's rule of 2026-12-28,
+// `businessDetailsOnly` in lib/core-model/address-book.ts).
 
 import type { ActivityContact, AddressBook, Relationship } from "@/types/core-model"
-import { emptyAddressBook, normalizeAddressBook } from "@/lib/core-model/address-book"
+import { businessDetailsOnly, emptyAddressBook, normalizeAddressBook } from "@/lib/core-model/address-book"
 import { normalizeEmail } from "@/lib/core-model/identity"
 
-/** Every field read on a list or get. */
+/**
+ * Every field asked for on a list. It still names fields that are dropped on arrival, on purpose: with a sync token, "all
+ * other request parameters must match the first call" (people.connections.list, read 2026-12-28), so a shorter list would
+ * stop the running sync. What is dropped is never stored or logged.
+ */
 export const PERSON_FIELDS = [
   "names",
   "nicknames",
@@ -63,7 +67,7 @@ function contactSource(p: GooglePerson) {
 }
 
 /**
- * A People API person as the address book. `groupNames` maps contact group resource names to their names, so
+ * A People API person as the address book, under the rule. `groupNames` maps contact group resource names to their names, so
  * labels carry the name the founder sees ("Business"), not an id.
  */
 export function fromGooglePerson(p: GooglePerson, groupNames: ReadonlyMap<string, string>): MappedContact {
@@ -72,34 +76,12 @@ export function fromGooglePerson(p: GooglePerson, groupNames: ReadonlyMap<string
     .map((m) => s((m.contactGroupMembership as Obj | undefined)?.contactGroupResourceName))
     .filter((g): g is string => Boolean(g))
   const name = arr(p.names)[0] ?? {}
-  const bday = arr(p.birthdays)[0]
-  const bio = arr(p.biographies)[0]
   const book = normalizeAddressBook({
     name: { given: name.givenName, family: name.familyName, middle: name.middleName, prefix: name.honorificPrefix, suffix: name.honorificSuffix },
-    nicknames: arr(p.nicknames).map((n) => n.value),
     emails: arr(p.emailAddresses).map((e) => ({ value: e.value, type: typeOf(e) })),
     phones: arr(p.phoneNumbers).map((e) => ({ value: e.value, type: typeOf(e) })),
-    addresses: arr(p.addresses).map((a) => ({
-      formatted: a.formattedValue,
-      street: a.streetAddress,
-      extended: a.extendedAddress,
-      po_box: a.poBox,
-      city: a.city,
-      region: a.region,
-      postal_code: a.postalCode,
-      country: a.country,
-      country_code: a.countryCode,
-      type: typeOf(a),
-    })),
-    birthday: bday ? { ...((bday.date as Obj | undefined) ?? {}), text: bday.text } : undefined,
-    events: arr(p.events).map((e) => ({ date: e.date, type: typeOf(e) })),
-    urls: arr(p.urls).map((u) => ({ value: u.value, type: typeOf(u) })),
-    relations: arr(p.relations).map((r) => ({ person: r.person, type: typeOf(r) })),
-    custom_fields: arr(p.userDefined).map((u) => ({ key: u.key, value: u.value })),
-    notes: bio?.value,
     labels: groups.map((g) => groupNames.get(g)).filter(Boolean),
-    photo_url: arr(p.photos).find((ph) => !ph.default)?.url,
-    organizations: arr(p.organizations).map((o) => ({ name: o.name, title: o.title, department: o.department })),
+    organizations: arr(p.organizations).map((o) => ({ title: o.title })),
   })
   // A name that only exists unstructured ("Mom") is kept as the given name, so it is not lost.
   if (!book.name.given && !book.name.family && s(name.unstructuredName)) book.name.given = s(name.unstructuredName)
@@ -109,7 +91,7 @@ export function fromGooglePerson(p: GooglePerson, groupNames: ReadonlyMap<string
     update_time: s(src?.updateTime),
     contact_source: src?.id ? { id: String(src.id), etag: String(src.etag ?? "") } : undefined,
     deleted: p.metadata?.deleted === true,
-    book: p.metadata?.deleted ? emptyAddressBook() : book,
+    book: p.metadata?.deleted ? emptyAddressBook() : businessDetailsOnly(book),
     groups,
   }
 }
@@ -119,14 +101,12 @@ export function relationshipFromLabels(labels: string[]): Relationship {
   return labels.some((l) => l.trim().toLowerCase() === BUSINESS_LABEL.toLowerCase()) ? "business" : "personal"
 }
 
-/** Who an arrival is, as the inbox and the matching rules read it. */
+/** Who an arrival is, as the inbox and the matching rules read it. No company: the phone's own field never names one. */
 export function contactFromBook(book: AddressBook, displayName: string): ActivityContact {
-  const org = book.organizations[0]
   return {
     name: displayName || undefined,
     email: normalizeEmail(book.emails[0]?.value) || undefined,
     phone: book.phones[0]?.value,
-    company: org?.name,
-    title: org?.title,
+    title: book.organizations.find((o) => o.title)?.title,
   }
 }

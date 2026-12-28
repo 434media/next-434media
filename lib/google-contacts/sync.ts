@@ -11,13 +11,17 @@
 //      An expired token means a full listing; only contacts changed since the last sync arrive from it, so a
 //      dismissed contact comes back only if it was edited on the phone.
 //
+// What comes over is the name, emails, phones, job title and labels, and nothing else (the founder's rule of 2026-12-28;
+// lib/core-model/address-book.ts). fromGooglePerson drops the rest before this module sees it, so nothing here can store,
+// compare or log it. A record from before the rule keeps what it already holds until a person trims it
+// (lib/core-model/contact-trim.ts), and a Person's `notes` are theirs from the CRM: no run writes them.
+//
 // The Lookup and the company rule (TSK-117):
 //   - a Person in the Lookup (lib/core-model/lookup-mark.ts) stays in every index a run builds (`all()` includes them),
 //     so a contact that matches one by email or link is linked to it, never imported again as a new Person, and the
 //     run never clears the mark: no patch here carries `archived` (NewPerson leaves it out).
 //   - the phone's company field never makes an Organization (lib/core-model/company-rule.ts). The import takes a
-//     business contact's company from a business email domain only; a change to the field on the phone updates the
-//     job title and the address-book copy, nothing else.
+//     business contact's company from a business email domain only; a change to the field on the phone changes nothing.
 //
 // Every dependency is injected (lib/google-contacts/server.ts wires Firestore and the People API), so the rules are
 // tested offline in lib/__tests__/google-contacts.test.ts and lib/__tests__/core-model-lookup.test.ts.
@@ -26,6 +30,7 @@ import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import type { GoogleLink, Person, Relationship } from "@/types/core-model"
 import {
   emptyAddressBook,
+  keepStoredDetails,
   mergeLatestEditWins,
   personFieldsFromBook,
   type FieldChange,
@@ -325,13 +330,16 @@ async function mergeIntoPerson(deps: SyncDeps, person: Person, m: MappedContact,
   // Unchanged since the last read (same etag, nothing to merge): no write. A page read again after a cut-off run
   // costs a lookup per contact, not a write.
   if (g.etag === m.etag && !r.changes.length && !g.deleted_at) return person
-  const patch: Partial<NewPerson> = { address_book: r.book, google: linkOf(m, deps.now()) }
+  const link = linkOf(m, deps.now())
+  const patch: Partial<NewPerson> = {
+    address_book: keepStoredDetails(person.address_book, r.book),
+    google: { ...link, snapshot: keepStoredDetails(g.snapshot, link.snapshot) },
+  }
   const googleWon = r.changes.filter((c) => c.winner === "google").map((c) => c.field)
   if (googleWon.length) {
     const f = personFieldsFromBook(r.book)
     if (googleWon.includes("name") && f.name) patch.name = f.name
     if (googleWon.includes("phones")) patch.phones = f.phones
-    if (googleWon.includes("notes")) patch.notes = f.notes
     if (googleWon.includes("organizations")) patch.title = f.title
     if (googleWon.includes("emails")) patch.emails = Array.from(new Set([...person.emails, ...f.emails]))
   }
@@ -344,8 +352,6 @@ async function mergeIntoPerson(deps: SyncDeps, person: Person, m: MappedContact,
     const { emails: _e, ...rest } = patch
     updated = await deps.store.updatePerson(person.id, rest)
   }
-  // The phone's company field is the founder's note, never a company (the company rule): a change to it updates the
-  // title and the address-book copy above, and makes no Organization or link.
   if (r.changes.length) {
     const winners = new Set(r.changes.map((c) => c.winner))
     const who = winners.size === 2 ? "phone and CRM" : winners.has("google") ? "phone" : "CRM"

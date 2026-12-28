@@ -51,17 +51,20 @@ export interface AddressBookDate {
 }
 
 /**
- * The whole Google Contacts record, under Google's own meanings, so nothing is lost or renamed (spec, "What comes
- * over"). The CRM's own fields (stage, roles, relationship, visibility, consent) sit on the Person beside it. The
- * phone's company field is kept here as Google holds it, as a note: it never makes an Organization (TSK-117, the
- * founder's company rule in lib/core-model/company-rule.ts).
+ * A Google contact, under Google's own meanings. The CRM keeps the name, emails, phones, job title and labels, and
+ * nothing else (the founder's rule of 2026-12-28; `businessDetailsOnly` in lib/core-model/address-book.ts). The fields
+ * marked "not kept" are empty on everything written since: a record in the Lookup, or one not trimmed yet
+ * (lib/core-model/contact-trim.ts), may still hold them from before. The CRM's own fields (stage, roles, relationship,
+ * visibility, consent) sit on the Person beside it.
  */
 export interface AddressBook {
   name: { given?: string; family?: string; middle?: string; prefix?: string; suffix?: string }
+  /** Not kept. */
   nicknames: string[]
   /** Emails and phones stay lists, as in Google, with Google's type ("home", "work", a custom label). */
   emails: Array<{ value: string; type?: string }>
   phones: Array<{ value: string; type?: string }>
+  /** Not kept. */
   addresses: Array<{
     formatted?: string
     street?: string
@@ -74,37 +77,29 @@ export interface AddressBook {
     country_code?: string
     type?: string
   }>
+  /** Not kept. */
   birthday?: AddressBookDate & { text?: string }
+  /** Not kept. */
   events: Array<{ date: AddressBookDate; type?: string }>
+  /** Not kept. */
   urls: Array<{ value: string; type?: string }>
+  /** Not kept. */
   relations: Array<{ person: string; type?: string }>
+  /** Not kept. */
   custom_fields: Array<{ key: string; value: string }>
-  /** Google's "Notes" (biographies). */
+  /** Google's "Notes" (biographies). Not kept, and never a Person's own `notes`. */
   notes?: string
   /** Contact group names, read from Google; the "Business" label decides `relationship` on arrival. */
   labels: string[]
-  /** Read only: Google's photo URL. Never written back. */
+  /** Not kept. */
   photo_url?: string
-  /** Company and title as Google holds them. The founder uses the company field for notes, so it is shown as the phone's
-   *  note and never makes an Organization; the job title fills the Person's `title`. */
+  /** The job title, which fills the Person's `title`. `name` and `department` are not kept: the founder uses the phone's
+   *  company field for private notes, so it never makes an Organization either (lib/core-model/company-rule.ts). */
   organizations: Array<{ name?: string; title?: string; department?: string }>
 }
 
-/** The address-book fields a person may edit in the CRM, merged with the phone's by latest edit wins. Labels and the photo are Google's alone. */
-export const ADDRESS_BOOK_FIELDS = [
-  "name",
-  "nicknames",
-  "emails",
-  "phones",
-  "addresses",
-  "birthday",
-  "events",
-  "urls",
-  "relations",
-  "custom_fields",
-  "notes",
-  "organizations",
-] as const
+/** The address-book fields the CRM and the phone both hold, merged by latest edit wins (`organizations`: the job title). Labels are Google's alone. */
+export const ADDRESS_BOOK_FIELDS = ["name", "emails", "phones", "organizations"] as const
 export type AddressBookField = (typeof ADDRESS_BOOK_FIELDS)[number]
 
 /** The link to the founder's Google contact. */
@@ -235,9 +230,10 @@ export interface Person {
   visibility: Visibility
   /** `personal` is the founder's own contact and is always `private`. Missing reads as `business`. */
   relationship: Relationship
+  /** Typed in the CRM. A note on the phone never fills it (the founder's rule of 2026-12-28). */
   notes?: string
   added_by?: string
-  /** The full Google Contacts record, for a Person synced with the founder's address book. */
+  /** What the CRM keeps of the Google contact, for a Person synced with the founder's address book. */
   address_book?: AddressBook
   /** When a person last edited an address-book field in the CRM (latest edit wins against Google's time). */
   address_book_edited_at?: string
@@ -485,7 +481,7 @@ export interface Activity {
   visibility?: Visibility
   /** The relationship an arrival is proposed with: a phone arrival is `personal`, a "Business"-labeled one `business`. */
   relationship?: Relationship
-  /** Read time only: the whole Google record of an address-book arrival still waiting in the inbox. Never stored. */
+  /** Read time only: what the CRM would keep of an address-book arrival still waiting in the inbox. Never stored. */
   address_book?: AddressBook
   /** For an address-book change: the values before and after, by field. */
   change?: { field: string; before: unknown; after: unknown; winner: "crm" | "google" }[]

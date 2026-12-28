@@ -7,8 +7,9 @@
 //   - The rules hold for every path: a cold Person's source, country and location are locked; a client never reverts;
 //     only the founder changes personal/business; a private (personal) record is the founder's alone; only full
 //     admins restrict. Emails are claimed one Person per address.
-//   - A Google-linked Person's address-book fields (name, emails, phones, notes, title) are applied to its address
-//     book and stamped, so a later change on the phone is merged by latest edit wins. Nothing is written to the phone.
+//   - A Google-linked Person's address-book fields (name, emails, phones, title) are applied to its address book and
+//     stamped, so a later change on the phone is merged by latest edit wins. Nothing is written to the phone. Notes are
+//     the CRM's alone, so the phone never overwrites one.
 //   - Every edit is written as a `record_edit` Activity with each field before and after, triaged at once so it never
 //     reaches the inbox, and carrying the record's visibility.
 
@@ -86,7 +87,7 @@ export interface OrganizationEdit {
   location?: string
 }
 
-const ADDRESS_BOOK_EDITABLE = ["name", "emails", "phones", "notes", "title"] as const
+const ADDRESS_BOOK_EDITABLE = ["name", "emails", "phones", "title"] as const
 const RUBRIC_FIELDS = ["name", "industry", "location"] as const
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null)
