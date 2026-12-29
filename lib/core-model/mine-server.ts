@@ -4,9 +4,12 @@
 
 import { assignedTaskRows, type AssignedTaskRow } from "./waiting"
 
-const READ_LIMIT = 500
-
-/** The viewer's open tasks, by their roster name and their email. Empty before the unified-tasks migration. */
+/**
+ * The viewer's open tasks, by their roster name and their email. Empty before the unified-tasks migration.
+ *
+ * The read has no limit, so no open row is ever left off (TSK-188). It had one of 500 that counted closed rows too: the
+ * store filters by who a row belongs to, and which rows are open is worked out after the read.
+ */
 /** `viewer.founder` decides whether a private Person named as a next owner is shown by name (lib/next-owner.ts). */
 export async function readAssignedTasks(email: string, now = new Date(), viewer: { founder?: boolean } = {}): Promise<{ assignee: string | null; tasks: AssignedTaskRow[] }> {
   const [{ getDb }, { readRosterEntry }, { isTaskMigrationCompleted }, { toIso }] = await Promise.all([
@@ -20,7 +23,7 @@ export async function readAssignedTasks(email: string, now = new Date(), viewer:
   const name = typeof roster?.record.name === "string" ? roster.record.name.trim() : ""
   // Tasks store the assignee's roster name as written; a few older ones hold the email. Both, as stored.
   const keys = [...new Set([name, email, email.toLowerCase()].filter(Boolean))]
-  const snap = await getDb().collection("crm_tasks").where("assigned_to", "in", keys).limit(READ_LIMIT).get()
+  const snap = await getDb().collection("crm_tasks").where("assigned_to", "in", keys).get()
   const docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown>, createdAt: toIso(d.data().created_at) }))
   const today = now.toLocaleDateString("en-CA", { timeZone: "America/Chicago" })
   return { assignee: name || null, tasks: assignedTaskRows(docs, { name, email }, new Set(), today, { founder: viewer.founder === true }) }

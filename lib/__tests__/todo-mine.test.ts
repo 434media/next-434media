@@ -5,6 +5,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { installMemoryFirestore } from "./helpers/memory-firestore"
 import { assignedTaskRows, mineTaskRows } from "../core-model/waiting"
 import { defaultAssigneeFilter, isAssignedTo } from "../task-default-filter"
 import { plainServerError, responseError } from "../server-error"
@@ -155,6 +156,21 @@ test("matches primary and secondary assignees exactly, as the board's filter doe
   assert.ok(isAssignedTo({ assigned_to: "Founder" }, "Founder"))
   assert.ok(isAssignedTo({ secondary_assigned_to: "Ana" }, "Ana"))
   assert.ok(!isAssignedTo({ assigned_to: "founder" }, "Founder"))
+})
+
+test("no open row is left off however many closed ones there are, by name or by email, with any status or none (TSK-188)", async () => {
+  const db = installMemoryFirestore(require).reset()
+  db.docs.set("crm_meta/task_migration", { completed: true })
+  db.docs.set("crm_team_members/m1", { ...POLI, isActive: true })
+  // Closed rows come first in the store, more of them than any limit the read has had.
+  for (let i = 0; i < 2500; i++) db.docs.set(`crm_tasks/a${String(i).padStart(5, "0")}`, { title: "Done", assigned_to: POLI.name, status: "completed" })
+  const open = { byName: { assigned_to: POLI.name, status: "to_do" }, byEmail: { assigned_to: POLI.email, status: "blocked" }, noStatus: { assigned_to: POLI.name } }
+  for (const [id, data] of Object.entries(open)) db.docs.set(`crm_tasks/z-${id}`, { title: id, ...data })
+  db.docs.set("crm_tasks/z-other", { title: "Someone else's", assigned_to: "Ana Example", status: "to_do" })
+  const { readAssignedTasks } = require("../core-model/mine-server") as typeof import("../core-model/mine-server")
+  const mine = await readAssignedTasks(POLI.email, new Date("2026-12-08T18:00:00Z"))
+  assert.equal(mine.assignee, POLI.name)
+  assert.deepEqual(mine.tasks.map((t) => t.title).sort(), ["byEmail", "byName", "noStatus"])
 })
 
 test("the server's refusal reads as plain words", () => {

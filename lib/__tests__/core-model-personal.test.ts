@@ -204,6 +204,33 @@ test("visibility: a stored company whose visibility cannot be read is read as pr
   }
 })
 
+test("visibility: adding a company on a private one's website is refused without naming the one already there (TSK-176)", async () => {
+  const { store, bakery, supply } = await crmWithPrivateCompany()
+  at.store = store
+  at.session = SIGNED_IN.staff
+  const { POST } = await import("../../app/api/admin/core/organizations/route")
+  const add = async (domain: string) => {
+    const res = await POST(new NextRequest("http://localhost/api/admin/core/organizations", { method: "POST", body: JSON.stringify({ name: "Corner Shop", domain }) }))
+    return { status: res.status, body: (await res.json()) as Record<string, unknown> }
+  }
+  const before = store.writes
+  const onPrivate = await add("bakery.test")
+  assert.equal(onPrivate.status, 409)
+  assert.deepEqual(Object.keys(onPrivate.body), ["error"])
+  assert.doesNotMatch(JSON.stringify(onPrivate.body), new RegExp(`${bakery.id}|${bakery.name}`))
+  // A company they may see gets the same answer, so the two cannot be told apart.
+  assert.deepEqual(await add(supply.domain as string), onPrivate)
+  assert.equal(store.writes, before, "nothing is saved")
+  assert.equal((await add("corner.test")).status, 201)
+
+  // Every other route answers a duplicate through the same function; the real messages name the website or address asked for.
+  const { coreErrorResponse } = await import("../core-model/route-helpers")
+  const { DuplicateError } = await import("../core-model/service")
+  assert.deepEqual(await coreErrorResponse("x", new DuplicateError("friend@example.com already belongs to a person.", "p-hidden")).json(), {
+    error: "friend@example.com already belongs to a person.",
+  })
+})
+
 test("visibility: the read filter removes private people with their links and activities, and private phone arrivals", async () => {
   const store = new MemoryStore()
   const friend = await personalPerson(store)

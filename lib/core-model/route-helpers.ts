@@ -18,10 +18,13 @@ export async function viewerOf(session: User): Promise<Viewer> {
   }
 }
 
-/** 400/404/409/502 for a broken rule, 409 with the existing id for a duplicate, 500 for anything else. */
+/**
+ * 400/404/409/502 for a broken rule, 409 for a duplicate, 500 for anything else. A duplicate's answer never names the
+ * record that is already there, by id or by name: it can be one the caller may not see (TSK-176).
+ */
 export function coreErrorResponse(label: string, err: unknown) {
   if (err instanceof DuplicateError) {
-    return NextResponse.json({ error: err.message, existing_id: err.existingId }, { status: 409 })
+    return NextResponse.json({ error: err.message }, { status: 409 })
   }
   if (err instanceof CoreRuleError) {
     if (err.status === 502) console.error(`[${label}]`, err.message)

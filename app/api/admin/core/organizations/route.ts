@@ -34,8 +34,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-// POST /api/admin/core/organizations — add one by hand. One per domain: a held domain returns 409 with the
-// existing id. Scored on arrival with the shared rubric.
+// POST /api/admin/core/organizations — add one by hand. One per domain: a held domain returns 409. Scored on arrival with the shared rubric.
 export async function POST(request: NextRequest) {
   const auth = await requireAdmin()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
