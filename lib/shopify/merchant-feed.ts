@@ -9,8 +9,8 @@
  * page turns `?variant=<id>` into the site's own option selection (lib/shopify-storefront-redirects.ts) and keeps the
  * listing's tracking parameters (`LISTING_PARAMS`).
  *
- * The Shopify app submits no weight, and the shipping rates go by weight, so Google showed the highest one ($31.15 on a
- * $39.99 shirt, 2026-12-22; TSK-95). `shipping_weight` gives it the variant's own.
+ * The Shopify app submits no weight, and the shipping rates go by weight, so Google showed the highest one on a
+ * shirt that ships at the lowest (2026-12-22; TSK-95). `shipping_weight` gives it the variant's own.
  *
  * Only `id`, `link` and `shipping_weight` are sent: a supplemental source changes nothing it does not name, and a blank
  * cell changes nothing either.
