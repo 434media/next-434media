@@ -15,6 +15,7 @@ import {
   welcomeOnConfirmEmail,
   welcomesOnConfirm,
 } from "../mailchimp-webhook"
+import { SendRefused } from "../send-refusal"
 import { claimThenSendWelcome, type WelcomeClaimDeps } from "../welcome-claim"
 
 const AUD = "aud123"
@@ -170,7 +171,7 @@ test("M2: a confirmed member gets its pending 434media.com welcomes; a pending o
 })
 
 /** An in-memory ledger with create-if-absent, as the Firestore transaction behaves. */
-function ledgerDeps(sendResult: () => Promise<{ id?: string; error?: unknown }>, suppressed = false) {
+function ledgerDeps(sendResult: () => Promise<{ id?: string }>, suppressed = false) {
   const rows = new Map<string, string>()
   let sends = 0
   const deps: WelcomeClaimDeps = {
@@ -197,13 +198,14 @@ test("M2: two welcomes at once for one address send once", async () => {
   assert.equal(l.rows.get("welcome:sdoh__fan@example.com"), "msg_1")
 })
 
-test("M2: a refused or thrown send gives the claim back; a suppressed address is never claimed", async () => {
-  const refused = ledgerDeps(async () => ({ error: { name: "validation_error" } }))
+test("M2: a refused send gives the claim back, one with no clear answer keeps it; a suppressed address is never claimed", async () => {
+  const refused = ledgerDeps(async () => { throw new SendRefused("validation_error") })
   assert.equal(await claimThenSendWelcome("welcome:sdoh", "fan@example.com", refused.deps), "failed")
   assert.equal(refused.rows.size, 0)
   const thrown = ledgerDeps(async () => { throw new Error("network") })
   await assert.rejects(claimThenSendWelcome("welcome:sdoh", "fan@example.com", thrown.deps), /network/)
-  assert.equal(thrown.rows.size, 0)
+  assert.equal(await claimThenSendWelcome("welcome:sdoh", "fan@example.com", thrown.deps), "already_sent")
+  assert.equal(thrown.sends(), 1)
   const suppressed = ledgerDeps(async () => ({ id: "x" }), true)
   assert.equal(await claimThenSendWelcome("welcome:sdoh", "fan@example.com", suppressed.deps), "suppressed")
   assert.equal(suppressed.sends(), 0)

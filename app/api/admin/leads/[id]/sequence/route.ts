@@ -4,8 +4,8 @@ import { generateGatewayText, GATEWAY_TEXT_MODELS } from "@/lib/ai-gateway-text"
 import { buildLeadOutreachPrompt, buildTemplateFillPrompt } from "@/lib/lead-prompt"
 import { getSequenceTemplates } from "@/lib/outreach-templates"
 import { getLeadById, appendLeadActivity, updateLeadSequenceTx } from "@/lib/firestore-leads"
-import { decideControl, decideEnrol, type ControlDecision, type EnrolDecision } from "@/lib/outreach-claim"
-import { runSequenceStep } from "@/lib/outreach-sequence"
+import { decideControl, decideEnrol, unansweredStep, type ControlDecision, type EnrolDecision } from "@/lib/outreach-claim"
+import { advanceSequence, runSequenceStep } from "@/lib/outreach-sequence"
 import { assertSendsRunning, isSendsStopped, lookupWall } from "@/lib/outbound-gates"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { centralDay } from "@/lib/task-rule"
@@ -36,11 +36,12 @@ function parseFilledEmail(text: string, fallbackSubject: string): { subject: str
 }
 
 // POST /api/admin/leads/[id]/sequence
-// Body: { action: "draft" | "enroll" | "pause" | "resume" | "stop", steps?: [...] }
+// Body: { action: "draft" | "enroll" | "pause" | "resume" | "stop", steps?: [...], alreadySent?: boolean }
 //
 //  draft  — generate the 3 step drafts for the rep to review (no persist)
 //  enroll — store the rep-confirmed 3 steps, activate, and send step 1 now
-//  pause/resume/stop — manage an active sequence
+//  pause/resume/stop — manage an active sequence; a resume with a step in doubt needs `alreadySent`, whether that step
+//  went out
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireSendCapable()
   if ("error" in auth) {
@@ -48,7 +49,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
   const { id } = await ctx.params
 
-  let body: { action?: string; steps?: Array<{ n: number; subject?: string; body?: string }> }
+  let body: { action?: string; steps?: Array<{ n: number; subject?: string; body?: string }>; alreadySent?: unknown }
   try {
     body = await req.json()
   } catch {
@@ -228,8 +229,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       }
     }
     const now = new Date()
+    const doubt = action === "resume" ? unansweredStep(seq, now) : null
+    const answer =
+      typeof body.alreadySent === "boolean"
+        ? { alreadySent: body.alreadySent, advance: (s: OutreachSequence, step: number, at: Date) => advanceSequence(s, step as 1 | 2 | 3, at) }
+        : undefined
     const control = await updateLeadSequenceTx<ControlDecision<OutreachSequence>>(id, (cur) => {
-      const d = decideControl(cur, action, now)
+      const d = decideControl(cur, action, now, answer)
       return d.ok ? { next: d.next, result: d } : { result: d }
     })
     if (!control.ok) return NextResponse.json({ error: control.reason, code: "sequence_state" }, { status: 409 })
@@ -237,7 +243,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     await appendLeadActivity(id, {
       type: "note",
       actor: auth.session.email,
-      detail: `Outreach sequence ${action === "stop" ? "stopped" : action + "d"}`,
+      detail: `Outreach sequence ${action === "stop" ? "stopped" : action + "d"}${doubt ? `: email ${doubt.step} ${answer?.alreadySent ? "had gone out" : "had not gone out and is sent again"}` : ""}`,
     }).catch(() => {})
     return NextResponse.json({ success: true, lead: updated })
   }

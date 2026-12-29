@@ -9,13 +9,17 @@
  *      duplicate request that does reach Resend within its 24-hour window is
  *      answered with the original email instead of a second one.
  *   3. SETTLE — in one transaction, and only if this run still holds the claim:
- *      on success advance the sequence and clear the claim; on a Resend error
- *      release the claim so the next run can retry with the same key.
+ *      on success advance the sequence and clear the claim; on a clear refusal
+ *      release the claim so the next run can retry with the same key. A failure
+ *      that is not a clear refusal is asked once more under the same key, which
+ *      Resend answers with the first email if it took it.
  *
- * A claim that is still there after CLAIM_STALE_MS means a run died between
- * SEND and SETTLE — the email may have gone out. The next daily run is outside
- * Resend's 24-hour key window, so the key cannot protect it. That step is never
- * retried automatically: the sequence is paused and flagged for review.
+ * With still no clear answer, or with a claim that is still there after
+ * CLAIM_STALE_MS (a run died between SEND and SETTLE), the email may have gone
+ * out. The next daily run is outside Resend's 24-hour key window, so the key
+ * cannot protect it. That step is never retried automatically: the sequence is
+ * paused and flagged, and a resume needs a person to say whether it went out
+ * (decideControl).
  *
  * Self-contained (no app imports) so the tests can compile it alone. The store
  * and sender are injected: production passes Firestore and Resend; the tests
@@ -23,6 +27,9 @@
  */
 
 export const CLAIM_STALE_MS = 10 * 60 * 1000
+
+/** The wait before asking again, under the same key, after a send with no clear answer. */
+export const UNCLEAR_RETRY_MS = 2000
 
 export interface StepClaim {
   step: number
@@ -50,10 +57,16 @@ export function decideClaim(seq: ClaimableSequence | undefined | null, step: num
   if (seq.status !== "active") return { kind: "skip", reason: "not_active" }
   if (seq.next_step !== step) return { kind: "skip", reason: "step_moved" }
   if (seq.claim) {
-    const age = now.getTime() - new Date(seq.claim.claimed_at).getTime()
-    return age > CLAIM_STALE_MS ? { kind: "stale", claim: seq.claim } : { kind: "skip", reason: "claimed" }
+    return isStale(seq.claim, now) ? { kind: "stale", claim: seq.claim } : { kind: "skip", reason: "claimed" }
   }
   return { kind: "claim" }
+}
+
+const isStale = (claim: StepClaim, now: Date): boolean => now.getTime() - new Date(claim.claimed_at).getTime() > CLAIM_STALE_MS
+
+/** The step that may already have gone out, with when it was tried, or null when no step is in doubt. */
+export function unansweredStep(seq: ClaimableSequence, now: Date): { step: number; claimed_at: string } | null {
+  return seq.needs_review ?? (seq.claim && isStale(seq.claim, now) ? seq.claim : null)
 }
 
 /** Resend idempotency key: one per lead, enrolment and step. Under Resend's 256-character limit. */
@@ -87,7 +100,9 @@ export type StepOutcome =
 /**
  * Send `step` of `leadId`'s sequence at most once. `advance` builds the
  * sequence (and any other lead fields) to store after a successful send; it
- * must clear `claim`. Throws the sender's error after releasing the claim.
+ * must clear `claim`. `refused` says whether a sender's error means the email
+ * did not go out: then the claim is released and the error thrown. Any other
+ * error, twice, pauses the sequence for review and answers "stale".
  */
 export async function sendStepOnce<S extends ClaimableSequence>(args: {
   leadId: string
@@ -96,27 +111,29 @@ export async function sendStepOnce<S extends ClaimableSequence>(args: {
   now: () => Date
   store: SequenceStore<S>
   sender: StepSender
+  refused: (err: unknown) => boolean
   advance: (seq: S, emailId: string, at: Date) => { next: S; extra?: Record<string, unknown> }
+  /** Injectable so the tests do not wait. */
+  wait?: (ms: number) => Promise<void>
 }): Promise<StepOutcome> {
-  const { leadId, step, runId, now, store, sender, advance } = args
+  const { leadId, step, runId, now, store, sender, refused, advance } = args
+  const wait = args.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)))
+  const claim: StepClaim = { step, claimed_at: now().toISOString(), run_id: runId }
+  const review = (at: string) => ({ step, claimed_at: at, flagged_at: now().toISOString() })
 
   // 1. Claim.
   const claimed = await store.update(leadId, (seq) => {
     const decision = decideClaim(seq, step, now())
     if (decision.kind === "claim" && seq) {
       return {
-        next: { ...seq, claim: { step, claimed_at: now().toISOString(), run_id: runId } },
+        next: { ...seq, claim },
         result: { decision, enrolledAt: seq.enrolled_at },
       }
     }
     if (decision.kind === "stale" && seq) {
       // Pause and flag; never retry a step that may already have been sent.
       return {
-        next: {
-          ...seq,
-          status: "paused",
-          needs_review: { step, claimed_at: decision.claim.claimed_at, flagged_at: now().toISOString() },
-        },
+        next: { ...seq, status: "paused", needs_review: review(decision.claim.claimed_at) },
         result: { decision, enrolledAt: seq.enrolled_at },
       }
     }
@@ -130,24 +147,40 @@ export async function sendStepOnce<S extends ClaimableSequence>(args: {
     !!seq && !!seq.claim && seq.claim.run_id === runId && seq.claim.step === step
 
   // 2. Send.
-  let emailId: string
-  try {
-    emailId = (await sender.send(idempotencyKey(leadId, claimed.enrolledAt, step))).id
-  } catch (err) {
-    // 3a. Release, so the next run retries this step with the same key.
-    await store.update(leadId, (seq) =>
-      holdsClaim(seq) ? { next: { ...seq, claim: null }, result: null } : { result: null },
-    )
-    throw err
+  let emailId: string | undefined
+  for (let unclear = false; emailId === undefined; ) {
+    try {
+      emailId = (await sender.send(idempotencyKey(leadId, claimed.enrolledAt, step))).id
+    } catch (err) {
+      // 3a. Refused outright: release, so the next run retries this step with the same key. A refusal of the second
+      // attempt says nothing about the first.
+      if (!unclear && refused(err)) {
+        await store.update(leadId, (seq) =>
+          holdsClaim(seq) ? { next: { ...seq, claim: null }, result: null } : { result: null },
+        )
+        throw err
+      }
+      if (unclear) {
+        await store.update(leadId, (seq) =>
+          holdsClaim(seq)
+            ? { next: { ...seq, status: "paused", needs_review: review(claim.claimed_at) }, result: null }
+            : { result: null },
+        )
+        return { action: "stale", claim }
+      }
+      unclear = true
+      await wait(UNCLEAR_RETRY_MS)
+    }
   }
+  const sentId = emailId
 
   // 3b. Settle.
   await store.update(leadId, (seq) => {
     if (!holdsClaim(seq)) return { result: null }
-    const { next, extra } = advance(seq, emailId, now())
+    const { next, extra } = advance(seq, sentId, now())
     return { next: { ...next, claim: null }, extra, result: null }
   })
-  return { action: "sent", emailId }
+  return { action: "sent", emailId: sentId }
 }
 
 /**
@@ -172,13 +205,18 @@ export type SequenceControl = "pause" | "resume" | "stop"
  * A rep's pause, resume or stop, decided from the sequence as read inside the transaction that writes it (review
  * 2026-12-09, M5). Pause only an active sequence, resume only a paused one, stop an active or paused one. A stop is
  * refused while a run holds a fresh claim (it is sending a step now), so it can never erase a claim another run is about
- * to settle (2b fix 11); a claim older than CLAIM_STALE_MS belongs to a dead run and may be stopped. The returned
- * sequence keeps every field the rep did not change, claim included.
+ * to settle (2b fix 11); a claim older than CLAIM_STALE_MS belongs to a dead run and may be stopped, and so does a
+ * flagged one. The returned sequence keeps every field the rep did not change, claim included.
+ *
+ * A sequence with a step in doubt (unansweredStep) resumes only with the rep's answer: `alreadySent` true moves past the
+ * step as sent when it was tried, false sends it again. Either way the old claim and flag go, or the next run would read
+ * them and pause the sequence again.
  */
 export function decideControl<S extends ClaimableSequence>(
   seq: S | undefined | null,
   action: SequenceControl,
   now: Date,
+  answer?: { alreadySent: boolean; advance: (seq: S, step: number, at: Date) => S },
 ): ControlDecision<S> {
   if (!seq) return { ok: false, reason: "Lead has no sequence" }
   if (action === "pause") {
@@ -187,10 +225,14 @@ export function decideControl<S extends ClaimableSequence>(
   }
   if (action === "resume") {
     if (seq.status !== "paused") return { ok: false, reason: `Only a paused sequence can be resumed (it is ${seq.status}).` }
-    return { ok: true, next: { ...seq, status: "active" } }
+    const doubt = unansweredStep(seq, now)
+    if (!doubt) return { ok: true, next: { ...seq, status: "active" } }
+    if (!answer) return { ok: false, reason: `Email ${doubt.step} may already have gone out. Say whether it did, then the sequence resumes.` }
+    const resumed: S = { ...seq, status: "active", claim: null, needs_review: null }
+    return { ok: true, next: answer.alreadySent ? answer.advance(resumed, doubt.step, new Date(doubt.claimed_at)) : resumed }
   }
   if (seq.status !== "active" && seq.status !== "paused") return { ok: false, reason: `The sequence is already ${seq.status}.` }
-  if (seq.claim && now.getTime() - new Date(seq.claim.claimed_at).getTime() <= CLAIM_STALE_MS) {
+  if (seq.claim && !unansweredStep(seq, now)) {
     return { ok: false, reason: "A step is being sent right now. Try again in a minute." }
   }
   return { ok: true, next: { ...seq, status: "stopped", stopped_reason: "manual", next_step: null, next_send_at: undefined } }

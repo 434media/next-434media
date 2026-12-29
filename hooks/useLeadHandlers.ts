@@ -233,12 +233,13 @@ export function useLeadHandlers({
       id: string,
       action: "draft" | "enroll" | "pause" | "resume" | "stop",
       steps?: Array<{ n: 1 | 2 | 3; subject: string; body: string }>,
+      alreadySent?: boolean,
     ) => {
       try {
         const res = await fetch(`/api/admin/leads/${id}/sequence`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, steps }),
+          body: JSON.stringify({ action, steps, alreadySent }),
         })
         const data = await res.json().catch(() => ({}))
         if (!res.ok || !data.success) {
@@ -248,7 +249,13 @@ export function useLeadHandlers({
           setLeads((curr) => curr.map((l) => (l.id === id ? data.lead : l)))
           if (selectedLead?.id === id) setSelectedLead(data.lead)
         }
-        if (action === "enroll") setToast({ message: "Sequence enrolled — email 1 sent", type: "success" })
+        if (action === "enroll") {
+          setToast(
+            data.firstStep?.action === "sent"
+              ? { message: "Sequence enrolled — email 1 sent", type: "success" }
+              : { message: "Sequence enrolled, but email 1 is not confirmed as sent", type: "error" },
+          )
+        }
         else if (action !== "draft") setToast({ message: `Sequence ${action === "stop" ? "stopped" : action + "d"}`, type: "success" })
         return { ok: true as const, steps: data.steps, lead: data.lead }
       } catch (err) {

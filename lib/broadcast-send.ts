@@ -1,4 +1,6 @@
+import { createHash } from "node:crypto"
 import { getResend, assertVerifiedSender } from "./resend"
+import { SendRefused, sendError } from "./send-refusal"
 import { inviteEmailHtml } from "./email-templates/lead-with-ops"
 import { unsubscribeUrl } from "./unsubscribe-token"
 import type { BroadcastRecipient } from "./broadcast-recipients"
@@ -14,20 +16,24 @@ import type { AgentControls } from "./agent/controls"
 // run to the `broadcasts` collection.
 //
 // Resilience: malformed addresses are dropped up front, and if a batch is
-// rejected (Resend fails the WHOLE batch when any one address is bad), it falls
+// refused (Resend fails the WHOLE batch when any one address is bad), it falls
 // back to per-email sends so one bad address can't take down 99 good ones.
+// Only a clear refusal does that (lib/send-refusal.ts). With no clear answer the
+// batch may have gone out, so it is asked once more under the same key; if there
+// is still none, its addresses go to the ledger as `<run>:unclear`, so no re-run
+// mails them again, and the run stops and names them.
 //
 // The ledger (outbound-compliance §4, "record immediately after, per recipient"; review 2026-12-09, M6): every batch
 // Resend accepts, and every single send, is recorded through `record` before the next one goes, so a throw or a crash
 // mid-run never loses who was already sent and a re-run cannot mail them again. Every call carries a Resend
-// idempotency key (`<label>-b<i>` for a batch, `<label>-<email>` for a single). A single's key is the same on a re-run,
-// so an address whose send was accepted but not yet recorded when a run died is not mailed twice inside Resend's
-// 24-hour window. A re-run's batch whose key was used for other addresses is refused by Resend and falls back to
-// singles.
+// idempotency key (`<label>-b-<hash of its addresses>` for a batch, `<label>-<email>` for a single). Both are the same on
+// a re-run with the same people, so a send that was accepted but not yet recorded when a run died is not repeated inside
+// Resend's 24-hour window. A batch of other people never meets an old batch's key.
 
 const BATCH_SIZE = 100
 const DELAY_MS = 1100 // between batches — keeps us under Resend's rate limit
 const PER_EMAIL_DELAY_MS = 550 // during per-email fallback
+const UNCLEAR_RETRY_MS = 2000 // before asking again, under the same key, after no clear answer
 
 function baseUrl(): string {
   return process.env.NEXT_PUBLIC_APP_URL || "https://www.434media.com"
@@ -58,6 +64,11 @@ export interface BroadcastSendResult {
   errors: Array<{ email: string; error: string }>
   /** Emails that actually sent. Each was recorded through `record` as it was accepted. */
   sentEmails: string[]
+  /**
+   * Emails that may have gone out: the provider never gave a clear answer. In the ledger under `<broadcastId>:unclear`,
+   * so a re-run leaves them out until someone checks Resend's log. The run stopped there; the rest can go on a re-run.
+   */
+  unclear: string[]
   broadcastId?: string
   /** True when Stop all was on, or was pressed mid-run: the rest were not sent and can go on a re-run. */
   stoppedAll?: boolean
@@ -95,7 +106,10 @@ export interface SendBroadcastOpts {
 
 export type BroadcastPayload = ReturnType<typeof buildPayload>
 
-/** The provider. Each call throws when the provider refuses the mail; a return means it was accepted. */
+/**
+ * The provider. A return means the mail was accepted, a SendRefused that it was not (lib/send-refusal.ts). Any other
+ * error leaves it unknown.
+ */
 export interface BroadcastSender {
   batch(chunk: BroadcastPayload[], idempotencyKey: string): Promise<void>
   single(payload: BroadcastPayload, idempotencyKey: string): Promise<void>
@@ -104,6 +118,12 @@ export interface BroadcastSender {
 /** A Resend idempotency key, under its 256-character limit. */
 export function broadcastKey(label: string, part: string): string {
   return `${label}-${part}`.slice(0, 256)
+}
+
+/** A batch's key: the same people, whatever their order, get the same one. */
+export function batchKey(label: string, emails: string[]): string {
+  const people = emails.map((e) => e.toLowerCase().trim()).sort().join("\n")
+  return broadcastKey(label, `b-${createHash("sha256").update(people).digest("hex").slice(0, 32)}`)
 }
 
 function buildPayload(r: BroadcastRecipient, opts: SendBroadcastOpts, base: string) {
@@ -143,11 +163,13 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       batches: totalBatches,
       errors: [],
       sentEmails: [],
+      unclear: [],
     }
   }
 
   const record = opts.record
   if (!record) throw new Error("sendBroadcast: a real send needs `record`, so each batch reaches the ledger as it is sent")
+  if (!opts.sender) getResend() // A missing key throws here, before anything is handed over.
   const sender = opts.sender ?? resendSender
   const label = opts.label || "broadcast"
   const broadcastId = opts.broadcastId ?? `${label}-${Date.now()}`
@@ -159,11 +181,31 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
   let batches = 0
   const errors: Array<{ email: string; error: string }> = []
   const sentEmails: string[] = []
+  const unclear: string[] = []
+
+  /** One hand-off: null when accepted, the refusal's words when refused, "unclear" after two tries with no clear answer. */
+  const handOff = async (send: () => Promise<void>): Promise<null | { refused: string } | "unclear"> => {
+    for (let asked = false; ; asked = true) {
+      try {
+        if (asked) await running() // Stop all also stops the second try.
+        await send()
+        return null
+      } catch (err) {
+        // A refusal of the second try says nothing about the first.
+        if (asked) return "unclear"
+        if (err instanceof SendRefused) return { refused: err.message }
+        await wait(UNCLEAR_RETRY_MS)
+      }
+    }
+  }
+  const setAside = async (emails: string[]) => {
+    await record(emails, `${broadcastId}:unclear`)
+    unclear.push(...emails)
+  }
 
   for (let i = 0; i < payloads.length; i += BATCH_SIZE) {
     const chunk = payloads.slice(i, i + BATCH_SIZE)
     batches++
-    let batchOk = false
     try {
       await running()
     } catch (err) {
@@ -171,21 +213,18 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       stoppedAll = true
       break
     }
-    try {
-      await sender.batch(chunk, broadcastKey(label, `b${i / BATCH_SIZE}`))
-      batchOk = true
-    } catch {
-      /* fall through to per-email */
+    const emails = chunk.map((c) => String(c.to))
+    const batch = await handOff(async () => { await sender.batch(chunk, batchKey(label, emails)) })
+    if (batch === "unclear") {
+      await setAside(emails)
+      break
     }
-    if (batchOk) {
-      const emails = chunk.map((c) => String(c.to))
+    if (!batch) {
       // Recorded before anything else is sent: a throw from here on cannot lose this batch.
       await record(emails, broadcastId)
       sent += chunk.length
       sentEmails.push(...emails)
-    }
-
-    if (!batchOk) {
+    } else {
       // A single bad address fails the whole batch — retry individually to
       // isolate the bad one(s) and still deliver the rest.
       for (const c of chunk) {
@@ -197,15 +236,15 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
           break
         }
         const email = String(c.to)
-        let ok = false
-        try {
-          await sender.single(c, broadcastKey(label, email))
-          ok = true
-        } catch (e) {
-          failed++
-          errors.push({ email, error: e instanceof Error ? e.message : String(e) })
+        const single = await handOff(async () => { await sender.single(c, broadcastKey(label, email)) })
+        if (single === "unclear") {
+          await setAside([email])
+          break
         }
-        if (ok) {
+        if (single) {
+          failed++
+          errors.push({ email, error: single.refused })
+        } else {
           await record([email], broadcastId)
           sent++
           sentEmails.push(email)
@@ -214,7 +253,7 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
       }
     }
 
-    if (stoppedAll) break
+    if (stoppedAll || unclear.length > 0) break
     if (i + BATCH_SIZE < payloads.length) await wait(DELAY_MS)
   }
 
@@ -229,6 +268,7 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
     invalid,
     batches,
     errorsCount: errors.length,
+    unclear: unclear.length,
     stoppedAll,
     sentAt: new Date().toISOString(),
   })
@@ -257,19 +297,20 @@ export async function sendBroadcast(opts: SendBroadcastOpts): Promise<BroadcastS
     if (!crm.recorded) console.error(`[broadcast] ${broadcastId} sent but NOT RECORDED in the CRM: ${crm.error}`)
   }
 
+  if (unclear.length > 0) console.error(`[broadcast] ${broadcastId} stopped: ${unclear.length} may or may not have gone out; check Resend's log`)
   if (stoppedAll) console.warn(`[broadcast] ${broadcastId} stopped: Stop all is on; ${payloads.length - sent - failed} not sent`)
-  return { attempted: payloads.length, sent, failed, invalid, batches, errors, sentEmails, broadcastId, ...(stoppedAll ? { stoppedAll } : {}) }
+  return { attempted: payloads.length, sent, failed, invalid, batches, errors, sentEmails, unclear, broadcastId, ...(stoppedAll ? { stoppedAll } : {}) }
 }
 
-/** Resend, with the result inspected: a refusal throws, so the loop above never records an unsent address. */
+/** Resend, with the result inspected: an error throws, so the loop above never records an unsent address. */
 const resendSender: BroadcastSender = {
   async batch(chunk, idempotencyKey) {
     const { error } = await getResend().batch.send(chunk, { idempotencyKey })
-    if (error) throw new Error(error.message || String(error))
+    if (error) throw sendError(error)
   },
   async single(payload, idempotencyKey) {
     const { error } = await getResend().emails.send(payload, { idempotencyKey })
-    if (error) throw new Error(error.message || String(error))
+    if (error) throw sendError(error)
   },
 }
 
