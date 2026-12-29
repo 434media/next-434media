@@ -38,6 +38,9 @@ export const hasDueDate = (v: unknown): boolean => typeof v === "string" && isRe
 
 const CENTRAL_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit" })
 
+/** The day it is in San Antonio at `now`, as YYYY-MM-DD. */
+export const centralDay = (now: string | Date): string => CENTRAL_DAY.format(new Date(now))
+
 /**
  * The next business day after `now`, as YYYY-MM-DD: the date for a row code raises to ask a person something. The day is
  * San Antonio's (America/Chicago), not the server's: at 11 PM there it is already tomorrow in UTC. It skips Saturday and
@@ -46,7 +49,7 @@ const CENTRAL_DAY = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Chicag
  */
 export function nextBusinessDay(now: string | Date): string {
   // From here on it is a calendar day held at midnight UTC, so a clock change cannot move it.
-  const d = new Date(`${CENTRAL_DAY.format(new Date(now))}T00:00:00Z`)
+  const d = new Date(`${centralDay(now)}T00:00:00Z`)
   do d.setUTCDate(d.getUTCDate() + 1)
   while (d.getUTCDay() === 0 || d.getUTCDay() === 6)
   return d.toISOString().slice(0, 10)

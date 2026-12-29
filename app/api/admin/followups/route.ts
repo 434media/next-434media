@@ -4,6 +4,7 @@ import { getLeads } from "@/lib/firestore-leads"
 import { getClients } from "@/lib/firestore-crm"
 import { withoutLookupRows } from "@/lib/core-model/client-rows"
 import { dealViewerOf, maySeeDeal } from "@/lib/deal-owners"
+import { centralDay } from "@/lib/task-rule"
 
 export const dynamic = "force-dynamic"
 
@@ -43,7 +44,7 @@ export async function GET() {
   try {
     const [leads, clients] = await Promise.all([getLeads(), getClients().then(withoutLookupRows)])
     const dealViewer = dealViewerOf(session)
-    const today = new Date().toISOString().split("T")[0]
+    const today = centralDay(new Date())
     const items: FollowupItem[] = []
 
     for (const l of leads) {

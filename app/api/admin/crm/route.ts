@@ -13,7 +13,7 @@ import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import { nextOwnerForViewer } from "@/lib/next-owner"
 import { visibleTasks } from "@/lib/founder-rows"
 import { taskViewerOf } from "@/lib/founder-rows-server"
-import { isOpenTask } from "@/lib/task-rule"
+import { centralDay, isOpenTask } from "@/lib/task-rule"
 import type { OpportunityStage } from "@/types/crm-types"
 
 // Check admin access
@@ -112,7 +112,6 @@ export async function GET() {
     // we report the all-time count + summed value rather than a misleading "this
     // month" slice. (Previously read the frozen crm_closed_won_leads Airtable
     // import, which had no dollar values and fed no UI.)
-    const now = new Date()
     const closedWonOpportunities = opportunities.filter(
       (o) => o.stage === "closed_won"
     )
@@ -122,7 +121,7 @@ export async function GET() {
     )
 
     // Today's tasks
-    const today = new Date().toISOString().split("T")[0]
+    const today = centralDay(new Date())
     const tasksToday = allTasks.filter(
       (t) => t.due_date?.startsWith(today) && isOpenTask(t.status)
     ).length
@@ -130,7 +129,7 @@ export async function GET() {
     // Overdue tasks
     const tasksOverdue = allTasks.filter((t) => {
       if (!t.due_date || !isOpenTask(t.status)) return false
-      return new Date(t.due_date) < now
+      return t.due_date.slice(0, 10) < today
     }).length
 
     // Conversion rate

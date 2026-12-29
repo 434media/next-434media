@@ -6,6 +6,7 @@ import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
 import { stepGapMinutes } from "@/lib/outreach-step-gap"
+import { centralDay } from "@/lib/task-rule"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { sequenceStepMessage } from "@/lib/core-model/message-paths"
@@ -43,12 +44,14 @@ export function addBusinessDays(from: Date, days: number): Date {
 const isoDate = (d: Date) => d.toISOString().split("T")[0]
 
 // The next step's send time after sending `currentStep` (1 or 2). Test mode
-// returns a full timestamp N minutes out; normal mode a business-day date.
-function nextSendAt(from: Date, currentStep: 1 | 2): string {
+// returns a full timestamp N minutes out; normal mode a business-day date,
+// counted from the day it is in San Antonio: a step sent there at 6 PM or later
+// is already the next day in UTC.
+export function nextSendAt(from: Date, currentStep: 1 | 2): string {
   if (TEST_GAP_MINUTES > 0) {
     return new Date(from.getTime() + TEST_GAP_MINUTES * 60_000).toISOString()
   }
-  return isoDate(addBusinessDays(from, STEP_GAP_BIZ_DAYS[currentStep]))
+  return isoDate(addBusinessDays(new Date(`${centralDay(from)}T12:00:00Z`), STEP_GAP_BIZ_DAYS[currentStep]))
 }
 
 // Reply-to for sequence sends. When a Resend receiving domain is configured

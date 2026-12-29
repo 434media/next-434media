@@ -8,6 +8,7 @@ import { decideControl, decideEnrol, type ControlDecision, type EnrolDecision } 
 import { runSequenceStep } from "@/lib/outreach-sequence"
 import { assertSendsRunning, isSendsStopped, lookupWall } from "@/lib/outbound-gates"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
+import { centralDay } from "@/lib/task-rule"
 import type { Lead, OutreachSequence, OutreachSequenceStep } from "@/types/crm-types"
 
 export const runtime = "nodejs"
@@ -20,8 +21,6 @@ function defaultSubject(n: 1 | 2 | 3, lead: Lead): string {
   if (n === 2) return `Following up — ${co}`
   return `One last note`
 }
-
-const todayIso = () => new Date().toISOString().split("T")[0]
 
 // Split an AI "Subject: …\n\n<body>" reply (template-fill path) into parts.
 // Falls back to the default subject if the model didn't emit a subject line.
@@ -177,7 +176,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       status: "active",
       steps,
       next_step: 1,
-      next_send_at: todayIso(),
+      next_send_at: centralDay(new Date()),
       enrolled_at: new Date().toISOString(),
       enrolled_by: auth.session.email,
     }

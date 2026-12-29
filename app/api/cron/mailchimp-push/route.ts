@@ -9,6 +9,7 @@ import {
   writeOptOutToMailchimp,
   type OptOutSyncResult,
 } from "@/lib/mailchimp-opt-out"
+import { pushRunStatus } from "@/lib/mailchimp-push-plan"
 
 export const runtime = "nodejs"
 export const maxDuration = 300
@@ -84,6 +85,7 @@ export async function GET(request: NextRequest) {
           : "") +
         optOutNote,
       detail: { ...(result as unknown as Record<string, unknown>), optOuts },
+      status: pushRunStatus(result.push, optOuts),
     }
   })
 }

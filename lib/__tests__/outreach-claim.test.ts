@@ -26,6 +26,7 @@ import {
   type SequenceStore,
   type StepSender,
 } from "../outreach-claim"
+import { nextSendAt } from "../outreach-sequence"
 import { stepGapMinutes } from "../outreach-step-gap"
 
 interface Seq extends ClaimableSequence {
@@ -241,4 +242,27 @@ test("M5: the sequence route writes enrolment and the controls through the trans
   assert.match(route, /updateLeadSequenceTx<ControlDecision<OutreachSequence>>\(id, \(cur\) => \{\s*const d = decideControl\(cur, action, now\)/)
   assert.doesNotMatch(route, /updateLead\(/)
   assert.doesNotMatch(route, /\{ \.\.\.seq, status:/)
+})
+
+// ---- the day a follow-up falls on is San Antonio's ----
+test("the next sequence step is counted from the day it is in San Antonio, not in UTC", () => {
+  // Thursday 2026-12-31, 9 AM and 7 PM Central (already Friday in UTC): the same day there, so the same next step.
+  for (const iso of ["2026-12-31T15:00:00.000Z", "2027-01-01T01:00:00.000Z"]) {
+    assert.equal(nextSendAt(new Date(iso), 1), "2027-01-06", iso)
+    assert.equal(nextSendAt(new Date(iso), 2), "2027-01-07", iso)
+  }
+})
+
+test("no follow-up screen or route reads today in UTC, which is tomorrow from 6 PM in winter", () => {
+  for (const file of [
+    "app/api/admin/followups/route.ts",
+    "app/api/admin/crm/route.ts",
+    "app/api/admin/leads/[id]/send-outreach/route.ts",
+    "app/api/admin/leads/[id]/sequence/route.ts",
+    "components/crm/LeadsView.tsx",
+  ]) {
+    const src = readFileSync(join(__dirname, "../..", file), "utf8")
+    assert.match(src, /centralDay\((new Date\(\)|now)\)/, file)
+    assert.doesNotMatch(src, /new Date\(\)\.toISOString\(\)\.(split\("T"\)\[0\]|slice\(0, 10\))/, file)
+  }
 })
