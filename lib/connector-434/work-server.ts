@@ -467,14 +467,20 @@ const shown = (row: Record<string, unknown> | null | undefined, viewer: TaskView
 
 /**
  * Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. A row of his that the caller
- * created is theirs too (founder, 2026-12-15; lib/founder-rows.ts isRowCreator): they close, note and update it.
+ * created is theirs too (founder, 2026-12-15; lib/founder-rows.ts isRowCreator): they close, note and update it. A
+ * teammate in Slack is held to their own tasks (`ownOnly`, TSK-40).
  */
 const closerOf = (caller: WorkCaller, viewer?: TaskViewer): Closer => ({
   assignee: caller.assignee,
   admin: !!caller.admin,
   founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [],
+  ownOnly: caller.via === SLACK_VIA && caller.actor !== "founder",
   ...(viewer && !viewer.founder ? { createdBy: (task: Record<string, unknown>) => createdHisRow(task, viewer) } : {}),
 })
+
+/** The rows a reference may mean to the caller: a teammate in Slack is never told that another row carries it too. */
+const rowsMeant = (found: { id: string; data: Record<string, unknown> }[], who: Closer, refusal: (row: Record<string, unknown>) => WorkRefused | null) =>
+  who.ownOnly ? found.filter((d) => refusal(d.data)?.code !== "not-found") : found
 
 /**
  * close_task: complete one task with a note. The caller's own task; an admin's, anyone's. The note is kept on the task as
@@ -484,9 +490,9 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
   const c = checkClose(input, caller.via)
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   const viewer = await rowViewerOf(deps, caller)
-  const found = await deps.tasksWhere("ref", c.ref, 2)
-  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller, viewer)
+  const found = rowsMeant(await deps.tasksWhere("ref", c.ref, 2), who, (row) => closeRefusal(shown(row, viewer), who))
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const refused = closeRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id
@@ -522,9 +528,9 @@ export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: Add
   const c = checkNote(input, caller.via)
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, ["assistant"]) })
   const viewer = await rowViewerOf(deps, caller)
-  const found = await deps.tasksWhere("ref", c.ref, 2)
-  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const who = closerOf(caller, viewer)
+  const found = rowsMeant(await deps.tasksWhere("ref", c.ref, 2), who, (row) => noteRefusal(shown(row, viewer), who))
+  if (found.length > 1) throw new WorkRefused(`Two tasks carry ${c.ref}. Nothing was written; tell the founder.`, "ambiguous")
   const refused = noteRefusal(shown(found[0]?.data, viewer), who)
   if (refused) throw refused
   const id = found[0].id

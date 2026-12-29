@@ -117,7 +117,8 @@ export const SLACK_VIA = "slack-command"
 export type Via = typeof SLACK_VIA
 /**
  * The roles that may close anyone's task through the connector (founder, 2026-12-01, "yes, both": "admins (super admin,
- * full admin) can close anyone's"). Everyone else closes only their own. The role is the admin gate's, read on every call.
+ * full admin) can close anyone's"). Everyone else closes only their own, and so does everyone but the founder in Slack
+ * (`Closer.ownOnly`, TSK-40). The role is the admin gate's, read on every call.
  */
 export const CLOSE_ANY_ROLES: readonly string[] = ["crm_super_admin", "full_admin"]
 /**
@@ -858,21 +859,30 @@ export interface Closer {
   admin: boolean
   founderSources?: readonly string[]
   createdBy?: (task: Record<string, unknown>) => boolean
+  /**
+   * A teammate in Slack (TSK-40): whatever their role, they close only a task assigned to them, the ones `tasks` lists,
+   * and a row that is not theirs is answered as one that does not exist, so a refusal never says whether it does.
+   */
+  ownOnly?: boolean
 }
+
+const isAssignedTo = (task: Record<string, unknown>, assignee: string) => String(task.assigned_to ?? "").trim().toLowerCase() === assignee.trim().toLowerCase()
+
+const noSuchTask = (who: Closer) => new WorkRefused(who.ownOnly ? "You have no task with that reference." : "No task has that reference.", "not-found")
 
 /**
  * Whether this task is the caller's own: assigned to them, (for the founder) one of his To do's unassigned rows, or (for
  * a teammate) a row of his they created (founder, 2026-12-15: "It is their task").
  */
 export function isOwnTask(task: Record<string, unknown>, who: Closer): boolean {
-  if (String(task.assigned_to ?? "").trim().toLowerCase() === who.assignee.trim().toLowerCase()) return true
+  if (isAssignedTo(task, who.assignee)) return true
   if (who.createdBy?.(task)) return true
   return !!who.founderSources?.includes(String(task.source ?? "")) && !String(task.assigned_to ?? "").trim()
 }
 
 /** Why the caller may not close this task, or null when they may. An open security-check row: never (TSK-115). */
 export function closeRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
-  if (!task) return new WorkRefused("No task has that reference.", "not-found")
+  if (!task || (who.ownOnly && !isAssignedTo(task, who.assignee))) return noSuchTask(who)
   if (!who.admin && !isOwnTask(task, who)) return new WorkRefused("That task is not assigned to you. You can close only your own tasks.", "not-yours")
   if (closesSecurityRow(task, "completed")) return new WorkRefused(SECURITY_CLOSE_REFUSAL, "security-row")
   if (!isOpenTask(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
@@ -953,9 +963,9 @@ export function checkNote(i: AddNoteInput, via?: Via): CheckedNote {
 
 /** Whether the caller may note this task: assigned to them, assigned by them, or (the founder) one of his To do's rows. */
 export function noteRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
-  if (!task) return new WorkRefused("No task has that reference.", "not-found")
+  if (!task) return noSuchTask(who)
   const by = String(task.assigned_by ?? "").trim().toLowerCase()
-  if (!isOwnTask(task, who) && by !== who.assignee.trim().toLowerCase()) return new WorkRefused("That task is not yours: you can note only a task you own or are assigned.", "not-yours")
+  if (!isOwnTask(task, who) && by !== who.assignee.trim().toLowerCase()) return who.ownOnly ? noSuchTask(who) : new WorkRefused("That task is not yours: you can note only a task you own or are assigned.", "not-yours")
   if (!isOpenTask(task.status)) return new WorkRefused("That task is closed. Nothing was written.", "closed")
   return null
 }

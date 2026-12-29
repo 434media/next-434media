@@ -10,7 +10,7 @@ import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/le
 import { POLI_READ_LIMIT, readOpenDocs } from "../agent/poli-server"
 import { slackPersonOf, type SlackPerson } from "../connector-434/dispatch"
 import { SLACK_VIA, WorkRefused, checkNote } from "../connector-434/work"
-import { addTaskNote, createConnectorTask, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
+import { addTaskNote, closeConnectorTask, createConnectorTask, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
 import { CONTEXT_TOOL, WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
 import type { SlackApi, SlackMessage } from "../slack/api"
 import { HELP, commandText, parseCommand } from "../slack/commands"
@@ -181,12 +181,11 @@ test("parser: the five commands, mentions stripped; anything else is unknown", (
   for (const t of ["done TSK-7", "note TSK-7", "draft a reply to Jane", "find Jane", "finance", "close TSK-7 x", ""]) assert.deepEqual(parseCommand(t), { cmd: "unknown" }, t)
 })
 
-test("members: the variable fails closed; only the founder may hold new and done", () => {
+test("members: the variable fails closed; a teammate holds only the commands their entry names", () => {
   const ok = JSON.stringify([{ userId: "UFOUNDER", email: "Founder@434media.com", commands: ["tasks", "new", "note", "done"] }, { userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "note"] }])
   assert.deepEqual(parseSlackMembers({ ...ENV, CONNECTOR_434_SLACK_MEMBERS: ok }).map((m) => [m.userId, m.email, m.commands.length]), [["UFOUNDER", FOUNDER_EMAIL, 4], ["USTAFF", STAFF_EMAIL, 2]])
   const bad = [
     undefined, "", "nope", "{}", "[]",
-    JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "new"] }]),
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks", "find"] }]),
     JSON.stringify([{ userId: "USTAFF", email: "staff@example.org", commands: ["tasks"] }]),
     JSON.stringify([{ userId: "bad", email: STAFF_EMAIL, commands: ["tasks"] }]),
@@ -194,7 +193,11 @@ test("members: the variable fails closed; only the founder may hold new and done
     JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands: ["tasks"] }, { userId: "USTAFF", email: "x@434media.com", commands: ["tasks"] }]),
   ]
   for (const v of bad) assert.deepEqual(parseSlackMembers({ ...ENV, CONNECTOR_434_SLACK_MEMBERS: v }), [], String(v))
+  // Teammates' own tasks (TSK-40) wait on this setting: an entry of `tasks` and `note` stays that, and `new` or `done` is there only when named.
+  const staff = (commands: string[], env: Record<string, string> = ENV) => parseSlackMembers({ ...env, CONNECTOR_434_SLACK_MEMBERS: JSON.stringify([{ userId: "USTAFF", email: STAFF_EMAIL, commands }]) }).map((m) => m.commands)
+  for (const commands of [["tasks", "note"], ["tasks", "note", "new"], ["tasks", "note", "new", "done"]]) assert.deepEqual(staff(commands), [commands])
   // Without the founder setting, nobody may hold new or done.
+  for (const command of ["new", "done"]) assert.deepEqual(staff(["tasks", command], {}), [], command)
   assert.deepEqual(parseSlackMembers({ CONNECTOR_434_SLACK_MEMBERS: ok }), [])
 })
 
@@ -226,7 +229,7 @@ test("member and caller refusals: one no-access line, nothing written beyond the
   assert.ok(t.every((x) => x.state === "done" && x.objective === "slack-command"))
 })
 
-test("grants: staff hold tasks and note; new and done are refused with what they can use", async () => {
+test("grants: staff whose entry holds tasks and note are refused new and done, with what they can use", async () => {
   const db = new MemoryAgentDb()
   const { d } = slackDeps(db)
   const r = await run(envelope(dm("USTAFF", "new Do a thing")), d)
@@ -304,6 +307,126 @@ test("new: one task with the event as its item key and the Slack provenance; don
   const done = await run(envelope(dm("UFOUNDER", "done TSK-40 Booked for Friday")), d)
   assert.deepEqual(done, { reply: "TSK-40 closed.", code: "slack-done" })
   assert.equal(db.get<Record<string, unknown>>("crm_tasks", "task1")!.status, "completed")
+})
+
+// ── A teammate's own tasks (TSK-40) ─────────────────────────────────────────────────────────────────────────────────
+
+/** Two teammates whose entries name all four commands. The second's role closes anyone's task in the admin. */
+const OWN_TASKS = {
+  staff: { user: "USTAFF", work: STAFF },
+  "a teammate with an admin role": { user: "UADMIN", work: { actor: "member:admin01", assignee: "Admin Person", email: "admin@434media.com", admin: true, via: SLACK_VIA } as WorkCaller },
+}
+function ownTaskDeps(db: MemoryAgentDb, over: Parameters<typeof slackDeps>[1] = {}) {
+  const people = Object.values(OWN_TASKS)
+  return slackDeps(db, {
+    members: people.map((p) => ({ userId: p.user, email: p.work.email, commands: ["tasks", "new", "note", "done"] })),
+    person: async (e) => {
+      const p = people.find((x) => x.work.email === e)
+      return p ? { ok: true, work: p.work, role: p.work.admin ? "full_admin" : "crm_only", owner: false } : { ok: false, reason: "not-a-caller" }
+    },
+    ...over,
+  })
+}
+const row = (ref: string, assigned_to: string | undefined, over: Record<string, unknown> = {}) => ({ ref, title: `Row ${ref}`, status: "not_started", due_date: "2026-12-09", ...(assigned_to ? { assigned_to } : {}), ...over })
+
+test("a teammate's new: the task is theirs, whatever its words say and whatever their role (TSK-40)", async () => {
+  for (const [who, { user, work }] of Object.entries(OWN_TASKS)) {
+    const db = new MemoryAgentDb()
+    db.col("crm_meta").set("ref_counter_TSK", { next: 40 })
+    const { d } = ownTaskDeps(db)
+    assert.deepEqual(await run(envelope(dm(user, "new Ask Marcos to call the venue, assigned to Marcos due 2026-12-09")), d), { reply: "TSK-40 created, assigned to you.", code: "slack-new" }, who)
+    const task = db.get<Record<string, unknown>>("crm_tasks", "task1")!
+    assert.deepEqual([task.assigned_to, task.assigned_by, task.created_by], [work.assignee, work.assignee, work.assignee], who)
+    assert.deepEqual((task.connector as Record<string, unknown>).by, work.actor, who)
+    // Listed for them and closed by them: the whole round, with the ledger naming them.
+    assert.match((await run(envelope(dm(user, "tasks")), d))!.reply!, /TSK-40 · Ask Marcos/, who)
+    assert.deepEqual(await run(envelope(dm(user, "done TSK-40 Booked")), d), { reply: "TSK-40 closed.", code: "slack-done" }, who)
+    const closed = db.get<Record<string, unknown>>("crm_tasks", "task1")!
+    assert.equal(closed.status, "completed", who)
+    assert.deepEqual([(closed.closed as Record<string, unknown>).by, (closed.closed as Record<string, unknown>).for_other], [work.actor, false], who)
+    const ledger = ([...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[]).filter((t) => t.objective !== "slack-command")
+    assert.deepEqual(ledger.map((t) => t.requestedBy), [work.actor, work.actor], who)
+  }
+})
+
+test("a teammate's done and note: a row that is not theirs reads exactly as one that does not exist, and is untouched (TSK-40)", async () => {
+  for (const [who, { user, work }] of Object.entries(OWN_TASKS)) {
+    const db = new MemoryAgentDb()
+    const rows: Record<string, Record<string, unknown>> = {
+      another: row("TSK-10", "Ana Teammate"),
+      "another, closed": row("TSK-11", "Ana Teammate", { status: "completed" }),
+      unassigned: row("TSK-12", undefined),
+      "the founder's": row("TSK-13", "Marcos"),
+      "Polí's": row("TSK-15", undefined, { source: "poli" }),
+      "the security check's, in their name": row("TSK-16", work.assignee, { source: "security-check" }),
+      "one of two that share a reference": row("TSK-17", "Ana Teammate"),
+      "the other of the two": row("TSK-17", "Marcos"),
+    }
+    for (const [id, data] of Object.entries(rows)) db.col("crm_tasks").set(id, structuredClone(data))
+    const { d, posts } = ownTaskDeps(db)
+    for (const command of ["done", "note"]) {
+      const none = await run(envelope(dm(user, `${command} TSK-999 Finished it`)), d)
+      assert.deepEqual(none, { reply: "You have no task with that reference.", code: "not-found" }, `${command}, ${who}`)
+      for (const [id, data] of Object.entries(rows)) assert.deepEqual(await run(envelope(dm(user, `${command} ${data.ref} Finished it`)), d), none, `${command}, ${id}, ${who}`)
+    }
+    for (const [id, data] of Object.entries(rows)) assert.deepEqual(db.get("crm_tasks", id), data, `${id}, ${who}`)
+    // Nor are they listed, or named in anything posted.
+    assert.equal((await run(envelope(dm(user, "tasks")), d))?.reply, "You have no open tasks.", who)
+    assert.ok(posts.every((p) => !/Row TSK|TSK-\d|Ana|Marcos|Polí/.test(p.text)), who)
+    // Nothing but the events' own records is in the ledger.
+    assert.ok(([...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[]).every((t) => t.objective === "slack-command"), who)
+  }
+})
+
+test("a teammate's done: a row they made that is now on the founder's list is not closed from Slack, and their note on it still is kept (TSK-40)", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("asked", row("TSK-14", "Marcos", { created_by: "Staff Person", assigned_by: "Staff Person" }))
+  const { d } = ownTaskDeps(db)
+  assert.equal((await run(envelope(dm("USTAFF", "done TSK-14 Finished it")), d))?.code, "not-found")
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "asked")!.status, "not_started")
+  assert.equal((await run(envelope(dm("USTAFF", "note TSK-14 Sent the file")), d))?.code, "slack-note")
+})
+
+test("a teammate's done: of two rows sharing a reference, only theirs is meant, and the other is never told of (TSK-40)", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("a-hers", row("TSK-20", "Ana Teammate"))
+  db.col("crm_tasks").set("b-mine", row("TSK-20", "Staff Person"))
+  const { d } = ownTaskDeps(db)
+  assert.deepEqual(await run(envelope(dm("USTAFF", "note TSK-20 Halfway")), d), { reply: "Noted on TSK-20.", code: "slack-note" })
+  assert.deepEqual(await run(envelope(dm("USTAFF", "done TSK-20 Finished it")), d), { reply: "TSK-20 closed.", code: "slack-done" })
+  assert.equal(db.get<Record<string, unknown>>("crm_tasks", "b-mine")!.status, "completed")
+  assert.deepEqual(db.get("crm_tasks", "a-hers"), row("TSK-20", "Ana Teammate"))
+})
+
+test("a teammate's done: a row moved to someone else between the read and the write is not closed (TSK-40)", async () => {
+  for (const [who, { user, work }] of Object.entries(OWN_TASKS)) {
+    const db = new MemoryAgentDb()
+    db.col("crm_tasks").set("mine", row("TSK-21", "Ana Teammate"))
+    // The first read still shows it as theirs.
+    const { d } = ownTaskDeps(db, { work: { tasksWhere: async () => [{ id: "mine", data: row("TSK-21", work.assignee) }] } })
+    assert.deepEqual(await run(envelope(dm(user, "done TSK-21 Finished it")), d), { reply: "You have no task with that reference.", code: "not-found" }, who)
+    assert.deepEqual(db.get("crm_tasks", "mine"), row("TSK-21", "Ana Teammate"), who)
+  }
+})
+
+test("the founder's done in Slack is as it was: he closes a teammate's task, and is told when two rows share a reference (TSK-40)", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("hers", row("TSK-30", "Ana Teammate"))
+  db.col("crm_tasks").set("one", row("TSK-31", "Ana Teammate"))
+  db.col("crm_tasks").set("two", row("TSK-31", "Marcos"))
+  const { d } = slackDeps(db, { person: async () => ({ ok: true, work: { ...FOUNDER, admin: true }, role: "crm_super_admin", owner: true }) })
+  assert.deepEqual(await run(envelope(dm("UFOUNDER", "done TSK-30 Handled")), d), { reply: "TSK-30 closed.", code: "slack-done" })
+  assert.equal((await run(envelope(dm("UFOUNDER", "done TSK-31 Handled")), d))?.code, "ambiguous")
+  assert.deepEqual(await run(envelope(dm("UFOUNDER", "done TSK-999 Handled")), d), { reply: "No task has that reference.", code: "not-found" })
+})
+
+test("outside Slack an admin-role teammate still closes anyone's task, and is told when one is not theirs to note (TSK-40)", async () => {
+  const db = new MemoryAgentDb()
+  db.col("crm_tasks").set("hers", row("TSK-32", "Ana Teammate"))
+  const assistant: WorkCaller = { ...OWN_TASKS["a teammate with an admin role"].work, via: undefined }
+  const deps = workDeps(db, { publishedVersion: async () => "1.12.0" })
+  await assert.rejects(addTaskNote(deps, assistant, { ref: "TSK-32", note: "Following up", skill_version: "1.12.0" }), (e: unknown) => e instanceof WorkRefused && e.code === "not-yours")
+  assert.deepEqual(await closeConnectorTask(deps, assistant, { ref: "TSK-32", note: "Handled", skill_version: "1.12.0" }), { ref: "TSK-32", closed: true, for_other: true })
 })
 
 test("new without a date: refused in plain words that name the date and show how to send it, and nothing is written (TSK-184)", async () => {
