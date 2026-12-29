@@ -4,7 +4,7 @@ import { AGENT_TASKS_COLLECTION, type AgentTask } from "@/lib/agent/ledger"
 import { firestoreAgentDb } from "@/lib/agent/ledger-server"
 import { liveIntakeDeps } from "@/lib/agent/intake-server"
 import { INTAKE_OBJECTIVE, runIntake } from "@/lib/agent/intake"
-import { sweepAgentTasks } from "@/lib/agent/sweep"
+import { UNKNOWN_OBJECTIVE, sweepAgentTasks } from "@/lib/agent/sweep"
 
 export const runtime = "nodejs"
 export const maxDuration = 800
@@ -16,7 +16,7 @@ export const maxDuration = 800
  * intake run only drafts. Off Production, and while the kill switch is on, an intake run refuses itself.
  *
  * Then Polí's rule pass (lib/agent/poli-server.ts; V1 item 4, Polí slice 1): rules only, no model call. A failure in
- * it is reported in the run's message and never stops the sweep above.
+ * it never stops the sweep above. Either that failure or a run that threw makes this run partial, not a success.
  */
 export async function GET(request: NextRequest) {
   return runCronJob("agent-sweep", request, async () => {
@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
       db: firestoreAgentDb(),
       listByState,
       run: async (task) => {
-        if (task.objective !== INTAKE_OBJECTIVE) return { ok: false, code: "unknown-objective" }
+        if (task.objective !== INTAKE_OBJECTIVE) return { ok: false, code: UNKNOWN_OBJECTIVE }
         const r = await runIntake(task.id, liveIntakeDeps())
         return r.ok ? { ok: true } : { ok: false, code: r.code }
       },
@@ -39,6 +39,7 @@ export async function GET(request: NextRequest) {
     })
     let poli: string
     let poliDetail: unknown = null
+    let poliFailed = false
     try {
       const { runPoliPassLive, summarize } = await import("@/lib/agent/poli-server")
       const r = await runPoliPassLive()
@@ -47,7 +48,12 @@ export async function GET(request: NextRequest) {
     } catch (e) {
       console.error("[cron:agent-sweep] Polí's pass failed:", e)
       poli = "Polí's pass failed"
+      poliFailed = true
     }
-    return { message: `ran ${out.ran.length}, failed ${out.failedStale.length} stale, closed ${out.lostRuns.length} lost engine runs, ${out.waiting} waiting; ${poli}`, detail: { ...out, poli: poliDetail } }
+    return {
+      message: `ran ${out.ran.length}${out.threw.length ? `, ${out.threw.length} threw` : ""}, failed ${out.failedStale.length} stale, closed ${out.lostRuns.length} lost engine runs${out.unknown.length ? ` and ${out.unknown.length} nothing can run` : ""}, ${out.waiting} waiting; ${poli}`,
+      detail: { ...out, poli: poliDetail },
+      status: poliFailed || out.threw.length ? "partial" as const : "success" as const,
+    }
   })
 }

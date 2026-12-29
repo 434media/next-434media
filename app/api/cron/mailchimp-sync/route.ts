@@ -1,5 +1,5 @@
 import { type NextRequest } from "next/server"
-import { runCronJob } from "@/lib/cron-auth"
+import { runCronJob, runStatus } from "@/lib/cron-auth"
 import { getDb } from "@/lib/firebase-admin"
 import {
   getAvailableMailchimpProperties,
@@ -192,6 +192,7 @@ export async function GET(request: NextRequest) {
     return {
       message: `${succeeded}/${results.length} audiences synced, ${totalSubs} subscribers${failed ? `, ${failed} failed` : ""}`,
       detail: { snapshotDate, results },
+      status: runStatus(failed, results.length),
     }
   })
 }

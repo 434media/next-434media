@@ -1,7 +1,8 @@
 /**
  * The agent sweep (cron, every 10 minutes): no task is left behind.
  *  - A task still `queued` two minutes after it was created (its arrival's run never started: a function cut short, a
- *    deploy) is run now.
+ *    deploy) is run now. One whose run throws never stops the tasks after it. One with an objective nothing here runs is
+ *    marked `failed`, so it cannot sit at the head of the queue and hold up every newer task.
  *  - A task `running` for over fifteen minutes is past any function's limit, so its run died: it is marked `failed`
  *    with a ledger entry, never re-run on a guess. A task whose run waits inside the engine (`engineRun`) is not judged
  *    by that clock: the engine check below covers it.
@@ -19,6 +20,8 @@ import { step, type AgentDb } from "./ledger-server"
 export const QUEUED_GRACE_MS = 2 * 60_000
 export const RUNNING_STALE_MS = 15 * 60_000
 export const SWEEP_RUN_CAP = 3
+/** What `run` answers for a task whose objective nothing here can run. */
+export const UNKNOWN_OBJECTIVE = "unknown-objective"
 /** Below the engine's 30-day run retention (D1 finding 4), with room for a missed sweep or two. */
 export const ENGINE_WAIT_CAP_MS = 25 * 24 * 3_600_000
 export const ENGINE_RETENTION_MS = 30 * 24 * 3_600_000
@@ -40,6 +43,10 @@ export interface SweepDeps {
 
 export interface SweepResult {
   ran: string[]
+  /** Tasks whose run threw; the tasks after them still ran. */
+  threw: string[]
+  /** Tasks closed because nothing here can run their objective. */
+  unknown: string[]
   failedStale: string[]
   waiting: number
   /** Tasks closed because the engine no longer holds their run, or their wait passed the cap. */
@@ -107,9 +114,36 @@ export async function sweepAgentTasks(deps: SweepDeps): Promise<SweepResult> {
 
   const due = (await deps.listByState("queued")).filter((t) => !t.cancelled && now - Date.parse(t.createdAt) >= QUEUED_GRACE_MS).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   const ran: string[] = []
-  for (const t of due.slice(0, SWEEP_RUN_CAP)) {
-    await deps.run(t)
-    ran.push(t.id)
+  const threw: string[] = []
+  const unknown: string[] = []
+  for (const t of due) {
+    if (ran.length + threw.length >= SWEEP_RUN_CAP) break
+    let r: { ok: boolean; code?: string }
+    try {
+      r = await deps.run(t)
+    } catch (e) {
+      console.error(`[agent:sweep] the run of ${t.id} threw:`, e)
+      threw.push(t.id)
+      continue
+    }
+    if (r.ok || r.code !== UNKNOWN_OBJECTIVE) {
+      ran.push(t.id)
+      continue
+    }
+    // It started nothing, so it takes none of the cap.
+    try {
+      await step(deps.db, {
+        taskId: t.id,
+        at: deps.now(),
+        decide: (cur) => {
+          if (cur.state !== "queued") throw new Error("moved on")
+          return { fields: { kind: "run_refused", actor: "system", reasonCode: UNKNOWN_OBJECTIVE }, to: "failed" }
+        },
+      })
+      unknown.push(t.id)
+    } catch {
+      /* it moved on since the list was read */
+    }
   }
-  return { ran, failedStale, waiting: Math.max(0, due.length - SWEEP_RUN_CAP), lostRuns, engineUnchecked }
+  return { ran, threw, unknown, failedStale, waiting: due.length - ran.length - threw.length - unknown.length, lostRuns, engineUnchecked }
 }

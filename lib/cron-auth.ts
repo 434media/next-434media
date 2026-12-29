@@ -25,6 +25,15 @@ export interface CronRunRecord {
   expireAt?: Timestamp
 }
 
+/**
+ * How a job that works through a list ended: every item failed is an error, some is partial, none is a success. A job
+ * that counts its failures returns this as its `status`, so a run that did nothing never reads as a good one.
+ */
+export function runStatus(failed: number, total: number): "success" | "partial" | "error" {
+  if (failed <= 0) return "success"
+  return failed >= total ? "error" : "partial"
+}
+
 export function authorizeCronRequest(request: NextRequest): NextResponse | null {
   const expected = process.env.CRON_SECRET
   if (!expected) {

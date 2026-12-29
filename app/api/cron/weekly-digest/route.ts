@@ -39,7 +39,10 @@ export async function GET(request: NextRequest) {
       latestSnapshotsThisWeek(GA4_SNAPSHOTS, since),
       latestSnapshotsThisWeek(MC_SNAPSHOTS, since),
       latestSnapshotsThisWeek(IG_SNAPSHOTS, since),
-      getEmailSignups({ startDate: since }).catch(() => [] as unknown[]),
+      getEmailSignups({ startDate: since }).catch((err) => {
+        console.error("[cron:weekly-digest] email signups not read:", err)
+        return null
+      }),
     ])
 
     const newClients = clients.filter((c) => c.created_at && c.created_at >= since)
@@ -113,8 +116,9 @@ export async function GET(request: NextRequest) {
     await db.collection(DIGESTS_COLLECTION).doc(weekId).set(digest)
 
     return {
-      message: `Weekly digest written: ${newClients.length} new clients, ${wonDeals.length} deals won, ${ga4Totals.users} web users`,
+      message: `Weekly digest written: ${newClients.length} new clients, ${wonDeals.length} deals won, ${ga4Totals.users} web users${recentSignups ? "" : "; email signups could not be read and count as 0"}`,
       detail: digest,
+      status: recentSignups ? "success" as const : "partial" as const,
     }
   })
 }

@@ -1,12 +1,17 @@
 /**
- * The cron watchdog's decision (lib/cron-watchdog.ts, V1 item 2): schedules, due times, grace, and which jobs missed.
- * Pure; the route's Firestore read and email are not exercised here.
+ * The cron watchdog's decision (lib/cron-watchdog.ts, V1 item 2): schedules, due times, grace, which jobs missed, and
+ * which ran and failed; and that every scheduled job says when it failed. Pure; the route's Firestore read and email are
+ * not exercised here.
  * Run: tsx --test lib/__tests__/cron-watchdog.test.ts
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import path from "node:path"
 import vercelConfig from "../../vercel.json"
-import { ALERT_SUBJECT_PREFIX, alertRecipients, alertSubject, graceMs, jobOf, lastDue, missedCrons, parseCron, type CronEntry, type Heartbeat } from "../cron-watchdog"
+import { runStatus } from "../cron-auth"
+import { ALERT_SUBJECT_PREFIX, FAILURE_REPEAT_MS, RUNS_LOOKBACK_MS, RUNS_OVERLAP_MS, alertRecipients, alertSubject, failedJobs, graceMs, jobOf, lastDue, missedCrons, parseCron, runsSince, type CronEntry, type FinishedRun, type Heartbeat } from "../cron-watchdog"
+import { pushRunStatus } from "../mailchimp-push-plan"
 
 const at = (iso: string) => new Date(iso)
 const beats = (...b: [string, string, string?][]) => new Map<string, Heartbeat>(b.map(([job, last, first]) => [job, { job, lastFiredAt: last, ...(first ? { firstFiredAt: first } : {}) }]))
@@ -99,4 +104,74 @@ test("every watchdog subject starts with the alert prefix", () => {
   assert.equal(ALERT_SUBJECT_PREFIX, "[434 alert]")
   assert.equal(alertSubject("Watchdog: all clear (daily heartbeat)"), "[434 alert] Watchdog: all clear (daily heartbeat)")
   assert.ok(alertSubject("Watchdog: feed-publish did not fire").startsWith("[434 alert] "))
+})
+
+// ---- jobs that ran and failed ----
+const DAILY: CronEntry[] = [{ path: "/api/cron/ga4-snapshot", schedule: "0 8 * * *" }, { path: "/api/cron/feed-publish", schedule: "*/15 * * * *" }]
+const run = (job: string, status: string, finishedAt: string, message?: string): FinishedRun => ({ job, status, finishedAt, ...(message ? { message } : {}) })
+
+test("runStatus: none failed is a success, some is partial, all is an error, and an empty list is a success", () => {
+  assert.deepEqual([runStatus(0, 7), runStatus(1, 7), runStatus(7, 7), runStatus(1, 1), runStatus(0, 0)], ["success", "partial", "error", "error", "success"])
+})
+
+test("a Mailchimp push is partial when a member was refused, or an opt-out failed or could not be read", () => {
+  const push = { errors: 0, markedRemoved: 0, markedInvalid: 0 }
+  assert.equal(pushRunStatus(push, { failed: 0 }), "success")
+  assert.equal(pushRunStatus(undefined, { failed: 0 }), "success") // a dry run pushes nothing
+  assert.equal(pushRunStatus({ ...push, errors: 1 }, { failed: 0 }), "partial")
+  assert.equal(pushRunStatus({ errors: 3, markedRemoved: 2, markedInvalid: 1 }, { failed: 0 }), "success") // each one settled
+  assert.equal(pushRunStatus(push, { failed: 1 }), "partial")
+  assert.equal(pushRunStatus(push, null), "partial")
+})
+
+test("a job that ran and did not succeed is reported, with its latest failure and whether it recovered", () => {
+  const now = at("2026-12-28T13:30:00Z")
+  assert.deepEqual(failedJobs([run("ga4-snapshot", "success", "2026-12-28T08:01:00Z")], DAILY, {}, now), [])
+  const out = failedJobs([
+    run("feed-publish", "partial", "2026-12-28T13:00:00Z", "Promoted 1/2"),
+    run("feed-publish", "error", "2026-12-28T12:45:00Z", "first"),
+    run("feed-publish", "success", "2026-12-28T13:15:00Z"),
+    run("ga4-snapshot", "error", "2026-12-28T13:01:00Z", "0/7\n properties"),
+  ], DAILY, {}, now)
+  assert.deepEqual(out, [
+    { job: "feed-publish", failed: 2, runs: 3, status: "partial", at: "2026-12-28T13:00:00Z", message: "Promoted 1/2", recovered: true },
+    { job: "ga4-snapshot", failed: 1, runs: 1, status: "error", at: "2026-12-28T13:01:00Z", message: "0/7 properties", recovered: false },
+  ])
+})
+
+test("only scheduled jobs are reported: a publish a person started tells them itself", () => {
+  assert.deepEqual(failedJobs([run("owned-meta-publish", "partial", "2026-12-28T13:00:00Z")], DAILY, {}, at("2026-12-28T13:30:00Z")), [])
+})
+
+test("a job that keeps failing is told about once a day, and a daily job every day", () => {
+  const told = { "feed-publish": "2026-12-28T13:30:00.000Z", "ga4-snapshot": "2026-12-28T08:30:40.000Z" }
+  const again = (iso: string, job: string) => failedJobs([run(job, "error", iso)], DAILY, told, at(iso)).length
+  assert.equal(again("2026-12-28T14:30:00Z", "feed-publish"), 0)
+  assert.equal(again("2026-12-29T09:30:00Z", "feed-publish"), 1)
+  // Read a little less than 24 hours after its last report: the next daily failure is still told.
+  assert.equal(again("2026-12-29T08:30:10Z", "ga4-snapshot"), 1)
+  assert.ok(FAILURE_REPEAT_MS < 24 * 3_600_000)
+})
+
+test("each read starts just before the last one, an hour back at first, and never more than a day back", () => {
+  const now = at("2026-12-28T13:30:00.000Z")
+  const back = (iso: string) => now.getTime() - Date.parse(iso)
+  assert.equal(back(runsSince("2026-12-28T12:30:00.000Z", now)), 3_600_000 + RUNS_OVERLAP_MS)
+  assert.equal(back(runsSince(undefined, now)), 3_600_000 + RUNS_OVERLAP_MS)
+  assert.equal(back(runsSince("2026-12-20T00:00:00.000Z", now)), RUNS_LOOKBACK_MS)
+})
+
+/** Scheduled jobs that need no `status` of their own, and why. A new job reports one, or is added here with its reason. */
+const NO_STATUS: Record<string, string> = {
+  "skill-scout": "one pass: it finishes or throws, and a throw is an error",
+  "stale-opportunity-alert": "one email: it goes or throws",
+  "lead-followup-digest": "retired by TSK-164",
+  "owned-meta-continue": "the publisher's handler returns it (lib/owned-meta-tool-handler.ts continueOwnedMeta)",
+}
+
+test("every scheduled job says how it ended, so one that failed never reads as a success", () => {
+  const silent = (vercelConfig as { crons: CronEntry[] }).crons
+    .map((c) => jobOf(c.path))
+    .filter((job) => !NO_STATUS[job] && !/\b(run|pushRun)Status\(|"partial"|"error"/.test(readFileSync(path.join(__dirname, "../../app/api/cron", job, "route.ts"), "utf8")))
+  assert.deepEqual(silent, [])
 })

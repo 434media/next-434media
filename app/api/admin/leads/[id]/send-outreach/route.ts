@@ -13,6 +13,7 @@ import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { assertSendsRunning, isSendsStopped, lookupWall, outreachConsentDecision, type OutreachConsentReaders } from "@/lib/outbound-gates"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { leadOutreachMessage } from "@/lib/core-model/message-paths"
+import { centralDay } from "@/lib/task-rule"
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -179,9 +180,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     leadOutreachMessage({ from, to: lead.email, replyTo, subject, text: emailBody, messageId: emailId, at: now.toISOString(), sentBy: auth.session.email, source: lead.source }),
   )
 
-  // Schedule the follow-up reminder
-  const followUp = new Date(now)
-  followUp.setDate(followUp.getDate() + FOLLOWUP_DAYS)
+  // Schedule the follow-up reminder, counted from the day it is in San Antonio
+  const followUp = new Date(`${centralDay(now)}T00:00:00Z`)
+  followUp.setUTCDate(followUp.getUTCDate() + FOLLOWUP_DAYS)
   const followUpDate = followUp.toISOString().split("T")[0]
 
   try {

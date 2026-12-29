@@ -16,7 +16,7 @@ import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS } from "../agent/send-e
 import { checkBudget, createTask, step } from "../agent/ledger-server"
 import { LedgerRefused, ROUTING_OUTCOMES, budgetRoot, childLineage, engineRunOf, newTask, verifyChain, type AgentTask } from "../agent/ledger"
 import { approvalStatus, type SendApproval } from "../send-approval"
-import { ENGINE_RETENTION_MS, ENGINE_WAIT_CAP_MS, sweepAgentTasks, type EngineRunStatus } from "../agent/sweep"
+import { ENGINE_RETENTION_MS, ENGINE_WAIT_CAP_MS, SWEEP_RUN_CAP, UNKNOWN_OBJECTIVE, sweepAgentTasks, type EngineRunStatus } from "../agent/sweep"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { INTAKE_HOLDS_COLLECTION, type IntakeHold } from "../agent/intake"
 import { precheckArrival, type DismissedSenders } from "../agent/solicitation"
@@ -416,6 +416,42 @@ test("the sweep runs tasks left queued past their grace, fails dead runs, and le
   assert.deepEqual(out.failedStale, ["dead"])
   assert.equal(db.task("dead")!.state, "failed")
   assert.deepEqual(ran.sort(), ["old-1", "old-2"])
+})
+
+test("a run that throws does not stop the tasks after it, and is counted", async () => {
+  const db = new MemoryAgentDb()
+  for (const [i, id] of ["first", "second", "third"].entries()) await createTask(db, mkTask(id, { now: at(i * 1000) }), "system", NOW)
+  const quiet = console.error
+  console.error = () => {}
+  try {
+    const ran: string[] = []
+    const out = await sweepAgentTasks({
+      ...sweepDeps(db, 20 * 60_000),
+      run: async (t: AgentTask) => {
+        if (t.id === "first") throw new Error("the store is down")
+        ran.push(t.id)
+        return { ok: true }
+      },
+    })
+    assert.deepEqual([out.threw, out.ran, ran, out.waiting], [["first"], ["second", "third"], ["second", "third"], 0])
+  } finally {
+    console.error = quiet
+  }
+})
+
+test("tasks nothing can run are closed and never hold up a newer one", async () => {
+  const db = new MemoryAgentDb()
+  const old = Array.from({ length: SWEEP_RUN_CAP + 1 }, (_, i) => `old-${i}`)
+  for (const [i, id] of old.entries()) await createTask(db, mkTask(id, { objective: "retired-kind", now: at(i * 1000) }), "system", NOW)
+  await createTask(db, mkTask("new", { now: at(60_000) }), "system", NOW)
+  const run = async (t: AgentTask) => (t.objective === "intake-reply" ? { ok: true } : { ok: false, code: UNKNOWN_OBJECTIVE })
+  const out = await sweepAgentTasks({ ...sweepDeps(db, 20 * 60_000), run })
+  assert.deepEqual([out.ran, out.unknown, out.waiting], [["new"], old, 0])
+  for (const id of old) {
+    assert.equal(db.task(id)?.state, "failed")
+    assert.deepEqual([db.entries(id).at(-1)!.kind, db.entries(id).at(-1)!.reasonCode], ["run_refused", UNKNOWN_OBJECTIVE])
+    assert.equal(verifyChain(db.entries(id)).ok, true)
+  }
 })
 
 test("the token guard: an arrival marked spam or duplicate is refused before any model call, and no draft is queued", async () => {

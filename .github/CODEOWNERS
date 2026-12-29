@@ -265,6 +265,7 @@ AGENTS.md                                    @434media/founder
 /lib/__tests__/security-headers.test.ts      @434media/founder
 /lib/firebase-admin.ts                       @434media/founder
 /lib/cron-auth.ts                            @434media/founder
+/lib/cron-watchdog.ts                        @434media/founder
 /lib/unsubscribe-token.ts                    @434media/founder
 /lib/owned-meta-oauth.ts                     @434media/founder
 /lib/owned-meta-connection.ts                @434media/founder

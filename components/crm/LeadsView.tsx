@@ -23,6 +23,7 @@ import { HowItWorks } from "@/components/admin/HowItWorks"
 import { useSelection } from "@/components/admin/SubmissionStateUI"
 import { Dropdown } from "@/components/crm/Dropdown"
 import { useTeamMembers } from "@/hooks/useTeamMembers"
+import { centralDay } from "@/lib/task-rule"
 
 type LeadView = "priority" | "all" | "followup" | "sequence"
 
@@ -83,8 +84,9 @@ function formatRelative(iso?: string): string {
   return d.toLocaleDateString()
 }
 
+// San Antonio's day, as the follow-up queue counts it.
 function todayIso(): string {
-  return new Date().toISOString().split("T")[0]
+  return centralDay(new Date())
 }
 
 export function LeadsView({

@@ -250,6 +250,19 @@ export function redactEmails(text: string): string {
   return text.replace(/[^\s@<>"'(),;:]+@[^\s@<>"'(),;:]+\.[a-z]{2,}/gi, "<email>")
 }
 
+/**
+ * How an hourly push ended. Partial when a member was refused and is not settled, or when an opt-out was not written to
+ * Mailchimp or the opt-outs could not be read (`null`). An address marked permanently deleted or invalid is settled: it
+ * is counted in `errors` once and skipped from then on. Members left for the next run are not a failure.
+ */
+export function pushRunStatus(
+  push: { errors: number; markedRemoved: number; markedInvalid: number } | null | undefined,
+  optOuts: { failed: number } | null,
+): "success" | "partial" {
+  const refused = push ? push.errors - push.markedRemoved - push.markedInvalid : 0
+  return refused > 0 || !optOuts || optOuts.failed > 0 ? "partial" : "success"
+}
+
 export interface DrainResult {
   attempted: number
   newMembers: number
