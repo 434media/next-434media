@@ -202,7 +202,7 @@ test("M1: send-outreach decides consent with outreachConsentDecision and keeps n
 // ── TSK-143 ──
 
 /** Sends one invented event with made-up credentials and a fake fetch, in the environment given; nothing reaches Google. */
-async function sendGa4(env: { VERCEL_ENV?: string; GA4_MP_DEBUG?: string }) {
+async function sendGa4(env: { VERCEL_ENV?: string; GA4_MP_DEBUG?: string }, keepAlive?: (sent: Promise<unknown>) => void) {
   const settings: Record<string, string | undefined> = {
     VERCEL_ENV: undefined,
     GA4_MP_DEBUG: undefined,
@@ -229,7 +229,7 @@ async function sendGa4(env: { VERCEL_ENV?: string; GA4_MP_DEBUG?: string }) {
   }) as typeof fetch
   console.info = (...args: unknown[]) => void logged.push(args.join(" "))
   try {
-    const result = await sendMeasurementProtocolEvents({ client_id: "invented", events: [{ name: "lead_capture" }] })
+    const result = await sendMeasurementProtocolEvents({ client_id: "invented", events: [{ name: "lead_capture" }] }, keepAlive ? { keepAlive } : {})
     return { result, requests, logged }
   } finally {
     globalThis.fetch = realFetch
@@ -260,4 +260,15 @@ test("TSK-143: GA4_MP_DEBUG=1 off Production reaches Google's validation endpoin
   const { result, requests } = await sendGa4({ VERCEL_ENV: "preview", GA4_MP_DEBUG: "1" })
   assert.deepEqual(requests, [{ method: "POST", endpoint: "https://www.google-analytics.com/debug/mp/collect" }])
   assert.deepEqual(result, { ok: true })
+})
+
+test("TSK-143: the server is kept running until a GA4 event has gone out, though no caller waits for it", async () => {
+  const kept: Promise<unknown>[] = []
+  await sendGa4({ VERCEL_ENV: "production" }, (sent) => void kept.push(sent))
+  assert.equal(kept.length, 1)
+  assert.deepEqual(await kept[0], { ok: true })
+  assert.match(src("lib/ga4-measurement-protocol.ts"), /import \{ after \} from "next\/server"[\s\S]*keepAlive = after\b/)
+  const held: Promise<unknown>[] = []
+  await sendGa4({ VERCEL_ENV: "preview" }, (sent) => void held.push(sent))
+  assert.equal(held.length, 0)
 })
