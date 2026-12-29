@@ -5,7 +5,7 @@ import { Volume2, VolumeX } from "lucide-react"
 import Image from "next/image"
 import TXMXNewsletter from "@/components/txmx/TXMXNewsletter"
 
-export default function ShopClient() {
+export default function ShopClient({ film, still }: { film?: string; still?: string }) {
   const [showNewsletter, setShowNewsletter] = useState(false)
   const [isMuted, setIsMuted] = useState(true)
   const [showSoundButton, setShowSoundButton] = useState(false)
@@ -84,9 +84,9 @@ export default function ShopClient() {
               loop
               playsInline
               className="w-full h-full object-cover"
-              poster="https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/shop-poster.png"
+              poster={still}
             >
-              <source src="https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/TXMX%20DROP%20TEASER%20V2.mp4" type="video/mp4" />
+              <source src={film} type="video/mp4" />
               Your browser does not support the video tag.
             </video>
           </div>
@@ -154,7 +154,7 @@ export default function ShopClient() {
                 playsInline
                 className="w-full h-full object-cover"
               >
-                <source src="https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/TXMX%20DROP%20TEASER%20V2.mp4" type="video/mp4" />
+                <source src={film} type="video/mp4" />
                 Your browser does not support the video tag.
               </video>
 
