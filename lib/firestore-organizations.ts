@@ -112,7 +112,7 @@ export async function createOrganization(input: NewOrganization): Promise<Organi
     const claim = domain ? db.collection(DOMAINS).doc(domainClaimId(domain)) : null
     if (claim) {
       const snap = await tx.get(claim)
-      if (snap.exists) throw new DuplicateError(`${domain} already belongs to an organization.`, snap.data()?.organization_id as string)
+      if (snap.exists) throw new DuplicateError(`${domain} already belongs to an organization.`, snap.data()?.organization_id as string, "organization")
     }
     tx.set(ref, stripUndefined({ ...input, domain, created_at: now, updated_at: now }))
     if (claim) tx.set(claim, { domain, organization_id: ref.id, at: now })
@@ -165,7 +165,7 @@ export async function updateOrganization(id: string, patch: Partial<NewOrganizat
         const claim = db.collection(DOMAINS).doc(domainClaimId(domain))
         const snap = await tx.get(claim)
         const holder = snap.data()?.organization_id as string | undefined
-        if (snap.exists && holder !== id) throw new DuplicateError(`${domain} already belongs to an organization.`, holder as string)
+        if (snap.exists && holder !== id) throw new DuplicateError(`${domain} already belongs to an organization.`, holder as string, "organization")
         if (!snap.exists) tx.set(claim, { domain, organization_id: id, at: now })
       }
       if (oldClaim && oldSnap?.exists && oldSnap.data()?.organization_id === id) tx.delete(oldClaim)

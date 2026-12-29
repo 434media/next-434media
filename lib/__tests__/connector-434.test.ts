@@ -1890,6 +1890,38 @@ test("add_contact: the founder's add still opens the private company their websi
   }
 })
 
+test("contact tools: a private company a contact is linked to is never named, found by, or ended (TSK-176)", async () => {
+  const store = new MemoryStore(), d = contactDeps(store)
+  const p = await contact(store, "Ada Example", { emails: ["ada@example.net"] }, { name: "Widget Works", domain: "widgets.example" })
+  const quiet = await store.createOrganization({ name: "Quiet Example Co", domain: "quiet.example", roles: [], visibility: "private", legacy_refs: [] })
+  const hidden = await store.createAffiliation({ person_id: p.id, organization_id: quiet.id, role: "client", title: "Adviser", active: true })
+  const only = await contact(store, "Bo Other")
+  await store.createAffiliation({ person_id: only.id, organization_id: quiet.id, role: "client", active: true })
+  const read = async (id = p.id) => { const r = await whole(d, id); return [r.contact.company, r.contact.other_companies, JSON.stringify(r).includes("Quiet")] }
+  assert.deepEqual(await read(), ["Widget Works", undefined, false])
+  assert.deepEqual(await read(only.id), [null, undefined, false], "word for word as someone with no company")
+  assert.deepEqual(await readContact(d, ME, { query: "quiet example", ...ARGS }), { matched: 0, contacts: [] })
+  const listed = await readContact(d, ME, { query: "example", ...ARGS })
+  assert.ok(!JSON.stringify(listed).includes("Quiet"), "nor in a search's rows")
+
+  // One company as far as the assistant was told, so it may be changed or cleared; the link it was not told of stays, and
+  // the company stays private.
+  const update = async (over: Record<string, unknown>, id = p.id) => updateContact(d, ME, { id, revision: (await whole(d, id)).contact.revision, ...over, ...ARGS })
+  const kept = () => [store.affs.get(hidden.id)?.active !== false, store.affs.get(hidden.id)?.title, store.orgs.get(quiet.id)?.visibility]
+  const moved = await update({ company: "Gadget House", company_website: "gadgets.example" })
+  assert.deepEqual([moved.changed, moved.notice, await read(), kept()], [["company"], undefined, ["Gadget House", undefined, false], [true, "Adviser", "private"]])
+  assert.deepEqual((await update({ company: "" })).changed, ["company"])
+  assert.deepEqual([await read(), kept()], [[null, undefined, false], [true, "Adviser", "private"]])
+  const nothing = await update({ company: "" }, only.id)
+  assert.deepEqual(nothing.changed, [], "nothing it was told of to end")
+  assert.ok(!JSON.stringify(nothing).includes("Quiet"))
+
+  // Added in the same moment as someone else's, an add is linked to a company it did not open: that is not named either.
+  const race = contactDeps(Object.assign(store, { findOrganizationByDomain: async () => null }))
+  const added = await adding(race, ME, { name: "Cy Third", email: "cy@quiet.example" })
+  assert.deepEqual([added.company, JSON.stringify(added).includes("Quiet"), store.orgs.get(quiet.id)?.visibility], [null, false, "private"])
+})
+
 test("add_contact: the first bookkeeper's contact is added, and the guard protects it and that company at once", async () => {
   const store = new MemoryStore(), db = new MemoryAgentDb(), d = contactDeps(store, db)
   // Someone at a record of that company with no website on file: the add makes a second record, linked by address.

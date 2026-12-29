@@ -58,7 +58,7 @@ import { isOwnDomain, normalizeEmail, organizationDomain, organizationNameKey } 
 import { stageMoveRefusal } from "./lifecycle"
 import { scoreOrganization } from "./score"
 import { affiliationRoleForDomain, rolesForDomain } from "./own-company"
-import { companyIsPrivate, effectiveVisibility } from "./visibility"
+import { canSee, companyIsPrivate, effectiveVisibility, type VisibilityViewer } from "./visibility"
 import { companyFromContact, type CompanyChoice, type SuppliedCard } from "./company-rule"
 import { isInLookup, normalizeArchivedMark } from "./lookup-mark"
 
@@ -179,10 +179,30 @@ export class DuplicateError extends Error {
   constructor(
     message: string,
     readonly existingId: string,
+    /** Which kind of record holds it. */
+    readonly kind: "person" | "organization",
   ) {
     super(message)
     this.name = "DuplicateError"
   }
+}
+
+/** Said when the record holding an email or a website is one this viewer may not see. Neither says whose it is. */
+export const EMAIL_NOT_USABLE = "That email address is already on file"
+export const WEBSITE_NOT_USABLE = "That website cannot be saved here. Ask the founder to add it."
+
+/**
+ * What someone is told when an email or a website is already held: which record has it, only when they may see that
+ * record (TSK-176). Fails closed: a record that is missing, or no viewer, gets the plain refusal with no id.
+ */
+export async function duplicateAnswer(
+  store: Pick<CoreStore, "getPerson" | "getOrganization">,
+  err: DuplicateError,
+  viewer: VisibilityViewer | null,
+): Promise<{ error: string; existing_id?: string }> {
+  const holder = viewer && (err.kind === "person" ? await store.getPerson(err.existingId) : await store.getOrganization(err.existingId))
+  if (viewer && holder && canSee(holder, viewer)) return { error: err.message, existing_id: err.existingId }
+  return { error: err.kind === "person" ? EMAIL_NOT_USABLE : WEBSITE_NOT_USABLE }
 }
 
 export class CoreRuleError extends Error {
@@ -322,6 +342,8 @@ export async function ensureOrganization(
     byName?: boolean
     /** True when this may open a private company: a business arrival, or the founder's own add. Never a staff member's add. */
     mayOpen?: boolean
+    /** Told the id of a private company this opened, so a decision that is undone can close it again. */
+    onOpened?: (organizationId: string) => void
     /** The Cleanup add run making it (TSK-117), written with a new Organization in the same write. */
     saved_by_run?: string
   },
@@ -338,7 +360,9 @@ export async function ensureOrganization(
   if (existing) {
     // A company first seen only through a personal contact becomes business once a business arrival names it.
     if (existing.visibility === "private" && visibility !== "private" && input.mayOpen === true) {
-      return store.updateOrganization(existing.id, { visibility: "business" })
+      const opened = await store.updateOrganization(existing.id, { visibility: "business" })
+      input.onOpened?.(opened.id)
+      return opened
     }
     return existing
   }
@@ -477,12 +501,14 @@ export async function recordArrival(
      * wrote does not point at it (TSK-168).
      */
     opensCompany?: boolean
+    /** Told the id of a private company this opened (`ensureOrganization`). */
+    onOpened?: (organizationId: string) => void
     /** A card the person supplied (email signature, contact card): step 2 of the company rule for a phone contact. */
     card?: SuppliedCard
   },
   cohorts: CohortLike[],
 ): Promise<{ person: Person; organization: Organization | null; activity: Activity; created: boolean; company?: CompanyChoice }> {
-  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, opensCompany, card, ...activityInput } = input
+  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, opensCompany, onOpened, card, ...activityInput } = input
   const problem = validateActivity({ ...activityInput })
   if (problem) throw new CoreRuleError(problem)
   const { person, created } = await ensurePerson(store, {
@@ -513,11 +539,11 @@ export async function recordArrival(
         : companyFromContact({ emails: [...(address_book?.emails ?? []).map((e) => e.value), input.contact.email], card })
     organization =
       company?.from === "email_domain"
-        ? await ensureOrganization(store, { website: company.domain, location: input.contact.location, mayOpen }, cohorts)
+        ? await ensureOrganization(store, { website: company.domain, location: input.contact.location, mayOpen, onOpened }, cohorts)
         : company?.from === "supplied_card"
           ? await ensureOrganization(
               store,
-              { name: company.name, website: company.domain, location: input.contact.location, byName: !company.domain, mayOpen },
+              { name: company.name, website: company.domain, location: input.contact.location, byName: !company.domain, mayOpen, onOpened },
               cohorts,
             )
           : null
@@ -532,6 +558,7 @@ export async function recordArrival(
         location: input.contact.location,
         visibility: person.relationship === "personal" ? "private" : "business",
         mayOpen,
+        onOpened,
       },
       cohorts,
     )
@@ -649,8 +676,11 @@ export async function triageActivity(
     lead_created: leadCreated,
     arrival_relationship: arrivalRelationship,
     ...(movedToLookup ? { moved_to_lookup: true } : {}),
-    ...(toOpen.length ? { companies_opened: toOpen } : {}),
+    ...(opened.size || toOpen.length ? { companies_opened: [...new Set([...opened, ...toOpen])] } : {}),
   })
+  // The private companies this decision has opened by the contact's email address or website, which an undo closes again.
+  const opened = new Set<string>()
+  const onOpened = (organizationId: string) => void opened.add(organizationId)
   let company: CompanyChoice | undefined
   // The private companies someone held as personal is already linked to, read before a company is added for them.
   let toOpen: string[] = []
@@ -682,6 +712,7 @@ export async function triageActivity(
         relationship,
         allowPrivate: founder,
         opensCompany: true,
+        onOpened,
         address_book: book,
       },
       cohorts,
@@ -691,7 +722,7 @@ export async function triageActivity(
     if (relationship === "business" && linked.relationship === "personal") {
       // The address matched someone he held as personal: his Business (or Lead) is the promotion, company and all.
       linked = await makeBusiness(linked)
-      company = await companyForPhoneContact(store, linked, activity.contact, cohorts)
+      company = await companyForPhoneContact(store, linked, activity.contact, cohorts, onOpened)
     }
     const toLookup = relationship === "personal" && arrival.created
     if (toLookup) linked = await keepInLookup(store, linked, actor, "personal")
@@ -723,7 +754,7 @@ export async function triageActivity(
   if (made) {
     person = await makeBusiness(made)
     if (decision === "promote" && person.lifecycle_stage === "contact") person = await store.updatePerson(person.id, { lifecycle_stage: "lead" })
-    company = await companyForPhoneContact(store, person, activity.contact, cohorts)
+    company = await companyForPhoneContact(store, person, activity.contact, cohorts, onOpened)
   } else {
     const ensured = await ensurePerson(store, {
       contact: activity.contact,
@@ -739,7 +770,12 @@ export async function triageActivity(
     if (toLookup) person = await keepInLookup(store, person, actor, "personal")
     if (phone && relationship === "business" && person.relationship === "personal") {
       person = await makeBusiness(person)
-      company = await companyForPhoneContact(store, person, activity.contact, cohorts)
+      company = await companyForPhoneContact(store, person, activity.contact, cohorts, onOpened)
+    } else if (phone && founder && relationship === "business" && activity.organization_id) {
+      // Someone the CRM already had as business, decided again after an undo: the undo closed the company this arrival had
+      // opened, so this decision opens that one again.
+      const org = await store.getOrganization(activity.organization_id)
+      if (org?.visibility === "private" && !isInLookup(org)) toOpen = [org.id]
     }
   }
   // A stored activity already links its Organization; one read from an old collection gets it matched or
@@ -747,7 +783,7 @@ export async function triageActivity(
   if (activity.read_only) {
     const org = await ensureOrganization(
       store,
-      { name: activity.contact.company, website: activity.contact.website, email: activity.contact.email, mayOpen: staffSee(person) },
+      { name: activity.contact.company, website: activity.contact.website, email: activity.contact.email, mayOpen: staffSee(person), onOpened },
       cohorts,
     )
     if (org) await ensureAffiliation(store, person.id, org.id, affiliationRoleForDomain(org.domain, "prospect"), activity.contact.title)
@@ -813,10 +849,16 @@ async function personMadeByArrival(store: CoreStore, activity: Activity): Promis
 }
 
 /** The company rule for a phone contact made business after it was stored: its work email's company, linked; else ask. */
-async function companyForPhoneContact(store: CoreStore, person: Person, contact: ActivityContact, cohorts: CohortLike[]): Promise<CompanyChoice> {
+async function companyForPhoneContact(
+  store: CoreStore,
+  person: Person,
+  contact: ActivityContact,
+  cohorts: CohortLike[],
+  onOpened: (organizationId: string) => void,
+): Promise<CompanyChoice> {
   const company = companyFromContact({ emails: [...person.emails, contact.email] })
   if (company.from !== "email_domain") return company
-  const organization = await ensureOrganization(store, { website: company.domain, location: contact.location, mayOpen: staffSee(person) }, cohorts)
+  const organization = await ensureOrganization(store, { website: company.domain, location: contact.location, mayOpen: staffSee(person), onOpened }, cohorts)
   if (organization) await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, "works_at"), contact.title)
   return company
 }
@@ -828,9 +870,9 @@ export const TRIAGE_UNDO_WINDOW_MS = 2 * 60 * 1000
  * Undo a triage decision made a moment ago (the founder, 2026-11-16, after a Lead tapped by accident): the activity goes
  * back to the inbox, the Person's stage and relationship go back to what they were (a Person this triage created goes
  * back to an unsorted contact, as the arrival proposed it), and a lead this triage created through the lead path is
- * removed. A lead that already existed is left alone. A private company the decision opened is private again. Only the
- * person who decided, or the founder, may undo, and only within TRIAGE_UNDO_WINDOW_MS. A record written before undo
- * existed is never undone.
+ * removed. A lead that already existed is left alone. A private company the decision opened, through a link or by the
+ * contact's email address or website, is private again. Only the person who decided, or the founder, may undo, and only
+ * within TRIAGE_UNDO_WINDOW_MS. A record written before undo existed is never undone.
  */
 export async function undoTriage(
   store: CoreStore,

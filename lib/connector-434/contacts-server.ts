@@ -26,7 +26,7 @@ import { isInLookup } from "../core-model/lookup-mark"
 import { moveToLookup, restoreFromLookup } from "../core-model/lookup-move"
 import { saveOldPerson } from "../core-model/old-records"
 import { CoreRuleError, DuplicateError, recordArrival, type CoreStore } from "../core-model/service"
-import { canSee, type VisibilityViewer } from "../core-model/visibility"
+import { canSee, companyIsPrivate, type VisibilityViewer } from "../core-model/visibility"
 import { domainFromEmail } from "../core-model/identity"
 import { visibleTasks } from "../founder-rows"
 import type { CohortLike } from "../prospecting/cohort-match"
@@ -242,7 +242,7 @@ export async function addContact(deps: ContactDeps, caller: WorkCaller, input: A
     })
     // Someone else added that address in the same moment, so this joined their contact instead of making one.
     if (!created) throw new WorkRefused(`Someone added a contact with that email at the same moment (id ${person.id}). ${bookkeeper ? "The founder finishes it in the admin." : "Read it, then change it with update_contact."}`, "duplicate", loggableId(person.id))
-    let company = organization?.name ?? null
+    let company = organization && !companyIsPrivate(organization) ? organization.name : null
     if (byName) {
       try {
         await editPersonRecord(deps.store, { ...v.crm, people: [...v.crm.people, person] }, person.id, { links: [{ ...byName, role: "works_at", title: c.title }] }, { viewer, actor: caller.email, assistant: c.assistant, cohorts })
@@ -306,7 +306,7 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
     await emailFree(deps, caller, e, { own: person.id })
   }
   const { edit, fields } = contactEdit(v, person, c)
-  if (!fields.length) return { id: person.id, changed: [], name: person.name, notice: "The contact already reads that way, so nothing was written." }
+  if (!fields.length) return { id: person.id, changed: [], name: person.name, notice: "That changes nothing on the contact, so nothing was written." }
   const cohorts = await deps.cohorts()
   await stillAsRead(deps, caller, found)
 
