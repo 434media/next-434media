@@ -640,6 +640,7 @@ function SpeakerDetailSlideout({ speaker, onClose, onEdit, onDelete }: {
 }) {
   return (
     <DetailDrawer
+      inset
       open={!!speaker}
       onClose={onClose}
       title={speaker?.name}

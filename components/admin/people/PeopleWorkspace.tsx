@@ -1026,6 +1026,7 @@ function ActivityDrawer({
   const [first, ...rest] = (a?.contact.name ?? "").trim().split(/\s+/)
   return (
     <DetailDrawer
+      inset
       open={Boolean(item)}
       onClose={onClose}
       title={item?.person?.name || a?.contact.name || a?.contact.email || ""}
@@ -1138,6 +1139,7 @@ function PersonDrawer({
   }
   return (
     <DetailDrawer
+      inset
       open={Boolean(id)}
       onClose={onClose}
       title={p?.name ?? (error ? "Not available" : "Loading…")}
@@ -1290,6 +1292,7 @@ function OrgDrawer({
   const o = detail?.organization
   return (
     <DetailDrawer
+      inset
       open={Boolean(id)}
       onClose={onClose}
       title={o?.name ?? (error ? "Not available" : "Loading…")}
@@ -1669,6 +1672,7 @@ function AddPersonDrawer({
   const input = "w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-neutral-300"
   return (
     <DetailDrawer
+      inset
       open={open}
       onClose={onClose}
       title="Add person"

@@ -49,6 +49,7 @@ export default function VendorDetailSlideout({
 
   return (
     <DetailDrawer
+      inset
       open={!!vendor}
       onClose={onClose}
       title={vendor?.name || ""}
