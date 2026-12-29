@@ -273,6 +273,9 @@
 
 # Sends email
 /lib/resend.ts                               @434media/founder
+/lib/sequence-reply-address.ts               @434media/founder
+/lib/suppression-record.ts                   @434media/founder
+/lib/__tests__/reply-and-opt-out.test.ts     @434media/founder
 /lib/notifications.ts                        @434media/founder
 /lib/email-templates/                        @434media/founder
 /lib/broadcast-*.ts                          @434media/founder

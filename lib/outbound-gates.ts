@@ -127,12 +127,14 @@ export type LookupWallDecision =
   | { kind: "send" }
   /** The address belongs to a person in the Lookup. Never overridden: restore them first. */
   | { kind: "refuse"; code: "in_lookup"; why: string }
+  /** The address belongs to a personal contact. Never overridden, and the refusal does not say whose. */
+  | { kind: "refuse"; code: "personal_contact"; why: string }
   /** The answer could not be read. A 1:1 send is refused; a sequence step waits for the next run. */
   | { kind: "hold"; code: "lookup_unreadable"; why: string }
 
 export interface LookupWallReaders {
   /** The stored Person who holds this address, or null (lib/firestore-people.ts findPersonByEmail). */
-  personByEmail: (email: string) => Promise<{ archived?: unknown } | null>
+  personByEmail: (email: string) => Promise<{ archived?: unknown; relationship?: unknown } | null>
 }
 
 /** The live reader: the email claim, then the Person. Loaded on use, so this module stays free of Firestore. */
@@ -147,7 +149,7 @@ export const liveLookupWallReaders: LookupWallReaders = {
  */
 export async function lookupWall(email: string, read: LookupWallReaders = liveLookupWallReaders): Promise<LookupWallDecision> {
   if (!email) return { kind: "send" }
-  let person: { archived?: unknown } | null
+  let person: { archived?: unknown; relationship?: unknown } | null
   try {
     person = await read.personByEmail(email)
   } catch (err) {
@@ -155,6 +157,11 @@ export async function lookupWall(email: string, read: LookupWallReaders = liveLo
   }
   if (person && isInLookup(person)) {
     return { kind: "refuse", code: "in_lookup", why: "this person is in the Lookup; restore them to the CRM before writing to them" }
+  }
+  // "Never in a sequence, broadcast or any outbound path" (lib/core-model/consent.ts canEmail): only the founder writes
+  // to a personal contact, one to one, from his own mail.
+  if (person?.relationship === "personal") {
+    return { kind: "refuse", code: "personal_contact", why: "this address is kept out of outreach; ask the founder" }
   }
   return { kind: "send" }
 }
