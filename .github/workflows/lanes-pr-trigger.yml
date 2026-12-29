@@ -1,7 +1,10 @@
-# Wakes the lanes check when a pull request is opened, pushed to, reopened or marked ready
-# (TSK-114). It does nothing itself: a pull_request run uses the pull request's own copy of
+# Wakes the lanes check when a pull request is opened, pushed to, reopened, marked ready or
+# edited (TSK-114). It does nothing itself: a pull_request run uses the pull request's own copy of
 # this file, with a read-only token and no secrets, so the judging happens in "Lanes" on
 # workflow_run, from the default branch.
+#
+# `edited` is a new title, description or base branch. The lane map is read from the base
+# branch, so a pull request whose base changed is judged again.
 #
 # Why not pull_request_target: since 2026-12-02 GitHub blocks that event in public
 # repositories that have no Actions event policy allowing it ("Default policy for
@@ -18,7 +21,7 @@ run-name: "Lanes PR trigger #${{ github.event.pull_request.number }}: ${{ github
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, ready_for_review, edited]
 
 permissions: {}
 

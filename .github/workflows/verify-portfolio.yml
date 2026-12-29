@@ -48,8 +48,8 @@ jobs:
           node-version: 22
           cache: pnpm
       # The verifier reads two files and uses no runtime dependencies beyond
-      # tsx, so a full install is unnecessary.
-      - run: pnpm add -g tsx
+      # tsx, so a full install is unnecessary. One exact version, so a new release is chosen here, not picked up unseen.
+      - run: pnpm add -g tsx@4.23.16
       - run: tsx scripts/verify-work-page.ts
 
       # This repository is public, so people's email addresses, phone numbers and movements stay out of it: they
