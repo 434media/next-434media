@@ -866,9 +866,8 @@ export const TRIAGE_UNDO_WINDOW_MS = 2 * 60 * 1000
  * back to the inbox, the Person's stage and relationship go back to what they were (a Person this triage created goes
  * back to an unsorted contact, as the arrival proposed it), and a lead this triage created through the lead path is
  * removed. A lead that already existed is left alone. A private company the decision opened, through a link or by the
- * contact's email address or website, is private again. Only the
- * person who decided, or the founder, may undo, and only within TRIAGE_UNDO_WINDOW_MS. A record written before undo
- * existed is never undone.
+ * contact's email address or website, is private again. Only the person who decided, or the founder, may undo, and only
+ * within TRIAGE_UNDO_WINDOW_MS. A record written before undo existed is never undone.
  */
 export async function undoTriage(
   store: CoreStore,

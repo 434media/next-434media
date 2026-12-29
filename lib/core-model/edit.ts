@@ -28,7 +28,6 @@ import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import { applyPersonEditToBook } from "./address-book"
 import type { CoreView } from "./assemble"
 import { personColdEditRefusal } from "./cold-gate"
-import { domainClearedSummary } from "./history-names"
 import { domainFromEmail, isOwnDomain, normalizeDomain, normalizeEmail } from "./identity"
 import { stageMoveRefusal } from "./lifecycle"
 import { isInLookup } from "./lookup-mark"
@@ -48,6 +47,7 @@ import {
   WEBSITE_NOT_USABLE,
 } from "./service"
 import { canHandlePersonal, canSee, canSetVisibility, companyIsPrivate, effectiveVisibility, type VisibilityViewer } from "./visibility"
+import { domainClearedSummary } from "./view-filter"
 
 /** Who is editing (`actor` is also the `added_by` of what the edit makes), and what they may see. */
 export interface EditContext extends EditedBy {
