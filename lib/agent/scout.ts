@@ -19,10 +19,9 @@
  * A skill that crosses one is a candidate. It is proposed ("improve") only when its evidence is whole: runs in the
  * window, its failures, tests or evals, the missing safeguard and an owner in the skill index. Missing any, it keeps
  * gathering evidence and says which. "Propose a new skill" needs the discovery evidence on Drive: the Drive bridge
- * (slice 3) brings it, after Polí's cut-over.
+ * (slice 3) brings it.
  *
- * Guardrails: at most MAX_OPEN_PROPOSALS open at once, the rest wait, counted; a held skill (HELD_SKILLS) is counted
- * and never proposed.
+ * Guardrail: at most MAX_OPEN_PROPOSALS open at once, the rest wait, counted.
  *
  * Slice 2. In draft, each proposal becomes one founder-owned To do row (`source: "skill-scout"`), with a fixed id
  * (`proposalId`), so nothing repeats: a skill with an open Scout row gets no second one, and a row decided or closed
@@ -30,7 +29,7 @@
  * ids, codes and counts only (`scout`): the founder's own words stay on the drafts he decided (`send_approvals`), and
  * only his drawer reads them. He decides in that drawer: **Approve: build it** (the row stays open for the build
  * coordinator, who gives it its own place in the build sequence first) or **Not now**, with a reason (the row closes).
- * Draft waits for Polí's cut-over: until then the switch refuses it and the pass writes nothing.
+ * Slice 4 (Polí's cut-over was 2026-12-24): the founder can turn Draft on, and Chief of Staff is proposed like any skill.
  *
  * Pure. lib/agent/scout-server.ts reads and writes.
  */
@@ -69,15 +68,6 @@ const DAY_MS = 24 * 60 * 60 * 1000
 export const FAULT_REASONS: Record<"approved" | "rejected", readonly string[]> = {
   approved: ["edited"],
   rejected: ["tone", "facts", "routing"],
-}
-
-/**
- * Skills the scout counts but never proposes, and why. Chief of Staff runs Polí, whose two clean weeks end at the
- * cut-over; nothing is proposed for it before then (plan 2026-12-14, guardrails). Removed by a pull request after the
- * cut-over, when Draft is turned on.
- */
-export const HELD_SKILLS: Record<string, string> = {
-  "chief-of-staff": "polis-clean-weeks",
 }
 
 export const EVIDENCE = ["executions", "failures", "tests", "safeguards", "owner"] as const
@@ -250,8 +240,7 @@ export function planScout(input: ScoutInput): ScoutPlan {
       owner: !!evidence.owner,
     }
     const missing = EVIDENCE.filter((k) => !have[k])
-    const held = HELD_SKILLS[name]
-    candidates.push({ skill: name, recommendation: held ? "held" : missing.length ? "keep-gathering" : "improve", triggers, evidence, missing, ...(held ? { held } : {}) })
+    candidates.push({ skill: name, recommendation: missing.length ? "keep-gathering" : "improve", triggers, evidence, missing })
   }
 
   const improve = candidates.filter((c) => c.recommendation === "improve").sort((a, b) => b.evidence.failures - a.evidence.failures || a.skill.localeCompare(b.skill))
@@ -277,7 +266,7 @@ export function planScout(input: ScoutInput): ScoutPlan {
     propose: fresh.slice(0, room),
     waiting: fresh.slice(room),
     gathering: candidates.filter((c) => c.recommendation === "keep-gathering"),
-    held: [...candidates.filter((c) => c.recommendation === "held"), ...unnamed],
+    held: unnamed,
     open,
     recent,
   }
