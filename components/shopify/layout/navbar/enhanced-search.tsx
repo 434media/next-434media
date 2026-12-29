@@ -32,7 +32,6 @@ export default function EnhancedSearch() {
   // Trending searches - could be fetched from an API in a real implementation
   const trendingSearches: SearchSuggestion[] = [
     { text: "TXMX Boxing", type: "trending" },
-    { text: "VemosVamos", type: "trending" },
     { text: "MilCityUSA", type: "trending" },
     { text: "DEVSA", type: "trending" },
   ]
@@ -40,7 +39,6 @@ export default function EnhancedSearch() {
   // Collections, by their Shopify handle (the address of the collection page)
   const collections = [
     { text: "TXMX Boxing", handle: "txmx-boxing" },
-    { text: "VemosVamos", handle: "vemosvamos" },
     { text: "MilCityUSA", handle: "milcityusa" },
     { text: "DEVSA", handle: "devsa" },
   ]
@@ -444,7 +442,7 @@ export default function EnhancedSearch() {
                     {/* Collections */}
                     <div>
                       <h3 className="t-heading-xs text-[var(--color-on-dark-text)] mb-3">Collections</h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         {collections.map((collection, index) => (
                           <motion.div
                             key={`collection-${index}`}
