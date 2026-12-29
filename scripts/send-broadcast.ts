@@ -57,6 +57,11 @@ async function main() {
 
   console.log(JSON.stringify(result, null, 1))
 
+  if (result.unclear.length > 0) {
+    console.error(
+      `\n⚠️  STOPPED. ${result.unclear.length} may or may not have gone out: Resend never gave a clear answer. They are in the ledger as "${result.broadcastId}:unclear", so a re-run leaves them out. Check Resend's log; for any that did not go out, delete its ledger record, then re-run.\n`,
+    )
+  }
   if (APPLY && result.sentEmails.length > 0) {
     // Only the emails that actually sent were recorded (not failures), so failures can be retried on a re-run.
     console.log(`\n✅ Sent ${result.sent}/${result.attempted} (invalid ${result.invalid}, failed ${result.failed}) — recorded ${result.sentEmails.length} to ledger. Broadcast ${result.broadcastId}\n`)

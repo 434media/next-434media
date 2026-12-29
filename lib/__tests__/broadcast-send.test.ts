@@ -9,8 +9,9 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { parseControls } from "../agent/controls"
-import { sendBroadcast, type BroadcastPayload, type BroadcastSender } from "../broadcast-send"
+import { batchKey, sendBroadcast, type BroadcastPayload, type BroadcastSender } from "../broadcast-send"
 import { RESEND_DOMAIN } from "../resend"
+import { SendRefused } from "../send-refusal"
 
 process.env.UNSUBSCRIBE_SECRET ||= "test-secret-for-broadcast-send"
 
@@ -26,7 +27,7 @@ class FakeSender implements BroadcastSender {
     const r = this.rule(kind, ++this.n, to)
     this.calls.push({ kind, key, to })
     if (r === "throw") throw new Error("network down")
-    if (r === "refuse") throw new Error("Resend refused")
+    if (r === "refuse") throw new SendRefused("Resend refused")
   }
   batch(chunk: BroadcastPayload[], key: string) { return this.go("batch", chunk, key) }
   single(p: BroadcastPayload, key: string) { return this.go("single", [p], key) }
@@ -88,13 +89,13 @@ test("M6: every accepted batch and every single send is recorded as it happens, 
 })
 
 test("M6: every hand-off has an idempotency key; the fallback singles get their own", async () => {
-  const sender = new FakeSender((kind, n) => (kind === "batch" && n === 1 ? "throw" : "ok"))
+  const sender = new FakeSender((kind, n) => (kind === "batch" && n === 1 ? "refuse" : "ok"))
   const h = harness(sender, people(3))
   await sendBroadcast(h.opts)
   assert.deepEqual(
     sender.calls.map((c) => [c.kind, c.key]),
     [
-      ["batch", "test-campaign-b0"],
+      ["batch", batchKey("test-campaign", people(3).map((p) => p.email))],
       ["single", "test-campaign-p0@example.com"],
       ["single", "test-campaign-p1@example.com"],
       ["single", "test-campaign-p2@example.com"],
@@ -121,4 +122,61 @@ test("M6: Stop all mid-run stops the loop; what was sent before it is recorded",
   assert.equal(r.stoppedAll, true)
   assert.equal(r.sent, 100)
   assert.equal(h.ledger.length, 100)
+})
+
+test("a batch with no clear answer is asked once more under the same key, never address by address", async () => {
+  const sender = new FakeSender((_kind, n) => (n === 1 ? "throw" : "ok"))
+  const h = harness(sender, people(3))
+  const r = await sendBroadcast(h.opts)
+  assert.deepEqual(sender.calls.map((c) => c.kind), ["batch", "batch"])
+  assert.equal(sender.calls[0].key, sender.calls[1].key)
+  assert.deepEqual([r.sent, r.unclear], [3, []])
+})
+
+test("with no clear answer twice the run stops, names who is in doubt, and the ledger keeps a re-run off them", async () => {
+  const everyone = people(250)
+  for (const again of ["throw", "refuse"] as const) {
+    const sender = new FakeSender((_kind, n) => (n === 2 ? "throw" : n === 3 ? again : "ok"))
+    const h = harness(sender, everyone)
+    const ids: string[] = []
+    const record = h.opts.record
+    h.opts.record = async (emails: string[], id?: string) => { ids.push(id!); await record(emails) }
+    const r = await sendBroadcast(h.opts)
+    const doubted = everyone.slice(100, 200).map((p) => p.email)
+    assert.deepEqual([r.sent, r.failed, r.unclear, sender.calls.length], [100, 0, doubted, 3], again)
+    assert.ok(!r.sentEmails.some((e) => doubted.includes(e)), "someone in doubt is not reported as sent")
+    assert.deepEqual(ids, ["test-campaign-1", "test-campaign-1:unclear"])
+    // The re-run, as scripts/send-broadcast.ts builds it: only the people no one has tried.
+    const rerun = new FakeSender()
+    await sendBroadcast({ ...h.opts, sender: rerun, recipients: everyone.filter((p) => !h.ledger.includes(p.email)) })
+    assert.deepEqual(rerun.calls.flatMap((c) => c.to), everyone.slice(200).map((p) => p.email))
+  }
+})
+
+test("one address with no clear answer stops the run there; a refusal of one address does not", async () => {
+  const sender = new FakeSender((kind, _n, to) => (kind === "batch" ? "refuse" : to[0] === "p0@example.com" ? "refuse" : to[0] === "p2@example.com" ? "throw" : "ok"))
+  const h = harness(sender, people(5))
+  const r = await sendBroadcast(h.opts)
+  assert.deepEqual([r.sentEmails, r.errors.map((e) => e.email), r.unclear], [["p1@example.com"], ["p0@example.com"], ["p2@example.com"]])
+  assert.ok(!sender.calls.some((c) => c.to[0] === "p3@example.com"))
+  // Nor does the next batch go.
+  const more = new FakeSender((kind, _n, to) => (kind === "batch" ? "refuse" : to[0] === "p2@example.com" ? "throw" : "ok"))
+  const r2 = await sendBroadcast(harness(more, people(150)).opts)
+  assert.deepEqual([r2.batches, r2.unclear], [1, ["p2@example.com"]])
+})
+
+test("Stop all pressed after an unclear answer stops the second try too", async () => {
+  let reads = 0
+  const sender = new FakeSender(() => "throw")
+  const h = harness(sender, people(3))
+  h.opts.controls = () => Promise.resolve(parseControls({ stopped: ++reads > 1, skills: {}, sends: {} }))
+  const r = await sendBroadcast(h.opts)
+  assert.deepEqual([sender.calls.length, r.sent, r.unclear.length], [1, 0, 3])
+})
+
+test("a batch's key is its people's: the same on a re-run in any order, another for anyone else", () => {
+  const [a, b, c] = ["a@example.com", "b@example.com", "c@example.com"]
+  assert.equal(batchKey("x", [a, b]), batchKey("x", [" B@example.com", a]))
+  assert.notEqual(batchKey("x", [a, b]), batchKey("x", [a, c]))
+  assert.notEqual(batchKey("x", [a, b]), batchKey("y", [a, b]))
 })

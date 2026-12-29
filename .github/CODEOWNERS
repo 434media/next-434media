@@ -283,6 +283,7 @@
 /lib/lead-with-ops-call-request.ts           @434media/founder
 /lib/lead-with-ops-feedback-handler.ts       @434media/founder
 /lib/outreach-*.ts                           @434media/founder
+/lib/send-refusal.ts                         @434media/founder
 /lib/mailchimp-*.ts                          @434media/founder
 /lib/newsletter-subscribe.ts                 @434media/founder
 /lib/welcome-email.ts                        @434media/founder
