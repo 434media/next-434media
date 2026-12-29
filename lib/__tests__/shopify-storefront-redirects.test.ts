@@ -4,10 +4,11 @@
  * storefront path must land on a page this site has, and a Shopify `?variant=<id>` must become the site's own option
  * selection. Matching uses path-to-regexp, the matcher Next.js compiles redirect sources with.
  */
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import ts from "typescript"
 import { SHOPIFY_STOREFRONT_REDIRECTS, variantSelectionQuery } from "../shopify-storefront-redirects"
 
 // Next.js ships the matcher untyped.
@@ -84,4 +85,87 @@ test("no variant, an unknown one or a malformed one leaves the page as it is", (
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "" }), null)
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "gid://shopify/ProductVariant/1001" }), null)
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "1001/../x" }), null)
+})
+
+// Landing on a page is not enough: Next.js hands every page, layout and route its `params` and `searchParams` as
+// promises, and reading them without `await` gives undefined, not an error. The build does not check types
+// (`ignoreBuildErrors`), so nothing else catches a file still written the old way; the shop's collection pages failed
+// live for it. The scan covers the whole of app/.
+const REQUEST_FILE = /^(page|layout|route|default|opengraph-image|twitter-image|icon|apple-icon)\.tsx?$/
+
+function requestFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const at = path.join(dir, e.name)
+    return e.isDirectory() ? requestFiles(at) : REQUEST_FILE.test(e.name) ? [at] : []
+  })
+}
+
+/** Each `params` or `searchParams` declared in this source with no Promise in its type, as "name: type". */
+function notPromised(source: string): string[] {
+  const file = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const found: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertySignature(node) && /^(params|searchParams)$/.test(node.name.getText(file))) {
+      const type = node.type
+      const either = type && ts.isUnionTypeNode(type) ? type.types : [type]
+      const promised = either.some((t) => t && ts.isTypeReferenceNode(t) && t.typeName.getText(file) === "Promise")
+      if (!promised) found.push(`${node.name.getText(file)}: ${type?.getText(file) ?? "untyped"}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found
+}
+
+test("every page, layout and route takes params and searchParams as promises", () => {
+  const files = requestFiles(path.join(ROOT, "app"))
+  assert.ok(files.length > 100, `only ${files.length} files found: is the scan looking in the right place?`)
+  const bad = files.flatMap((f) => notPromised(readFileSync(f, "utf8")).map((hit) => `${path.relative(ROOT, f)} ${hit}`))
+  assert.deepEqual(bad, [])
+})
+
+test("the scan sees the old way, optional or not, and accepts the current one", () => {
+  assert.deepEqual(
+    notPromised("export default function P({ params, searchParams }: { params: { id: string }; searchParams?: { q?: string } }) {}"),
+    ["params: { id: string }", "searchParams: { q?: string }"],
+  )
+  assert.deepEqual(notPromised("export default async function P({ params }: { params: Promise<{ id: string }> }) {}"), [])
+  assert.deepEqual(notPromised("fetch(url, { params: { id: 1 } })"), [])
+})
+
+// VemosVamos is retired, but its empty collection still exists in Shopify, which lists it and answers for it. fetch is
+// stubbed with that answer: no request leaves the machine.
+test("the retired VemosVamos collection is not listed and its address is not found", async () => {
+  // lib/shopify reads these when it loads, so they are set before the import. Placeholders only.
+  process.env.SHOPIFY_STORE_DOMAIN = "test-store.example"
+  process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN = "test-token"
+  const node = (handle: string) => ({ handle, title: handle, description: "", seo: {}, updatedAt: "2026-01-01T00:00:00Z" })
+  const inShopify = ["txmx-boxing", "vemosvamos", "hidden-homepage", "devsa"]
+  mock.method(globalThis, "fetch", async (_url: string, init: { body: string }) => {
+    const wanted: string | undefined = JSON.parse(init.body).variables?.handle
+    // Shopify matches a handle in any letter case and answers with the stored one.
+    const found = inShopify.find((h) => h === wanted?.toLowerCase())
+    const data = wanted ? { collection: found ? node(found) : null } : { collections: { edges: inShopify.map((h) => ({ node: node(h) })) } }
+    return new Response(JSON.stringify({ data }), { status: 200 })
+  })
+  try {
+    const { getCollection, getCollections } = await import("../shopify")
+    assert.deepEqual((await getCollections()).map((c) => c.handle), ["", "txmx-boxing", "devsa"])
+    // The collection page and its metadata call notFound() when this is undefined.
+    assert.equal(await getCollection("vemosvamos"), undefined)
+    assert.equal(await getCollection("VemosVamos"), undefined)
+    assert.equal((await getCollection("txmx-boxing"))?.path, "/search/txmx-boxing")
+  } finally {
+    mock.restoreAll()
+  }
+})
+
+test("no shop page or component names VemosVamos", () => {
+  const source = (at: string): string[] =>
+    readdirSync(path.join(ROOT, at), { withFileTypes: true }).flatMap((e) =>
+      e.isDirectory() ? source(`${at}/${e.name}`) : /\.tsx?$/.test(e.name) ? [`${at}/${e.name}`] : [],
+    )
+  const files = [...source("app/(shop)"), ...source("components/shopify"), "lib/collection-images.ts", "lib/collection-config.ts"]
+  assert.ok(files.length > 20, `only ${files.length} files found: is the scan looking in the right place?`)
+  assert.deepEqual(files.filter((f) => /vemos[\s_-]*vamos/i.test(readFileSync(path.join(ROOT, f), "utf8"))), [])
 })

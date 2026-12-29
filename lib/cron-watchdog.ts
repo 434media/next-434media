@@ -1,9 +1,9 @@
 /**
  * The cron watchdog (434 build sequence V1 item 2: "an alert for an automatic job that never fires"; checklist §11, "A
- * cron run that never fires raises no alert"). A failed run already leaves a record (lib/cron-auth.ts, cron_runs); a run
- * that never starts leaves nothing, and nothing reads an absence. So every cron marks a heartbeat when it fires
- * (lib/cron-heartbeat.ts), and the watchdog compares each schedule in vercel.json, the one list of them, with the
- * jobs' heartbeats.
+ * cron run that never fires raises no alert"). A run that never starts leaves nothing, and nothing reads an absence. So
+ * every cron marks a heartbeat when it fires (lib/cron-heartbeat.ts), and the watchdog compares each schedule in
+ * vercel.json, the one list of them, with the jobs' heartbeats. A run that starts and fails leaves its record
+ * (lib/cron-auth.ts, cron_runs), and the watchdog reads those too (`failedJobs`).
  *
  * Pure: schedules, due times and the decision. The route (app/api/cron/cron-watchdog) reads and alerts.
  */
@@ -12,6 +12,20 @@
 export interface CronEntry { path: string; schedule: string }
 export interface Heartbeat { job: string; lastFiredAt: string; firstFiredAt?: string }
 export interface Missed { job: string; schedule: string; dueAt: string; lastFiredAt: string | null }
+/** One finished run, as cron_runs holds it (lib/cron-auth.ts). */
+export interface FinishedRun { job: string; status: string; message?: string; finishedAt: string }
+export interface FailedJob {
+  job: string
+  /** Runs that did not end in success, of the runs read. */
+  failed: number
+  runs: number
+  /** The latest failed run: how it ended, when, and what it said. */
+  status: string
+  at: string
+  message: string
+  /** Whether a later run of the job succeeded. */
+  recovered: boolean
+}
 
 /**
  * Who the watchdog's emails go to. `ADMIN_ALERT_EMAIL` is the alert address, comma-separated, kept apart from sign-in
@@ -123,4 +137,47 @@ export function missedCrons(crons: CronEntry[], heartbeats: Map<string, Heartbea
     out.push({ job, schedule: c.schedule, dueAt: due.toISOString(), lastFiredAt: hb?.lastFiredAt ?? null })
   }
   return out
+}
+
+/**
+ * A failing job is reported again only after this long. Shorter than a day on purpose: a daily job that fails every day
+ * is read a little under 24 hours after its last report, and must be reported each time.
+ */
+export const FAILURE_REPEAT_MS = 20 * 60 * 60_000
+/** The furthest back the watchdog reads finished runs, when its own checks were missed. */
+export const RUNS_LOOKBACK_MS = 24 * 60 * 60_000
+/** A run is stored a moment after the time it says it finished, so each read starts this much before the last one. */
+export const RUNS_OVERLAP_MS = 5 * 60_000
+
+/** Where this check starts reading finished runs: just before the last read, or an hour back when there was none. */
+export function runsSince(lastReadAt: string | null | undefined, now: Date): string {
+  const last = Date.parse(lastReadAt ?? "")
+  const from = Number.isFinite(last) ? last : now.getTime() - 60 * 60_000
+  return new Date(Math.max(from - RUNS_OVERLAP_MS, now.getTime() - RUNS_LOOKBACK_MS)).toISOString()
+}
+
+/**
+ * The scheduled jobs that ran and did not end in success, each told once per FAILURE_REPEAT_MS (`reportedAt`: when each
+ * job was last reported). Only the jobs in `crons`: a publish a person started writes its own runs, and tells them.
+ */
+export function failedJobs(runs: FinishedRun[], crons: CronEntry[], reportedAt: Record<string, string>, now: Date): FailedJob[] {
+  const scheduled = new Set(crons.map((c) => jobOf(c.path)))
+  const byJob = new Map<string, FinishedRun[]>()
+  for (const r of runs) if (scheduled.has(r.job)) byJob.set(r.job, [...(byJob.get(r.job) ?? []), r])
+  const out: FailedJob[] = []
+  for (const [job, all] of byJob) {
+    const bad = all.filter((r) => r.status !== "success").sort((a, b) => a.finishedAt.localeCompare(b.finishedAt))
+    const last = bad.at(-1)
+    if (!last || now.getTime() - Date.parse(reportedAt[job] ?? "") < FAILURE_REPEAT_MS) continue
+    out.push({
+      job,
+      failed: bad.length,
+      runs: all.length,
+      status: last.status,
+      at: last.finishedAt,
+      message: (last.message ?? "").replace(/\s+/g, " ").trim().slice(0, 300),
+      recovered: all.some((r) => r.status === "success" && r.finishedAt > last.finishedAt),
+    })
+  }
+  return out.sort((a, b) => a.job.localeCompare(b.job))
 }

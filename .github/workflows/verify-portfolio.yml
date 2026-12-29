@@ -48,8 +48,8 @@ jobs:
           node-version: 22
           cache: pnpm
       # The verifier reads two files and uses no runtime dependencies beyond
-      # tsx, so a full install is unnecessary.
-      - run: pnpm add -g tsx
+      # tsx, so a full install is unnecessary. One exact version, so a new release is chosen here, not picked up unseen.
+      - run: pnpm add -g tsx@4.23.16
       - run: tsx scripts/verify-work-page.ts
 
       # This repository is public, so people's email addresses, phone numbers and movements stay out of it: they
@@ -89,6 +89,8 @@ jobs:
       # repo is actually exposed to, someone editing a generated file by hand.
       # "Are the types current with the schemas" is checked where the schemas are.
       - run: tsx scripts/sor/verify-types.ts
+      # The record loader writes only the six dropdown lists it knows.
+      - run: tsx --test lib/__tests__/sor-enum-collections.test.ts
 
       # The visual system's source — logo artwork, the spec, the palette with
       # its provenance — is canonical in the private context repository, so CI
@@ -119,6 +121,8 @@ jobs:
       # Stop all is read immediately before every outbound send; a failed consent read holds an unattended step;
       # Resend complaints and permanent bounces suppress; a partner list promotes only as cold (review 2026-12-09, H4/H5/H8/H9).
       - run: tsx --test lib/__tests__/sending-gates.test.ts
+      # Replies, bounces, complaints and unsaved enquiries.
+      - run: tsx --test lib/__tests__/reply-and-opt-out.test.ts
       # CHK-15, the send-path contract (review 2026-12-09): every Resend send site is classified; cold, marketing and
       # external senders read Stop all, consent fails closed, a broadcast records per batch, every result is inspected.
       - run: tsx --test lib/__tests__/send-path-contract.test.ts

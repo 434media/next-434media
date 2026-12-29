@@ -22,6 +22,7 @@
  */
 
 import { createHash } from "node:crypto"
+import { after } from "next/server"
 
 const GA4_ENDPOINT = "https://www.google-analytics.com/mp/collect"
 // Optional debug endpoint — POSTs return validation errors, won't show in
@@ -68,6 +69,8 @@ interface SendOptions {
    * Pass `propertyKey: "TXMX"` to route to TXMX env vars instead.
    */
   propertyKey?: string
+  /** Keeps the server running until the request settles. Next's `after`; the tests pass their own. */
+  keepAlive?: (sent: Promise<unknown>) => void
 }
 
 function getCredentials(propertyKey: string): { measurementId: string; apiSecret: string } | null {
@@ -82,7 +85,8 @@ function getCredentials(propertyKey: string): { measurementId: string; apiSecret
 /**
  * Send one or more events to GA4 via Measurement Protocol.
  *
- * Fire-and-forget: never throws, never blocks the caller. Two cases send nothing:
+ * Fire-and-forget: never throws, never blocks the caller. No caller waits for it, so the request is handed to
+ * `after`: without that, the server could stop once its response is sent and the event be lost. Two cases send nothing:
  *   - Not Production (VERCEL_ENV is anything else, or unset) and GA4_MP_DEBUG is
  *     not "1": logs one info line, so a preview's log shows the event was held.
  *   - The GA4 env vars aren't configured: returns silently, same shape as Resend
@@ -107,6 +111,22 @@ export async function sendMeasurementProtocolEvents(
     return { ok: false, reason: `No GA4 MP credentials for property "${propertyKey}"` }
   }
 
+  const sent = post(creds, payload, propertyKey, useDebug)
+  const { keepAlive = after } = options
+  try {
+    keepAlive(sent)
+  } catch {
+    // Not inside a request (a script or a test), so nothing stops the process early.
+  }
+  return sent
+}
+
+async function post(
+  creds: { measurementId: string; apiSecret: string },
+  payload: MeasurementProtocolPayload,
+  propertyKey: string,
+  useDebug: boolean,
+): Promise<{ ok: boolean; reason?: string }> {
   const url = `${useDebug ? GA4_DEBUG_ENDPOINT : GA4_ENDPOINT}?measurement_id=${encodeURIComponent(creds.measurementId)}&api_secret=${encodeURIComponent(creds.apiSecret)}`
 
   try {

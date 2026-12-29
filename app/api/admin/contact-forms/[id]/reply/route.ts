@@ -1,5 +1,8 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
+import { getContactFormById } from "@/lib/firestore-contact-forms"
+import { suppressionReason } from "@/lib/firestore-suppression"
+import { HARD_SUPPRESSIONS } from "@/lib/outbound-gates"
 import { getResend, OUTREACH_FROM, RESEND_DOMAIN, assertVerifiedSender } from "@/lib/resend"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
@@ -52,6 +55,24 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
   if (!emailBody.trim()) {
     return NextResponse.json({ error: "Body cannot be empty" }, { status: 400 })
+  }
+
+  // The answer goes to the person who wrote, at the address on their inquiry, and never to an address that bounced or
+  // whose owner reported our email as spam. An ordinary opt-out does not stop it: they wrote to us. A read that fails
+  // sends nothing.
+  try {
+    const form = await getContactFormById(id)
+    if (!form) return NextResponse.json({ error: "That inquiry no longer exists" }, { status: 404 })
+    if (to.toLowerCase() !== form.email.toLowerCase().trim()) {
+      return NextResponse.json({ error: "Not sent: a reply goes only to the address on the inquiry" }, { status: 400 })
+    }
+    const reason = await suppressionReason(to)
+    if (reason !== null && HARD_SUPPRESSIONS.includes(reason)) {
+      return NextResponse.json({ error: "Not sent: this address bounced, or its owner reported our email as spam" }, { status: 409 })
+    }
+  } catch (err) {
+    console.error(`[POST /api/admin/contact-forms/${id}/reply] checks failed:`, err)
+    return NextResponse.json({ error: "Not sent: the address could not be checked. Try again shortly." }, { status: 503 })
   }
 
   // Personalized sender — recipient sees "Jesse Hernandez from 434 Media

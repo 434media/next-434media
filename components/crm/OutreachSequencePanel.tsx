@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import { Loader2, Mail, Pause, Play, Square, Send, ListChecks, CheckCircle2, ChevronDown } from "lucide-react"
+import { unansweredStep } from "@/lib/outreach-claim"
 import type { Lead } from "@/types/crm-types"
 
 export type SequenceStepDraft = { n: 1 | 2 | 3; subject: string; body: string }
@@ -20,6 +21,8 @@ interface Props {
     id: string,
     action: SequenceAction,
     steps?: SequenceStepDraft[],
+    /** On a resume with a step in doubt: whether that step went out. */
+    alreadySent?: boolean,
   ) => Promise<SequenceActionResult>
 }
 
@@ -27,7 +30,8 @@ const STEP_LABEL: Record<1 | 2 | 3, string> = { 1: "intro", 2: "value", 3: "fina
 
 function fmt(iso?: string): string {
   if (!iso) return ""
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+  // A day with no time reads as midnight UTC, which is the evening before here.
+  return new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }
 
 // 3-email outreach sequence — set up (rep confirms 3 AI drafts) → enroll → the
@@ -68,9 +72,9 @@ export function OutreachSequencePanel({ lead, isEditing, onSequenceAction }: Pro
     setBusy(null)
     if (r.ok) setDrafts(null)
   }
-  const manage = async (action: SequenceAction) => {
+  const manage = async (action: SequenceAction, alreadySent?: boolean) => {
     setBusy(action)
-    await onSequenceAction(lead.id, action)
+    await onSequenceAction(lead.id, action, undefined, alreadySent)
     setBusy(null)
   }
   const editDraft = (i: number, field: "subject" | "body", value: string) =>
@@ -82,6 +86,7 @@ export function OutreachSequencePanel({ lead, isEditing, onSequenceAction }: Pro
       seq.status === "active"
         ? "bg-emerald-100 text-emerald-700"
         : "bg-amber-100 text-amber-700"
+    const doubt = seq.status === "paused" ? unansweredStep(seq, new Date()) : null
     return (
       <div className="mt-3 rounded-md border border-neutral-200 p-3">
         <div className="flex items-center justify-between">
@@ -94,7 +99,7 @@ export function OutreachSequencePanel({ lead, isEditing, onSequenceAction }: Pro
               <button type="button" onClick={() => manage("pause")} disabled={!!busy} className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-neutral-600 hover:text-neutral-900 disabled:opacity-50">
                 {busy === "pause" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Pause className="w-3 h-3" />} Pause
               </button>
-            ) : (
+            ) : doubt ? null : (
               <button type="button" onClick={() => manage("resume")} disabled={!!busy} className="flex items-center gap-1 px-2 py-0.5 text-[11px] text-neutral-600 hover:text-neutral-900 disabled:opacity-50">
                 {busy === "resume" ? <Loader2 className="w-3 h-3 animate-spin" /> : <Play className="w-3 h-3" />} Resume
               </button>
@@ -104,11 +109,29 @@ export function OutreachSequencePanel({ lead, isEditing, onSequenceAction }: Pro
             </button>
           </div>
         </div>
-        <p className="text-[11px] text-neutral-500 mt-1">
-          {seq.next_step
-            ? `Next: email ${seq.next_step} of 3 on ${fmt(seq.next_send_at)}`
-            : "All steps scheduled"}
-        </p>
+        {doubt ? (
+          <div className="mt-2 rounded border border-amber-200 bg-amber-50 px-2.5 py-2">
+            <p className="text-[11px] text-amber-900">
+              Email {doubt.step} may already have gone out on {fmt(doubt.claimed_at)}: the mail service never confirmed it.
+              Check Resend&apos;s log for {lead.email}, then say which.
+            </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+              <button type="button" onClick={() => manage("resume", true)} disabled={!!busy} className="px-2 py-0.5 text-[11px] font-medium text-neutral-700 bg-white border border-neutral-200 rounded hover:bg-neutral-50 disabled:opacity-50">
+                It went out, continue
+              </button>
+              <button type="button" onClick={() => manage("resume", false)} disabled={!!busy} className="px-2 py-0.5 text-[11px] font-medium text-neutral-700 bg-white border border-neutral-200 rounded hover:bg-neutral-50 disabled:opacity-50">
+                It did not, send it again
+              </button>
+              {busy === "resume" && <Loader2 className="w-3 h-3 animate-spin text-amber-700" />}
+            </div>
+          </div>
+        ) : (
+          <p className="text-[11px] text-neutral-500 mt-1">
+            {seq.next_step
+              ? `Next: email ${seq.next_step} of 3 on ${fmt(seq.next_send_at)}`
+              : "All steps scheduled"}
+          </p>
+        )}
         <ol className="mt-2 space-y-1">
           {seq.steps.map((s) => (
             <li key={s.n} className="flex items-center gap-2 text-[11px]">

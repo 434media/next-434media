@@ -32,9 +32,12 @@
 /lib/work-media.ts
 
 # ── Lane 1: rule changes ─────────────────────────────────────────────────────────────
-/CLAUDE.md                                   @434media/founder
-/AGENTS.md                                   @434media/founder
-/.claude/                                    @434media/founder
+# With no leading slash a pattern matches at any depth: an agent reads the instruction files of every folder it works in.
+CLAUDE.md                                    @434media/founder
+AGENTS.md                                    @434media/founder
+.claude/                                     @434media/founder
+.codex/                                      @434media/founder
+.mcp.json                                    @434media/founder
 /docs/standards/                             @434media/founder
 /.github/CODEOWNERS                          @434media/founder
 # Checks that judge a change (Contributor Standard §10, "Governing and access files, too"; CAP-82; TSK-130): the canon
@@ -45,6 +48,12 @@
 /lib/__tests__/ci-runs-every-test.test.ts    @434media/founder
 /.githooks/                                  @434media/founder
 /lib/__tests__/pre-push-hook.test.ts         @434media/founder
+# More checks the required `verify` job runs: they hold the Work page, the seed's types, the row approvals, the sign-in
+# roster and the security sweep.
+/scripts/verify-work-page.ts                 @434media/founder
+/lib/__tests__/row-approval.test.ts          @434media/founder
+/lib/__tests__/admin-signin-roster.test.ts   @434media/founder
+/lib/__tests__/security-sweep-2026-10-29.test.ts @434media/founder
 
 # ── Lane 2: sensitive code ───────────────────────────────────────────────────────────
 
@@ -237,6 +246,14 @@
 # Secrets: where a credential is loaded, minted, verified or stored
 /.github/                                    @434media/founder
 /vercel.json                                 @434media/founder
+# What an install and a build run, with every production setting in reach. package.json and the lockfile stay lane 4 for
+# version updates; the lanes check holds any other change to them for the founder (.github/scripts/lanes.py).
+/tsconfig.json                               @434media/founder
+/postcss.config.mjs                          @434media/founder
+.npmrc                                       @434media/founder
+.pnpmfile.cjs                                @434media/founder
+/pnpm-workspace.yaml                         @434media/founder
+/patches/                                    @434media/founder
 /app/api/cron/cron-watchdog/                 @434media/founder
 /lib/engine/                                 @434media/founder
 /lib/__tests__/engine-cost-recording.test.ts @434media/founder
@@ -248,6 +265,7 @@
 /lib/__tests__/security-headers.test.ts      @434media/founder
 /lib/firebase-admin.ts                       @434media/founder
 /lib/cron-auth.ts                            @434media/founder
+/lib/cron-watchdog.ts                        @434media/founder
 /lib/unsubscribe-token.ts                    @434media/founder
 /lib/owned-meta-oauth.ts                     @434media/founder
 /lib/owned-meta-connection.ts                @434media/founder
@@ -265,7 +283,8 @@
 /app/api/admin/content/media-upload/         @434media/founder
 /app/api/brand-profiles/                     @434media/founder
 /scripts/personal-data/                      @434media/founder
-/scripts/sor/load.ts                         @434media/founder
+/scripts/sor/                                @434media/founder
+/lib/__tests__/sor-enum-collections.test.ts  @434media/founder
 /scripts/brand-profiles/assets.ts            @434media/founder
 /lib/brand-book-publish.ts                    @434media/founder
 /lib/brand-asset-prep.ts                      @434media/founder
@@ -273,6 +292,9 @@
 
 # Sends email
 /lib/resend.ts                               @434media/founder
+/lib/sequence-reply-address.ts               @434media/founder
+/lib/suppression-record.ts                   @434media/founder
+/lib/__tests__/reply-and-opt-out.test.ts     @434media/founder
 /lib/notifications.ts                        @434media/founder
 /lib/email-templates/                        @434media/founder
 /lib/broadcast-*.ts                          @434media/founder
@@ -283,6 +305,7 @@
 /lib/lead-with-ops-call-request.ts           @434media/founder
 /lib/lead-with-ops-feedback-handler.ts       @434media/founder
 /lib/outreach-*.ts                           @434media/founder
+/lib/send-refusal.ts                         @434media/founder
 /lib/mailchimp-*.ts                          @434media/founder
 /lib/newsletter-subscribe.ts                 @434media/founder
 /lib/welcome-email.ts                        @434media/founder

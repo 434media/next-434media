@@ -11,7 +11,6 @@ import {
   assigneeAddress,
   assigneeKey,
   dealCreatorStamp,
-  dealReaderAt,
   dealViewerAt,
   dealViewerOf,
   isDealCreator,
@@ -73,17 +72,10 @@ test("who is asking: the founder only through his guard, and his address opens n
   assert.deepEqual(dealViewerOf(session("Seller@example.test")), at("seller"))
   assert.deepEqual(dealViewerOf(null), NOBODY)
   assert.deepEqual(dealViewerAt("founder.second@example.test", false), NOBODY)
-  // An email: the reader is whoever holds the address it goes to.
-  assert.deepEqual(dealReaderAt("founder.second@example.test"), { founder: true, address: "founder.second@example.test" })
-  assert.deepEqual(dealReaderAt("seller@example.test"), at("seller"))
-  assert.deepEqual(dealReaderAt(undefined), NOBODY)
   // With no founder configured, his address cannot be told from anyone's, so nobody owns a deal.
   for (const setting of ["", "not-an-address"]) {
     process.env.ADMIN_FOUNDER_EMAIL = setting
-    for (const email of ["founder@example.test", "seller@example.test"]) {
-      assert.deepEqual(dealViewerOf(session(email)), NOBODY)
-      assert.deepEqual(dealReaderAt(email), NOBODY)
-    }
+    for (const email of ["founder@example.test", "seller@example.test"]) assert.deepEqual(dealViewerOf(session(email)), NOBODY)
   }
 })
 
@@ -138,7 +130,7 @@ test("an agent's own deal is the founder's and its assignee's, and no sign-in ma
   assert.deepEqual([FOUNDER, ASSIGNEE].map((v) => mayGiveDeal(v, agents)), [true, false])
   for (const email of ["agent:chief-of-staff", " AGENT:chief-of-staff", "agent:chief-of-staff@example.test"]) {
     const session = { email, name: "Invented Agent", role: "crm_super_admin", emailVerified: true } as User
-    for (const viewer of [dealViewerOf(session), dealViewerAt(email, false), dealReaderAt(email)]) assert.deepEqual(viewer, { founder: false, address: "" }, email)
+    for (const viewer of [dealViewerOf(session), dealViewerAt(email, false)]) assert.deepEqual(viewer, { founder: false, address: "" }, email)
     // Nor when what is stored is that very text.
     for (const deal of [both, { ...DEAL, created_by: email, assigned_to_key: email }]) {
       assert.deepEqual([isDealCreator(email, deal), isTheirDeal(email, deal), maySeeDeal(dealViewerOf(session), deal)], [false, false, false], email)

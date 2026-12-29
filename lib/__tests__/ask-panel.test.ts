@@ -18,6 +18,7 @@ import { parseSendCard, sendFromCard, type SendCardDeps } from "../ask/send"
 import { step } from "../agent/ledger-server"
 import { confirmStageChange, parseConfirm, type ConfirmDeps } from "../ask/confirm"
 import { choicesIn, runAskTurn, type AskData, type AskDeps, type AskPerson } from "../ask/run"
+import { FOLLOWUPS_LIMIT, dueFollowups } from "../ask/due-followups"
 import type { SkillPin } from "../agent/intake"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { ASK_COST_KIND, ASK_MODEL, ASK_MONTHLY_CAP_USD, askCapMessage, askMonthlyCapUsd, askSpendOf, monthStartOf } from "../ask/limits"
@@ -544,19 +545,25 @@ test("a super admin (the founder's session role) can see the CRM in Ask, as the 
 
 // ── Review 2026-12-09, M8: Ask reassigns a task under the tasks route's rule (ADM-5 / F7) ───────────────────────────
 test("M8: a crm_only or intern holder of Ask cannot take over someone else's task; owners and full admins can", async () => {
+  const other = { ...STAFF, name: "Member" }
   // Not the owner, not a full admin: refused, and nothing written.
   const a = await editSetup()
   await assert.rejects(
-    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, viewer: STAFF, now: NOW }),
+    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: other, now: NOW }),
     (err: AskRefused) => err.status === 403 && /only your own/.test(err.message),
   )
   assert.equal(a.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
   assert.equal(a.db.entries(a.turn).filter((x) => x.kind === "edit_applied").length, 0)
+  // Nor with no roster name of their own, whatever name they signed in under.
+  await assert.rejects(
+    applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 1, taskId: "task9", patch: { assigned_to: "Member" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: { ...STAFF, name: null }, now: NOW }),
+    (err: AskRefused) => err.status === 403,
+  )
   // A field that is not an owner field: allowed for anyone, as the route allows it.
-  await applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 2, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, byName: "Member", actor: MEMBER.actor!, viewer: STAFF, now: NOW })
-  // The owner, named by display name: may hand it on.
+  await applyTaskEdit({ db: a.db, turnTaskId: a.turn, n: 2, taskId: "task9", patch: { status: "blocked" }, by: MEMBER.email, actor: MEMBER.actor!, viewer: other, now: NOW })
+  // The owner, by the name the roster gives them: may hand it on.
   const b = await editSetup()
-  await applyTaskEdit({ db: b.db, turnTaskId: b.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: "barb@example.test", byName: "Barb", actor: MEMBER.actor!, viewer: STAFF, now: NOW })
+  await applyTaskEdit({ db: b.db, turnTaskId: b.turn, n: 1, taskId: "task9", patch: { assigned_to: "Jesse" }, by: "barb@example.test", actor: MEMBER.actor!, viewer: STAFF, now: NOW })
   assert.equal(b.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Jesse")
   // A full admin: may reassign anyone's.
   const c = await editSetup()
@@ -569,12 +576,12 @@ test("M8: the Ask tool passes who is asking, and the session's full-admin answer
   const { join } = await import("node:path")
   const root = join(__dirname, "..", "..")
   const run = readFileSync(join(root, "lib/ask/run.ts"), "utf8")
-  assert.match(run, /applyTaskEdit\(\{[^}]*by: c\.person\.email, byName: c\.person\.name, fullAdmin: c\.person\.fullAdmin === true,/)
+  assert.match(run, /applyTaskEdit\(\{[^}]*by: c\.person\.email, fullAdmin: c\.person\.fullAdmin === true,/)
   const server = readFileSync(join(root, "lib/ask/server.ts"), "utf8")
   assert.match(server, /fullAdmin: await hasFullAdmin\(session\)/)
   // A person built without the flag is not a full admin.
-  const turn = turnSetup({ steps: [{ tool: "update_task", input: { task_id: "task9", assigned_to: "Member" } }, { text: "Done." }] })
-  await runAskTurn({ question: "Give me Barb's deck task", history: [] }, { ...MEMBER, name: "Member" }, turn.deps)
+  const turn = turnSetup({ steps: [{ tool: "update_task", input: { task_id: "task9", assigned_to: "Member" } }, { text: "Done." }], data: { taskViewer: async () => ({ ...STAFF, name: "Member" }) } })
+  await runAskTurn({ question: "Give me Barb's deck task", history: [] }, MEMBER, turn.deps)
   assert.equal(turn.db.get<Record<string, unknown>>(TASKS_COLLECTION, "task9")!.assigned_to, "Barb")
 })
 
@@ -587,4 +594,94 @@ test("Ask's task edit keeps its three fields: the connector's wider list is not 
   assert.throws(() => checkTaskPatch({}), /Nothing to change: a due date, a status or an assignee\./)
   const db = new MemoryAgentDb()
   await assert.rejects(undoTaskEdit({ db, activityId: "connector-edit-t1-1796061600000-e1", by: "founder@434media.com", founder: true, actor: "founder", now: "2026-12-14T18:00:00.000Z" }), (e: unknown) => e instanceof AskRefused && e.status === 404)
+})
+
+// ── Due follow-ups (TSK-164): what the connector's find lists for the founder ─────────────────────────────────────────
+type Due = Parameters<typeof dueFollowups>[0]
+const HIM = { founder: true }
+/** Noon in San Antonio on 2026-12-28. */
+const NOON = "2026-12-28T18:00:00.000Z"
+const deal = (id: string, over: object = {}) => ({ id, is_opportunity: true, title: `Work ${id}`, company_name: "Example Works", disposition: "proposal", status: "prospect", assigned_to: "Invented Seller", next_followup_date: "2026-12-20", ...over })
+const account = (id: string, over: object = {}) => ({ ...deal(id), is_opportunity: false, title: "", disposition: undefined, status: "active", ...over })
+const lead = (id: string, over: object = {}) => ({ id, name: `Lead ${id}`, company: "Sample Museum", email: `${id}@example.test`, status: "contacted", assigned_to: "seller@example.test", next_followup_date: "2026-12-20", ...over })
+const NONE = { people: [], organizations: [] }
+const due = (from: { clients?: object[]; leads?: object[]; view?: object; lookup?: object }, now = NOON) =>
+  dueFollowups({ clients: from.clients ?? [], leads: from.leads ?? [], view: from.view ?? NONE, lookup: from.lookup ?? NONE } as unknown as Due, HIM, now)
+const ids = (r: ReturnType<typeof due>) => r.followups.map((f) => f.id)
+
+test("due follow-ups: every open deal, client and lead due today or before, the oldest first, whoever it is assigned to", () => {
+  const r = due({
+    clients: [
+      deal("today", { next_followup_date: "2026-12-28", ref: "OPP-1001" }),
+      deal("nobody", { assigned_to: "Unassigned", next_followup_date: "2026-12-01" }),
+      deal("no-stage", { disposition: undefined, next_followup_date: "2026-12-21" }),
+      account("client", { next_followup_date: "2026-12-10T00:00:00.000Z" }),
+      ...["closed_won", "closed_lost"].map((disposition) => deal(disposition, { disposition })),
+      deal("archived", { is_archived: true }), deal("tomorrow", { next_followup_date: "2026-12-29" }), deal("undated", { next_followup_date: "" }),
+    ],
+    // Found by prospecting: the owner is an address. Added by hand: a name, or nobody.
+    leads: [lead("address"), lead("name", { assigned_to: "Invented Seller", status: "engaged", next_followup_date: "2026-12-22" }), lead("no-owner", { assigned_to: undefined, next_followup_date: "2026-12-23" }), lead("converted", { status: "converted" }), lead("left", { status: "archived" })],
+  })
+  assert.deepEqual(ids(r), ["nobody", "client", "address", "no-stage", "name", "no-owner", "today"])
+  assert.deepEqual(r.followups.map((f) => f.assigned_to), [null, "Invented Seller", "seller@example.test", "Invented Seller", "Invented Seller", null, "Invented Seller"])
+  assert.deepEqual(r.followups.map((f) => [f.kind, f.days_overdue]), [["deal", 27], ["client", 18], ["lead", 8], ["deal", 7], ["lead", 6], ["lead", 5], ["deal", 0]])
+  assert.deepEqual([r.today, r.total_due, r.left_out, r.unreadable_dates, r.notice], ["2026-12-28", 7, 0, 0, undefined])
+  assert.deepEqual(r.followups.at(-1), { kind: "deal", id: "today", ref: "OPP-1001", name: "Work today", company: "Example Works", stage: "proposal", due: "2026-12-28", days_overdue: 0, assigned_to: "Invented Seller" })
+  assert.deepEqual(r.followups[1], { kind: "client", id: "client", ref: null, name: "Example Works", company: "Example Works", stage: "active", due: "2026-12-10", days_overdue: 18, assigned_to: "Invented Seller" })
+  assert.equal(r.followups[3].stage, "discovery", "a deal with no stage stored is at the first one")
+})
+
+test("due follow-ups: today is San Antonio's day, not the server's", () => {
+  const clients = [deal("28th", { next_followup_date: "2026-12-28" }), deal("29th", { next_followup_date: "2026-12-29" })]
+  // 9 PM on the 28th there is already the 29th in UTC; midnight there is 06:00 UTC in winter and 05:00 in summer.
+  assert.deepEqual(ids(due({ clients }, "2026-12-29T03:00:00.000Z")), ["28th"])
+  assert.deepEqual(ids(due({ clients }, "2026-12-29T05:59:00.000Z")), ["28th"])
+  assert.deepEqual(ids(due({ clients }, "2026-12-29T06:00:00.000Z")), ["28th", "29th"])
+  assert.equal(due({}, "2026-07-02T04:59:00.000Z").today, "2026-07-01")
+  assert.equal(due({}, "2026-07-02T05:00:00.000Z").today, "2026-07-02")
+})
+
+test("due follow-ups: none is left out without a word: the ones past the limit and the dates that cannot be read are counted", () => {
+  const many = Array.from({ length: FOLLOWUPS_LIMIT + 3 }, (_, i) => deal(`d${i}`, { next_followup_date: i < 3 ? "2026-12-27" : "2026-12-01" }))
+  const r = due({ clients: [...many, deal("typed", { next_followup_date: "Jan 5" }), deal("no-such-day", { next_followup_date: "2026-02-30" })], leads: [] })
+  assert.deepEqual([r.total_due, r.followups.length, r.left_out, r.unreadable_dates], [FOLLOWUPS_LIMIT + 3, FOLLOWUPS_LIMIT, 3, 2])
+  assert.ok(r.followups.every((f) => f.due === "2026-12-01"), "the oldest are the ones listed")
+  assert.match(r.notice ?? "", /3 more are due .* 2 open records have a follow-up date that cannot be read/)
+})
+
+test("due follow-ups: a personal contact, someone in the Lookup and a private company are never named, as in find", () => {
+  const ref = (collection: string, id: string) => ({ collection, id })
+  const personOf = (over: object, ...legacy_refs: object[]) => ({ visibility: "business", relationship: "business", legacy_refs, ...over })
+  const r = due({
+    clients: [
+      account("friend", { company_name: "", name: "A Friend" }), account("kept", { company_name: "", name: "Dana Example" }),
+      // Named by its company, which the personal contact on it does not hide; a private company's is left out.
+      account("works"), account("private-co", { company_name: "Friend's Bakery" }),
+      // An active client stays on every list, its contact in the Lookup or not (lib/core-model/old-records.ts).
+      account("active", { company_name: "", name: "Lee Example" }), account("phone", { company_name: "", name: "Another Friend" }),
+    ],
+    leads: [lead("personal"), lead("lookup"), lead("business", { company: "Friend's Bakery" })],
+    view: {
+      people: [personOf({ relationship: "personal" }, ref("leads", "personal"), ref("crm_clients", "friend"), ref("crm_clients", "works")), personOf({}, ref("leads", "business"), ref("crm_clients", "kept"))],
+      organizations: [{ visibility: "private", legacy_refs: [ref("crm_clients", "private-co"), ref("leads", "business")] }, { visibility: "business", legacy_refs: [ref("crm_clients", "works")] }],
+    },
+    lookup: { people: [personOf({}, ref("leads", "lookup"), ref("crm_clients", "active")), personOf({ relationship: "personal" }, ref("crm_clients", "phone"))], organizations: [] },
+  })
+  assert.deepEqual(ids(r).sort(), ["active", "business", "kept", "works"])
+  assert.equal(r.followups.find((f) => f.id === "business")?.company, null, "the lead is listed without the company's name")
+  assert.equal(r.total_due, 4, "and nothing says there was more")
+})
+
+test("due follow-ups: the connector's find lists them for the founder alone, with no new tool", async () => {
+  const { readFileSync } = await import("node:fs")
+  const { OWNER_READ_TOOLS } = await import("../connector-434/tools")
+  assert.deepEqual(OWNER_READ_TOOLS.map((t) => t.name), ["find", "finance_snapshot", "read_rule_source"])
+  assert.match(OWNER_READ_TOOLS[0].description, /due_followups true/)
+  const route = readFileSync("app/api/434/mcp/route.ts", "utf8")
+  assert.match(route, /if \(due_followups\) return ownerRead\(tool\.name, p, async \(data\) => data\.dueFollowups!\(\)/)
+  // Anyone but the founder is refused before anything is read, whatever the tool list says.
+  const { liveAskData } = await import("../ask/server")
+  for (const viewer of [{ founder: false }, { superAdmin: true }, {}]) {
+    assert.deepEqual(await liveAskData({ email: "admin@example.test", name: "Admin", role: "crm_super_admin", emailVerified: true } as never, viewer as never).dueFollowups!(), { error: "Due follow-ups are the founder's." })
+  }
 })

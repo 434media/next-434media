@@ -7,46 +7,56 @@ import { fetch as pinnedFetch, Agent } from "undici"
 // app/api/admin/crm/content-posts/ingest-asset/route.ts so the publisher's export
 // attachment uses the same guard as admin ingestion.
 
-// True if an IP literal falls in a private / loopback / link-local / reserved
-// range (v4 or v6). Called on every address the host RESOLVES to, so it also
-// covers hostnames that point at internal IPs and numeric/octal/hex encodings
-// (getaddrinfo normalizes "2130706433", "0x7f000001", etc. before we see them).
+// The ranges are matched by Node's own address parser (net.BlockList), never by the text of the address: one address has
+// many spellings (::1 and 0:0:0:0:0:0:0:1, ::ffff:127.0.0.1 and ::ffff:7f00:1).
+function ranges(family: "ipv4" | "ipv6", list: [network: string, prefix: number][]): net.BlockList {
+  const out = new net.BlockList()
+  for (const [network, prefix] of list) out.addSubnet(network, prefix, family)
+  return out
+}
+
+const INTERNAL_V4 = ranges("ipv4", [
+  ["0.0.0.0", 8],
+  ["10.0.0.0", 8], // private
+  ["100.64.0.0", 10], // CGNAT
+  ["127.0.0.0", 8], // loopback
+  ["169.254.0.0", 16], // link-local (incl. 169.254.169.254 metadata)
+  ["172.16.0.0", 12], // private
+  ["192.0.0.0", 24], // IETF
+  ["192.0.2.0", 24], // TEST-NET-1
+  ["192.168.0.0", 16], // private
+  ["198.18.0.0", 15], // benchmarking
+  ["198.51.100.0", 24], // TEST-NET-2
+  ["203.0.113.0", 24], // TEST-NET-3
+  ["224.0.0.0", 4], // multicast
+  ["240.0.0.0", 4], // reserved, broadcast
+])
+
+// IPv6 the other way round: public only inside 2000::/3, the one block handed out for the internet. Loopback, link-local,
+// private, multicast, NAT64 and an IPv4 address written as IPv6 are all outside it.
+const GLOBAL_V6 = ranges("ipv6", [["2000::", 3]])
+const SPECIAL_V6 = ranges("ipv6", [
+  ["2001::", 23], // IETF, incl. Teredo
+  ["2001:db8::", 32], // documentation
+  ["2002::", 16], // 6to4
+  ["3fff::", 20], // documentation
+])
+
+// True unless the address is a public one: anything private, loopback, link-local or reserved, v4 or v6, and anything
+// that is not an address. Called on every address the host RESOLVES to, so it also covers hostnames that point at
+// internal IPs.
 export function ipInPrivateRange(ip: string): boolean {
   const fam = net.isIP(ip)
-  if (fam === 4) {
-    const o = ip.split(".").map(Number)
-    return (
-      o[0] === 0 ||
-      o[0] === 127 || // loopback
-      o[0] === 10 || // private
-      (o[0] === 169 && o[1] === 254) || // link-local (incl. 169.254.169.254 metadata)
-      (o[0] === 172 && o[1] >= 16 && o[1] <= 31) || // private
-      (o[0] === 192 && o[1] === 168) || // private
-      (o[0] === 100 && o[1] >= 64 && o[1] <= 127) || // CGNAT 100.64/10
-      (o[0] === 192 && o[1] === 0 && (o[2] === 0 || o[2] === 2)) || // IETF 192.0.0/24, TEST-NET-1 192.0.2/24
-      (o[0] === 198 && (o[1] === 18 || o[1] === 19)) || // benchmarking 198.18/15
-      (o[0] === 198 && o[1] === 51 && o[2] === 100) || // TEST-NET-2
-      (o[0] === 203 && o[1] === 0 && o[2] === 113) || // TEST-NET-3
-      o[0] >= 224 // multicast 224/4 and reserved 240/4, broadcast (CP-6)
-    )
-  }
-  if (fam === 6) {
-    const a = ip.toLowerCase()
-    if (a === "::1" || a === "::") return true // loopback / unspecified
-    if (a.startsWith("fe80") || a.startsWith("fc") || a.startsWith("fd")) return true // link-local + ULA
-    const mapped = a.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/) // IPv4-mapped
-    if (mapped) return ipInPrivateRange(mapped[1])
-    // NAT64 64:ff9b::/96, documentation 2001:db8::/32, 6to4 2002::/16, multicast ff00::/8 (CP-6)
-    if (a.startsWith("64:ff9b:") || a.startsWith("2001:db8:") || a.startsWith("2002:") || a.startsWith("ff")) return true
-    return false
-  }
-  return false
+  if (fam === 4) return INTERNAL_V4.check(ip, "ipv4")
+  if (fam === 6) return !GLOBAL_V6.check(ip, "ipv6") || SPECIAL_V6.check(ip, "ipv6")
+  return true
 }
 
 // Block internal hosts to reduce SSRF surface. The asset URLs we expect are
 // public CDN/generation outputs. We resolve the host and reject if ANY resolved
-// address is internal — this catches DNS-rebinding hosts, IPv6, and numeric IP
-// encodings that a literal-string allowlist would miss. Async because of DNS.
+// address is internal — this catches DNS-rebinding hosts and IPv6 that a
+// literal-string allowlist would miss. A host written as an address is refused
+// outright. Async because of DNS.
 export async function isSafeRemoteUrl(
   raw: string,
 ): Promise<{ url: URL; addresses: LookupAddress[] } | null> {
@@ -59,6 +69,7 @@ export async function isSafeRemoteUrl(
   if (u.protocol !== "https:" && u.protocol !== "http:") return null
   const host = u.hostname.replace(/^\[|\]$/g, "").toLowerCase() // strip IPv6 brackets
   if (host === "localhost" || host.endsWith(".local")) return null
+  if (net.isIP(host)) return null // an asset's URL names its host; URL has already turned 2130706433 or 0x7f.1 into an IP
   let addrs: LookupAddress[]
   try {
     addrs = await dns.lookup(host, { all: true })

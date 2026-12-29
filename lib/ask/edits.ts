@@ -207,11 +207,9 @@ export interface TaskEditInput {
   patch: TaskPatch
   /** Who made it: their address, as the CRM's other edits record it (`created_by`). */
   by: string
-  /** Their display name: tasks name their owners by it (ownsRecord). */
-  byName?: string
   /**
    * A full admin or super admin may reassign any task. Anyone else may reassign only a task they own (assigned,
-   * secondary assignee or creator), the tasks route's rule (ADM-5 / F7; review 2026-12-09, M8). Absent: not a full admin.
+   * secondary assignee or creator, by their address or the viewer's roster name), the tasks route's rule (ADM-5 / F7; review 2026-12-09, M8). Absent: not a full admin.
    */
   fullAdmin?: boolean
   /** The ledger's actor ("founder" or "member:<id>"). */
@@ -245,7 +243,7 @@ export async function applyTaskEdit(i: TaskEditInput): Promise<AppliedEdit> {
         now: i.now,
         // A row of the founder's that this person created stays theirs to reassign (founder, 2026-12-15).
         mayEdit: (cur, p) => !changesAny(cur, p as Record<string, unknown>, TASK_OWNER_FIELDS) || i.fullAdmin === true ||
-          ownsRecord({ email: i.by, name: i.byName }, cur.assigned_to, cur.secondary_assigned_to, cur.created_by) || createdHisRow(cur, i.viewer),
+          ownsRecord({ email: i.by, rosterName: i.viewer.founder ? null : i.viewer.name }, cur.assigned_to, cur.secondary_assigned_to, cur.created_by) || createdHisRow(cur, i.viewer),
         notAllowed: "You can reassign only your own tasks.",
       })
       applied = { activityId, taskId: i.taskId, title, changes }

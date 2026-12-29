@@ -1,5 +1,5 @@
 import { type NextRequest } from "next/server"
-import { runCronJob } from "@/lib/cron-auth"
+import { runCronJob, runStatus } from "@/lib/cron-auth"
 import { getFeedItems, updateFeedItem } from "@/lib/firestore-feed"
 
 export const runtime = "nodejs"
@@ -58,6 +58,7 @@ export async function GET(request: NextRequest) {
         failures: failures.length,
         failureDetail: failures,
       },
+      status: runStatus(failures.length, due.length),
     }
   })
 }

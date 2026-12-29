@@ -58,31 +58,33 @@ export async function POST(request: Request) {
       created_at: new Date().toISOString(),
     }
     const result = await saveContactForm(submission)
+    // Not saved means nobody will ever see it: say so, so the form keeps what was typed and asks for another try.
+    if (!result.success) {
+      return NextResponse.json({ error: "Your message could not be sent" }, { status: 500 })
+    }
 
     // Best-effort admin notification — never blocks or fails the submission.
-    if (result.success) {
-      await notifyNewContactForm({ id: result.id, ...submission })
-      // The company lookup, after the response is sent: a business address's company is looked up once by its
-      // domain (free-mail and 434's own skipped, capped, logged), so the arrival is graded on the real company.
-      // Best-effort: a failure here never touches the submission.
-      after(async () => {
+    await notifyNewContactForm({ id: result.id, ...submission })
+    // The company lookup, after the response is sent: a business address's company is looked up once by its
+    // domain (free-mail and 434's own skipped, capped, logged), so the arrival is graded on the real company.
+    // Best-effort: a failure here never touches the submission.
+    after(async () => {
+      try {
+        await lookupForArrival({ email, company, source: "web", activity_id: result.id ? `contact_forms:${result.id}` : undefined })
+      } catch (err) {
+        console.error("[contact-form] company lookup failed:", err)
+      }
+      // Intake on the engine, in draft (V1 item 4): only when the kill switch's intake mode admits this arrival
+      // (it ships "off"). Drafts a reply for the founder-review queue; sends nothing. A task left queued is picked
+      // up by the agent sweep.
+      if (result.id) {
         try {
-          await lookupForArrival({ email, company, source: "web", activity_id: result.id ? `contact_forms:${result.id}` : undefined })
+          await intakeOnArrival({ formId: result.id, email })
         } catch (err) {
-          console.error("[contact-form] company lookup failed:", err)
+          console.error("[contact-form] intake run failed:", err)
         }
-        // Intake on the engine, in draft (V1 item 4): only when the kill switch's intake mode admits this arrival
-        // (it ships "off"). Drafts a reply for the founder-review queue; sends nothing. A task left queued is picked
-        // up by the agent sweep.
-        if (result.id) {
-          try {
-            await intakeOnArrival({ formId: result.id, email })
-          } catch (err) {
-            console.error("[contact-form] intake run failed:", err)
-          }
-        }
-      })
-    }
+      }
+    })
 
     return NextResponse.json({ message: "Contact form submission successful" }, { status: 200 })
   } catch (error) {

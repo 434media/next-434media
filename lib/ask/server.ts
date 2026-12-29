@@ -54,7 +54,6 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
   return {
     person: {
       email: session.email.toLowerCase(),
-      name: session.name,
       role: session.role ?? "crm_only",
       fullAdmin: await hasFullAdmin(session),
       founder,
@@ -134,6 +133,21 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
       const { readSnapshot } = await import("../quickbooks-server")
       const r = await readSnapshot(origin, { fresh: false })
       return r.state === "ok" ? { snapshot: r.snapshot } : { error: r.state === "error" ? r.message : `QuickBooks is ${r.state.replace(/_/g, " ")}; see /admin/finance.` }
+    },
+
+    // The founder's: the follow-ups that are due (TSK-164). Read now, and a read that fails says so: an empty list means
+    // that none is due.
+    async dueFollowups() {
+      if (!viewer.founder) return { error: "Due follow-ups are the founder's." }
+      const [{ getVisibleCoreView, getLookupView }, { getClients }, { getLeads }, { withoutLookupRows }, { dueFollowups }] = await Promise.all([
+        import("../core-model/read"), import("../firestore-crm"), import("../firestore-leads"), import("../core-model/client-rows"), import("./due-followups"),
+      ])
+      const [clients, leads] = await Promise.all([getClients({ fresh: true, strict: true }), getLeads({ fresh: true })])
+      const view = await getVisibleCoreView(viewer)
+      // Without the leads or the clients in the view, a personal contact among them could not be told apart.
+      if (view.warnings.some((w) => /^(Leads|Clients) could not/.test(w))) throw new Error("the CRM view is incomplete")
+      const shown = (await withoutLookupRows(clients)).filter((c) => !c.is_opportunity || myDeal(c))
+      return dueFollowups({ clients: shown, leads, view, lookup: await getLookupView(viewer) }, viewer, new Date())
     },
 
     async find(query, kinds: FindKind[]) {

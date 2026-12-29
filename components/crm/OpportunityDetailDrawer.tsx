@@ -68,6 +68,7 @@ interface OpportunityFormData {
   web_links: string[]
   docs: string[]
   client_id?: string | null  // FK to the parent client row (for the Customer 360 jump)
+  client_picked?: boolean  // When editing: the person chose another client, so the save says which
 }
 
 interface OpportunityDetailDrawerProps {
@@ -295,19 +296,30 @@ export function OpportunityDetailDrawer({
     onFormChange({ ...formData, contacts: newContacts })
   }
 
-  // Handle selecting an existing company (for NEW opportunities only - inherits company data)
-  // When editing an existing opportunity, this function is not used
+  // What a choice of client does to the deal being edited: its link follows the choice, to a client record or to none.
+  // The name it already has is no choice, unless it now means another record: the deal keeps the link it has.
+  const clientChoice = (name: string, link: string | null) => {
+    if (!isEditing) return {}
+    const named = (c?: Client) => (c?.company_name || c?.name || "").trim().toLowerCase() === name.trim().toLowerCase()
+    const deal = existingClients.find((c) => c.id === formData.existing_company_id)
+    const same = named(deal) && (!link || named(existingClients.find((c) => c.id === deal?.client_id)))
+    return same ? { client_id: deal?.client_id ?? null, client_picked: false } : { client_id: link, client_picked: true }
+  }
+
+  // Handle selecting an existing company (inherits company data)
   const handleSelectCompany = (company: { id: string; name: string } | null) => {
     if (company) {
       // Find the client data to pre-populate some fields
       const existingClient = existingClients.find(c => c.id === company.id)
+      const link = existingClient && !existingClient.is_opportunity ? company.id : null
       onFormChange({
         ...formData,
         company_name: company.name,
         // Use linked_company_id for inheriting data, NOT existing_company_id
         // This allows creating NEW opportunities for existing companies
         // A company known only from its deals has no client record to link to
-        linked_company_id: existingClient && !existingClient.is_opportunity ? company.id : null,
+        linked_company_id: link,
+        ...clientChoice(company.name, link),
         // Pre-populate brand if available
         brand: existingClient?.brand || formData.brand,
         // Pre-populate contacts if available (but don't share - copy them)
@@ -496,9 +508,10 @@ export function OpportunityDetailDrawer({
                     onFormChange({
                       ...formData,
                       company_name: query,
-                      existing_company_id: null,
                       linked_company_id: null,
-                      contacts: [],
+                      ...clientChoice(query, null),
+                      // A stored deal keeps its people, and its id: without that the save makes a second deal
+                      contacts: isEditing ? formData.contacts : [],
                     })
                   }
                   createNewLabel={(q) => `Create new: ${q}`}

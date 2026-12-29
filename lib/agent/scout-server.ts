@@ -15,9 +15,8 @@
  * permission.
  *
  * The switch: `skill-scout` in `crm_meta/agent_controls` (lib/agent/controls.ts). `off` reads nothing; `proof` plans and
- * reports; `draft` writes the proposals, and waits for Polí's cut-over: until then the switch route refuses it. A stop
- * turns it off. The mode is read as Polí's is (lib/agent/poli-server.ts `readRuleSkillMode`): Production reads the
- * switch, a staging preview reads staging's, and anything else is off.
+ * reports; `draft` writes the proposals. A stop turns it off. The mode is read as Polí's is (lib/agent/poli-server.ts
+ * `readRuleSkillMode`): Production reads the switch, a staging preview reads staging's, and anything else is off.
  */
 import type { SkillMode } from "./controls"
 import { advance, buildEntry, newTask, type AgentTask, type LedgerEntry } from "./ledger"

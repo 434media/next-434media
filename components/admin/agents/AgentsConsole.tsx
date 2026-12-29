@@ -506,7 +506,7 @@ function triggerText(t: ScoutView["candidates"][number]["triggers"][number]): st
 /**
  * The skill scout's row (V1 item 5): its mode, what it would propose, and Run now. Rules only, no model call; it never
  * changes a skill, and reading it here writes nothing. In Draft the daily pass writes each proposal as a Scout row on
- * the founder's To do (slice 2); Draft waits for Polí's cut-over, so its button stays disabled until then.
+ * the founder's To do (slice 2).
  */
 function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Console; scout: ScoutView | null; error: string | null; busy: boolean; onControls: (c: Record<string, unknown>, done: string) => void; onRun: () => void }) {
   const mode = data.controls.skills[SCOUT_SKILL] ?? "off"
@@ -525,7 +525,7 @@ function ScoutBar({ data, scout, error, busy, onControls, onRun }: { data: Conso
         <div className="flex flex-wrap items-center gap-2 flex-1">
           <div role="radiogroup" aria-label="Skill scout mode" className="flex gap-1 rounded-lg border border-neutral-200 p-0.5">
             {(["off", "proof", "draft"] as const).map((m) => (
-              <button key={m} role="radio" aria-checked={mode === m} disabled={busy || m === "draft"} onClick={() => onControls({ scoutMode: m }, `The skill scout is now ${m}.`)} title={m === "off" ? "The scout reads nothing" : m === "proof" ? "The scout reports here what it would propose, and writes nothing" : "Draft waits for Polí's cut-over (build sequence item 5)"} className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-40 ${mode === m ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}>
+              <button key={m} role="radio" aria-checked={mode === m} disabled={busy} onClick={() => onControls({ scoutMode: m }, `The skill scout is now ${m}.`)} title={m === "off" ? "The scout reads nothing" : m === "proof" ? "The scout reports here what it would propose, and writes nothing" : "The scout adds each proposal to your To do, for you to approve or decline"} className={`rounded-md px-2.5 py-1 text-xs font-medium capitalize disabled:opacity-40 ${mode === m ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}>
                 {m}
               </button>
             ))}

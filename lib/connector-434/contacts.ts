@@ -24,7 +24,7 @@ import type { CoreView } from "../core-model/assemble"
 import type { LinkEdit, PersonEdit } from "../core-model/edit"
 import { FREE_MAIL_DOMAINS, domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey, personNameKeys, phoneKey } from "../core-model/identity"
 import { normalizeArchivedMark } from "../core-model/lookup-mark"
-import { agentMayUse, effectiveVisibility, type AgentPurpose, type VisibilityViewer } from "../core-model/visibility"
+import { agentMayUse, companyIsPrivate, effectiveVisibility, type AgentPurpose, type VisibilityViewer } from "../core-model/visibility"
 import { revisionOf } from "../ask/policy"
 import { isOpenTask } from "../task-rule"
 import { WorkRefused, assistantOf, sha256, skillVersionOf, text } from "./work"
@@ -323,9 +323,13 @@ export function contactRevision(v: ContactViews, { person, inLookup }: FoundCont
   return sha256(JSON.stringify([person.id, revisionOf(person.updated_at), person.name, person.emails, person.phones, person.title ?? "", links, inLookup])).slice(0, 16)
 }
 
+/** The names of their companies, leaving out one that shows only to the founder: an assistant is not told of it (TSK-176). */
 const companiesOf = (v: ContactViews, found: FoundContact): string[] => {
   const organizations = organizationsIn(v)
-  return [...new Set(linksOf(v, found).flatMap((a) => organizations.get(a.organization_id)?.name ?? []))]
+  return [...new Set(linksOf(v, found).flatMap((a) => {
+    const company = organizations.get(a.organization_id)
+    return company && !companyIsPrivate(company) ? company.name : []
+  }))]
 }
 
 export function contactRecord(v: ContactViews, found: FoundContact): ContactRecord {
@@ -485,7 +489,8 @@ export const companyInLookup = () => new WorkRefused(`That company is in the Loo
 
 /**
  * The edit to make, with only what differs from the contact as it stands, and the names of the fields it changes. A new
- * company replaces the one they have; with several, which one to end is the founder's choice, in the admin.
+ * company replaces the one they have; with several, which one to end is the founder's choice, in the admin. A link to a
+ * company that shows only to him is neither counted nor ended: the assistant was never told of it.
  */
 export function contactEdit(v: ContactViews, person: Person, c: CheckedUpdate): { edit: PersonEdit; fields: string[] } {
   const edit: PersonEdit = {}
@@ -497,12 +502,18 @@ export function contactEdit(v: ContactViews, person: Person, c: CheckedUpdate): 
   if (c.title !== undefined && c.title !== (person.title ?? "")) edit.title = c.title || undefined
   if (c.company !== undefined) {
     const links = linksOf(v, { person, inLookup: false })
+    const organizations = organizationsIn(v)
+    const untold = links.filter((a) => organizations.has(a.organization_id) && companyIsPrivate(organizations.get(a.organization_id)))
+    const told = links.filter((a) => !untold.includes(a))
     const target = c.company ? companyTarget(v, c.company, c.website) : null
-    const already = target ? links.some((a) => a.organization_id === target.organization_id) : links.length === 0
+    const already = target ? links.some((a) => a.organization_id === target.organization_id) : told.length === 0
     if (!already) {
       // Two links to one company (two roles there) are one company.
-      if (new Set(links.map((a) => a.organization_id)).size > 1) throw new WorkRefused(`They are linked to more than one company, so which one to end is the founder's choice, in the admin. ${NOTHING}`, "several-companies", loggableId(person.id))
-      edit.links = target ? [{ ...target, role: "works_at", ...(c.title ? { title: c.title } : {}) }] : []
+      if (new Set(told.map((a) => a.organization_id)).size > 1) throw new WorkRefused(`They are linked to more than one company, so which one to end is the founder's choice, in the admin. ${NOTHING}`, "several-companies", loggableId(person.id))
+      edit.links = [
+        ...(target ? [{ ...target, role: "works_at" as const, ...(c.title ? { title: c.title } : {}) }] : []),
+        ...untold.map((a) => ({ organization_id: a.organization_id, role: a.role, ...(a.title ? { title: a.title } : {}) })),
+      ]
     }
   }
   return { edit, fields: Object.keys(edit).map((k) => (k === "links" ? "company" : k)) }

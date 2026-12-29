@@ -1,11 +1,14 @@
 import crypto from "crypto"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
+import { SendRefused, sendError } from "@/lib/send-refusal"
 import { isSuppressed } from "@/lib/firestore-suppression"
 import { assertSendsRunning, consentDecision, isSendsStopped, lookupWall, type LookupWallReaders } from "@/lib/outbound-gates"
+import { sequenceReplyAddress } from "@/lib/sequence-reply-address"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
 import { stepGapMinutes } from "@/lib/outreach-step-gap"
+import { centralDay } from "@/lib/task-rule"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { sequenceStepMessage } from "@/lib/core-model/message-paths"
@@ -43,12 +46,24 @@ export function addBusinessDays(from: Date, days: number): Date {
 const isoDate = (d: Date) => d.toISOString().split("T")[0]
 
 // The next step's send time after sending `currentStep` (1 or 2). Test mode
-// returns a full timestamp N minutes out; normal mode a business-day date.
-function nextSendAt(from: Date, currentStep: 1 | 2): string {
+// returns a full timestamp N minutes out; normal mode a business-day date,
+// counted from the day it is in San Antonio: a step sent there at 6 PM or later
+// is already the next day in UTC.
+export function nextSendAt(from: Date, currentStep: 1 | 2): string {
   if (TEST_GAP_MINUTES > 0) {
     return new Date(from.getTime() + TEST_GAP_MINUTES * 60_000).toISOString()
   }
-  return isoDate(addBusinessDays(from, STEP_GAP_BIZ_DAYS[currentStep]))
+  return isoDate(addBusinessDays(new Date(`${centralDay(from)}T12:00:00Z`), STEP_GAP_BIZ_DAYS[currentStep]))
+}
+
+/** The sequence once `step` has gone out at `at`: that step stamped, and the next one scheduled or the sequence complete. */
+export function advanceSequence(cur: OutreachSequence, step: 1 | 2 | 3, at: Date, emailId?: string): OutreachSequence {
+  const steps = cur.steps.map((s) =>
+    s.n === step ? { ...s, sent_at: at.toISOString(), ...(emailId ? { resend_email_id: emailId } : {}) } : s,
+  )
+  return step < 3
+    ? { ...cur, steps, next_step: (step + 1) as 2 | 3, next_send_at: nextSendAt(at, step as 1 | 2) }
+    : { ...cur, steps, status: "completed", next_step: null, next_send_at: undefined, stopped_reason: "completed" }
 }
 
 // Reply-to for sequence sends. When a Resend receiving domain is configured
@@ -74,7 +89,7 @@ export function sequenceReplyTo(leadId: string, repEmail: string): string {
       "[outreach-sequence] SEQUENCE_INBOUND_DOMAIN is unset — reply-to falls back to the rep. Inbound replies will not reach /api/webhooks/resend-inbound and sequences will not auto-stop.",
     )
   }
-  return domain ? `reply+${leadId}@${domain}` : repEmail
+  return domain ? sequenceReplyAddress(leadId, domain) : repEmail
 }
 
 // Status-based stop — the rep moved the lead out of the active funnel. In
@@ -109,7 +124,7 @@ const consentReaders = {
 }
 
 export interface SequenceStepResult {
-  /** "stale": a previous run's claim never settled; the sequence was paused. */
+  /** "stale": no clear answer on whether this step went out, now or in a run that died; the sequence was paused. */
   action: "sent" | "completed" | "stopped" | "skipped" | "stale"
   step?: number
   reason?: OutreachSequenceStopReason
@@ -156,7 +171,7 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
   if (stop) return stopSequence(lead, seq, stop)
   // The Lookup wall (TSK-117): a person in the Lookup gets no step. An unreadable answer holds the step.
   const lookup = await lookupWall(lead.email, wall)
-  if (lookup.kind === "refuse") return stopSequence(lead, seq, "in_lookup")
+  if (lookup.kind === "refuse") return stopSequence(lead, seq, lookup.code)
   if (lookup.kind === "hold") {
     console.error(`[outreach-sequence] holding lead ${lead.id} step ${seq.next_step}: ${lookup.why}`)
     return { action: "skipped", step: seq.next_step, skipReason: "lookup_unreadable" }
@@ -176,6 +191,7 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
   // release the claim in a second transaction (2b fix 11).
   const from = process.env.LEAD_OUTREACH_FROM || OUTREACH_FROM
   assertVerifiedSender(from)
+  getResend() // A missing key throws here, before the step is claimed.
   const current = step.n
   const nextStep = current < 3 ? ((current + 1) as 2 | 3) : null
   let next: OutreachSequence | undefined
@@ -203,18 +219,14 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
             },
             { idempotencyKey },
           )
-          if (error || !data?.id) throw new Error(error?.message ?? "Resend returned no email id")
+          if (error) throw sendError(error)
+          if (!data?.id) throw new Error("Resend returned no email id")
           return { id: data.id }
         },
       },
-      // Stamp this step, schedule the next (or complete).
+      refused: (err) => isSendsStopped(err) || err instanceof SendRefused,
       advance(cur, emailId, at) {
-        const steps = cur.steps.map((s) =>
-          s.n === current ? { ...s, sent_at: at.toISOString(), resend_email_id: emailId } : s,
-        )
-        next = nextStep
-          ? { ...cur, steps, next_step: nextStep, next_send_at: nextSendAt(at, current as 1 | 2) }
-          : { ...cur, steps, status: "completed", next_step: null, next_send_at: undefined, stopped_reason: "completed" }
+        next = advanceSequence(cur, current, at, emailId)
         return { next }
       },
     })
@@ -231,7 +243,7 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
     await appendLeadActivity(lead.id, {
       type: "note",
       actor: "system",
-      detail: `Outreach sequence paused for review: step ${current} was claimed at ${outcome.claim.claimed_at} and never confirmed, so it may already have been sent. Check the Resend log before resuming.`,
+      detail: `Outreach sequence paused for review: step ${current} was claimed at ${outcome.claim.claimed_at} and never confirmed, so it may already have been sent. Check the Resend log, then say on the sequence whether it went out.`,
     }).catch(() => {})
     return { action: "stale", step: current, staleClaim: outcome.claim }
   }

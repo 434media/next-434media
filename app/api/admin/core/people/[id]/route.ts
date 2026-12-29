@@ -7,6 +7,7 @@ import { personColdGate } from "@/lib/core-model/cold-gate"
 import { canEmail } from "@/lib/core-model/consent"
 import { canSee, normalizeVisibility } from "@/lib/core-model/visibility"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
+import { recordFor } from "@/lib/core-model/view-filter"
 import { isSuppressed } from "@/lib/firestore-suppression"
 import { editPersonRecord, type LinkEdit, type PersonEdit } from "@/lib/core-model/edit"
 import { normalizeDomain, normalizeEmail } from "@/lib/core-model/identity"
@@ -65,7 +66,7 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 //   - a client never reverts: no move back from `customer` (409 client_never_reverts);
 //   - only the founder changes `relationship`; personal is always `private`; `private` is never set by hand;
 //   - only full admins restrict or unrestrict; a private Person is the founder's alone (404 to anyone else);
-//   - one Person per email: an address another Person holds is refused (409 with its id).
+//   - one Person per email: an address another Person holds is refused (409, with its id only when the viewer may see them).
 // `links` is the whole set of the Person's current organization links: ones left out end (kept as inactive history),
 // and a link may create a new Organization ({ create: { name, domain } }). Every edit is logged as an Activity.
 export async function PATCH(request: NextRequest, ctx: Ctx) {
@@ -145,8 +146,8 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
       listIcpCohorts().catch(() => []),
     ])
     const person = await editPersonRecord(firestoreCoreStore, view, id, edit, { viewer, actor: auth.session.email, cohorts })
-    return NextResponse.json({ success: true, data: person })
+    return NextResponse.json({ success: true, data: recordFor(person, viewer) })
   } catch (error) {
-    return coreErrorResponse("PATCH /api/admin/core/people/:id", error)
+    return coreErrorResponse("PATCH /api/admin/core/people/:id", error, auth.session)
   }
 }

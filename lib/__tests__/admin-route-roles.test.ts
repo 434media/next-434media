@@ -261,7 +261,9 @@ test("own-record handlers check ownership for anyone below full admin", () => {
     const h = byKey.get(key)
     assert.ok(h?.body, `${key}: not found`)
     assert.match(h.body, /hasFullAdmin\(/, key)
-    assert.match(h.body, /ownsRecord\(/, key)
+    // By the address and the roster's name, never the session's own name, which the person chose.
+    assert.match(h.body, /ownsRecord\(await recordOwnerOf\(/, key)
+    assert.doesNotMatch(h.body, /ownsRecord\((?!await recordOwnerOf\()/, key)
   }
 })
 
@@ -276,12 +278,16 @@ test("a deal's delete is the founder's or its creator's, a client's a full admin
   }
 })
 
-test("ownsRecord matches the caller by email or name, in any owner field, ignoring case", () => {
-  const me = { email: "staffer@workspace.test", name: "Sam Staffer" }
+test("ownsRecord matches the caller by email or roster name, in any owner field, ignoring case", () => {
+  const me = { email: "staffer@workspace.test", rosterName: "Sam Staffer" }
   assert.equal(ownsRecord(me, "STAFFER@workspace.test"), true)
   assert.equal(ownsRecord(me, "Someone", ["Other", " sam staffer "]), true)
   assert.equal(ownsRecord(me, "Someone", undefined, null, ["Other"]), false)
-  assert.equal(ownsRecord({ email: "", name: "" }, ""), false)
+  assert.equal(ownsRecord({ email: "", rosterName: "" }, ""), false)
+  // No roster name of their own: the address alone.
+  const unnamed = { email: "staffer@workspace.test", rosterName: null }
+  assert.equal(ownsRecord(unnamed, "Sam Staffer", [null, ""]), false)
+  assert.equal(ownsRecord(unnamed, "Someone", ["staffer@workspace.test"]), true)
 })
 
 test("changesAny ignores an owner field sent back unchanged", () => {
@@ -515,8 +521,8 @@ const OUTSIDE: Record<string, Outside> = {
   "cron/agent-sweep GET": CRON, "cron/company-lookup GET": CRON, "cron/content-exceptions GET": CRON,
   "cron/content-pipeline GET": CRON, "cron/cron-watchdog GET": CRON, "cron/feed-publish GET": CRON,
   "cron/ga4-snapshot GET": CRON, "cron/google-contacts-sync GET": CRON, "cron/instagram-snapshot GET": CRON,
-  "cron/lead-followup-digest GET": CRON, "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
-  "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON, "cron/stale-opportunity-alert GET": CRON,
+  "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
+  "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON,
   "cron/skill-scout GET": CRON, "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
   "contact-form POST": HUMAN, "lead-with-ops/feedback POST": HUMAN, "newsletter POST": HUMAN,
   "public/contact-form POST": HUMAN, "public/email-signup POST": HUMAN, "public/painpoint-intake POST": HUMAN,

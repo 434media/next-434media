@@ -6,9 +6,12 @@
  *
  * Order: suppression, then the claim (a transaction that creates the ledger row only if it is absent), then the send,
  * then the row gets the message id. Two requests at the same moment cannot both send: the second finds the row and is
- * "already_sent". A send the provider refuses gives the claim back, so a later sign-up can try again. A run that dies
- * between the claim and the send leaves the row: that address is never welcomed rather than possibly welcomed twice.
+ * "already_sent". A send the provider clearly refuses gives the claim back, so a later sign-up can try again. A send with
+ * no clear answer, or a run that dies between the claim and the send, leaves the row: that address is never welcomed
+ * rather than possibly welcomed twice.
  */
+import { SendRefused } from "./send-refusal"
+
 export type ClaimedWelcomeOutcome = "sent" | "suppressed" | "already_sent" | "failed"
 
 export interface WelcomeClaimDeps {
@@ -18,21 +21,18 @@ export interface WelcomeClaimDeps {
   release(campaign: string, email: string): Promise<void>
   /** Records the accepted message's id on the claimed row. */
   recordSent(campaign: string, email: string, messageId: string): Promise<void>
-  /** Hands the welcome to the provider. Resolves with the provider's answer; never decides on its own. */
-  send(): Promise<{ id?: string; error?: unknown }>
+  /** Hands the welcome to the provider. Throws SendRefused (lib/send-refusal.ts) only when it was clearly not taken. */
+  send(): Promise<{ id?: string }>
 }
 
 export async function claimThenSendWelcome(campaign: string, email: string, deps: WelcomeClaimDeps): Promise<ClaimedWelcomeOutcome> {
   if (await deps.isSuppressed(email)) return "suppressed"
   if (!(await deps.claim(campaign, email))) return "already_sent"
-  let result: { id?: string; error?: unknown }
+  let result: { id?: string }
   try {
     result = await deps.send()
   } catch (err) {
-    await deps.release(campaign, email)
-    throw err
-  }
-  if (result.error) {
+    if (!(err instanceof SendRefused)) throw err
     await deps.release(campaign, email)
     return "failed"
   }

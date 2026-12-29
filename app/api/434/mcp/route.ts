@@ -95,9 +95,9 @@ const log = logCall
 /**
  * An owner read (Polí slice 3): the Ask panel's readers, as the owner sees the admin. The session is the connector's
  * verified sign-in (Auth0 token, allow-listed subject, the admin gate), so the founder guard sees a verified address.
- * Logged by tool only, never what was read.
+ * Logged by tool, and `logged` when it says which read it was, never what was read.
  */
-async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/run").AskData) => Promise<unknown>) {
+async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/run").AskData) => Promise<unknown>, logged: Record<string, unknown> = {}) {
   if (!p.caller.owner) {
     log(tool, p.caller, { refused: "not-owner" })
     return text({ error: "Only the owner can read the CRM through the connector." }, true)
@@ -106,7 +106,7 @@ async function ownerRead(tool: string, p: Person, fn: (data: import("@/lib/ask/r
     const [{ liveAskData }, { viewerOf }] = await Promise.all([import("@/lib/ask/server"), import("@/lib/core-model/route-helpers")])
     const session = { email: p.caller.email, name: "", role: p.caller.role as never, authProvider: "google" as never, emailVerified: true }
     const out = await fn(liveAskData(session, await viewerOf(session)))
-    log(tool, p.caller)
+    log(tool, p.caller, logged)
     return text(out)
   } catch (error) {
     console.error(`[connector-434] ${tool} failed:`, error instanceof Error ? error.message : error)
@@ -597,10 +597,15 @@ async function serverFor(p: Person) {
         server.registerTool(tool.name, {
           ...meta,
           inputSchema: z.object({
-            query: z.string().min(1).max(200).describe("Words to look for, or a reference such as TSK-142 or OPP-1045."),
+            query: z.string().min(1).max(200).optional().describe("Words to look for, or a reference such as TSK-142 or OPP-1045. Needed unless due_followups is true."),
             kinds: z.array(z.enum(["people", "organizations", "opportunities", "tasks"])).optional().describe("Which kinds of record; all when omitted."),
+            due_followups: z.boolean().optional().describe("true lists every open deal, client and lead whose follow-up date is today or past. Leave query out."),
           }),
-        }, async ({ query, kinds }) => ownerRead(tool.name, p, async (data) => data.find(query, kinds?.length ? kinds : ["people", "organizations", "opportunities", "tasks"])))
+        }, async ({ query, kinds, due_followups }) => {
+          if (due_followups) return ownerRead(tool.name, p, async (data) => data.dueFollowups!(), { due_followups: true })
+          if (!query) return text({ error: "Give a query, or due_followups: true." }, true)
+          return ownerRead(tool.name, p, async (data) => data.find(query, kinds?.length ? kinds : ["people", "organizations", "opportunities", "tasks"]))
+        })
       } else if (tool.name === "finance_snapshot") {
         server.registerTool(tool.name, meta, async () => ownerRead(tool.name, p, async (data) => data.finance!()))
       }

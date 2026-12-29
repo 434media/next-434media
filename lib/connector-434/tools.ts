@@ -348,7 +348,7 @@ export const OWNER_READ_TOOLS: Tool434[] = [
   {
     name: "find",
     title: "Find in the CRM",
-    description: "The owner only. Find people, organizations, opportunities and tasks in the 434 CRM by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Returns ids, references and a few fields each, as the owner sees them in the admin. A contact he marked personal and a private company are never returned; he looks them up on /admin/people. Read only.",
+    description: "The owner only. Find people, organizations, opportunities and tasks in the 434 CRM by words in a name, company, email, title or task title, or by a short reference (TSK-142, OPP-1045). Returns ids, references and a few fields each, as the owner sees them in the admin. A contact he marked personal and a private company are never returned; he looks them up on /admin/people. With due_followups true and no query, it lists instead every open deal, client and lead whose next follow-up date is today or past, the oldest first: its name, company and stage, the date, days_overdue, and assigned_to (a name or an address as the CRM holds it, or null when it is nobody's). total_due counts them all; when there is a notice, say what it says. Read only.",
     readOnly: true,
     class: "read",
   },

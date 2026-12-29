@@ -1,6 +1,7 @@
 import { getResend, RESEND_DOMAIN, assertVerifiedSender } from "./resend"
 import { isSuppressed } from "./firestore-suppression"
 import { claimSent, recordSent, releaseClaim } from "./broadcast-ledger"
+import { sendError } from "./send-refusal"
 import { claimThenSendWelcome } from "./welcome-claim"
 import { unsubscribeUrl } from "./unsubscribe-token"
 import { isEmailShape } from "./email-shape"
@@ -16,7 +17,7 @@ import { brandName, buildWelcomeEmail, type WelcomeBrand } from "./email-templat
  * - Suppression: an address on `email_suppression` is never sent to.
  * - Dedupe: one welcome per brand per address, ever. The ledger campaign is `welcome:<brand>`; its row is claimed in a
  *   transaction before the send (lib/welcome-claim.ts; review 2026-12-09, M2), so a second sign-up, a retry, a replayed
- *   request or two requests at once send nothing more. A refused send gives the claim back.
+ *   request or two requests at once send nothing more. A send that was clearly refused gives the claim back.
  * - Unsubscribe: an HMAC-signed link in the body, and List-Unsubscribe / List-Unsubscribe-Post headers for one-click.
  *   The link is the 434media.com unsubscribe route, which suppresses the address and unsubscribes it in Mailchimp.
  * - Consent: only called once a double opt-in is confirmed: the member reads "subscribed" in Mailchimp
@@ -60,6 +61,7 @@ export async function sendWelcomeEmail(opts: {
     const { subject, html, text } = buildWelcomeEmail(opts.brand, unsub, opts.signupSite)
     const from = `${brandName(opts.brand)} <hello@${RESEND_DOMAIN}>`
     assertVerifiedSender(from)
+    getResend() // A missing key throws here, before the address is claimed.
 
     const outcome = await claimThenSendWelcome(campaign, email, {
       isSuppressed,
@@ -83,8 +85,11 @@ export async function sendWelcomeEmail(opts: {
             { name: "brand", value: opts.brand },
           ],
         })
-        if (error) console.error(`[welcome-email] Resend refused the ${opts.brand} welcome:`, error.name ?? "error")
-        return { id: data?.id, error }
+        if (error) {
+          console.error(`[welcome-email] the ${opts.brand} welcome was not accepted:`, error.name ?? "error")
+          throw sendError(error)
+        }
+        return { id: data?.id }
       },
     })
     return outcome

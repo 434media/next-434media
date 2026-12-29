@@ -1,5 +1,5 @@
 import { type NextRequest } from "next/server"
-import { runCronJob } from "@/lib/cron-auth"
+import { runCronJob, runStatus } from "@/lib/cron-auth"
 import { getDb } from "@/lib/firebase-admin"
 import { INSTAGRAM_API_BASE_URL } from "@/lib/instagram-config"
 
@@ -188,6 +188,7 @@ export async function GET(request: NextRequest) {
     return {
       message: `${succeeded}/${results.length} IG accounts snapshotted${failed ? `, ${failed} failed` : ""}`,
       detail: { snapshotDate, results },
+      status: runStatus(failed, results.length),
     }
   })
 }

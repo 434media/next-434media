@@ -20,9 +20,10 @@ export const metadata = {
 export default async function SearchPage({
   searchParams,
 }: {
-  searchParams?: { [key: string]: string | string[] | undefined }
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>
 }) {
-  const { sort, q: searchValue } = searchParams as { [key: string]: string }
+  const { sort, q } = await searchParams
+  const searchValue = Array.isArray(q) ? q[0] : q
   const { sortKey, reverse } = sorting.find((item) => item.slug === sort) || defaultSort
 
   const products = await getProducts({ sortKey, reverse, query: searchValue })

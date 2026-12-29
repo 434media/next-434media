@@ -31,7 +31,7 @@ import type { ContactFormSubmission } from "../firestore-contact-forms"
 import type { ClientRecord, Lead } from "../../types/crm-types"
 import { adaptClient, adaptContactForm, adaptLead, type CoreBundle } from "../core-model/adapters"
 import { clientRowsInLookup, OLD_LIST_ADDED_BY, oldOrganizationIds, saveOldOrganization, saveOldPerson } from "../core-model/old-records"
-import { assembleCoreView, type CoreView } from "../core-model/assemble"
+import { assembleCoreView, inboxOf, type CoreView } from "../core-model/assemble"
 import { companyFromContact, companyNeeded } from "../core-model/company-rule"
 import { consentFromSource } from "../core-model/consent"
 import { candidatesFromInbox, lookupCompany, lookupGate, type CompanyLookupStore } from "../core-model/company-lookup"
@@ -387,6 +387,12 @@ test("outreach wall: a Lookup person is refused, an unreadable answer holds, any
     code: "in_lookup",
     why: "this person is in the Lookup; restore them to the CRM before writing to them",
   })
+  assert.deepEqual(await lookupWall("pat@home-example.test", reader({ id: "p4", relationship: "personal" })), {
+    kind: "refuse",
+    code: "personal_contact",
+    why: "this address is kept out of outreach; ask the founder",
+  })
+  assert.deepEqual(await lookupWall("jordan@northwind-example.test", reader({ id: "p2", relationship: "business" })), { kind: "send" })
   assert.deepEqual(await lookupWall("jordan@northwind-example.test", reader({ id: "p2" })), { kind: "send" })
   assert.deepEqual(await lookupWall("new@example.test", reader(null)), { kind: "send" })
   assert.deepEqual(await lookupWall("half@example.test", reader({ id: "p3", archived: { at: AT } })), { kind: "send" })
@@ -417,7 +423,7 @@ test("outreach wall: checked before every 1:1 send, at enrolment and before ever
   const stepWall = run.indexOf("await lookupWall(lead.email, wall)")
   assert.ok(stepWall > run.indexOf("jurisdictionStop(lead)"))
   assert.ok(stepWall < run.indexOf("await consentDecision(lead.email"), "before consent and before the send")
-  assert.match(run, /if \(lookup\.kind === "refuse"\) return stopSequence\(lead, seq, "in_lookup"\)/)
+  assert.match(run, /if \(lookup\.kind === "refuse"\) return stopSequence\(lead, seq, lookup\.code\)/)
   assert.match(run, /skipReason: "lookup_unreadable"/)
 })
 
@@ -833,6 +839,77 @@ test("phone intake: Business, or Lead, on someone held as personal opens the com
   }
 })
 
+test("phone intake: a company opened by the contact's work email is private again after Undo, and the arrival is still in the inbox", async () => {
+  for (const [who, make] of [
+    ["someone new", async () => {}],
+    ["someone held as personal", async (s: MemoryStore) => void (await s.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "manual", consent: consentFromSource("manual", AT), relationship: "personal", visibility: "private", legacy_refs: [] }))],
+    ["someone already a business contact", async (s: MemoryStore) => void (await s.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] }))],
+  ] as Array<[string, (s: MemoryStore) => Promise<void>]>) {
+    for (const [decision, relationship] of [["save", "business"], ["promote", undefined]] as const) {
+      const h = intake()
+      const label = `${who}, ${decision}`
+      await make(h.store)
+      const quiet = await h.store.createOrganization({ name: "Quiet Example Co", domain: "quiet.test", roles: [], visibility: "private", legacy_refs: [] })
+      const visibility = () => h.store.orgs.get(quiet.id)!.visibility
+      const r = await h.decide(waitingContact({ name: "Lee", email: "lee@quiet.test" }, "business"), decision, relationship)
+      assert.equal(visibility(), "business", label)
+      const again = await h.undo(r.activityId!)
+      assert.equal(visibility(), "private", `${label}: a tap taken back leaves nothing open`)
+      const staff = crmView(h.store, STAFF)
+      assert.ok(!JSON.stringify(staff).includes("Quiet Example Co") && !JSON.stringify(staff).includes(quiet.id), `${label}: nor anything naming it`)
+      if (who === "someone new") assert.deepEqual(inboxOf(staff).map((a) => a.id), [r.activityId], `${label}: staff still see the arrival`)
+      // Decided again, about the stored arrival this time, and taken back again.
+      const second = await h.decide(again, decision, relationship)
+      assert.equal(visibility(), "business", `${label}: decided again`)
+      await h.undo(second.activityId!)
+      assert.equal(visibility(), "private", `${label}: and undone again`)
+
+      // Personal first, which links no company; then Business on the arrival it left stored.
+      const p = intake()
+      await make(p.store)
+      const co = await p.store.createOrganization({ name: "Quiet Example Co", domain: "quiet.test", roles: [], visibility: "private", legacy_refs: [] })
+      const personal = await p.decide(waitingContact({ name: "Lee", email: "lee@quiet.test" }), "save", "personal")
+      const business = await p.decide(await p.undo(personal.activityId!), decision, relationship)
+      assert.equal(p.store.orgs.get(co.id)!.visibility, "business", `${label}, after Personal`)
+      await p.undo(business.activityId!)
+      assert.equal(p.store.orgs.get(co.id)!.visibility, "private", `${label}, after Personal, undone`)
+    }
+  }
+})
+
+test("phone intake: after an Undo, a staff member's decision on a contact the CRM already had opens no company and records none", async () => {
+  const h = intake()
+  await h.store.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const quiet = await h.store.createOrganization({ name: "Quiet Example Co", domain: "quiet.test", roles: [], visibility: "private", legacy_refs: [] })
+  const first = await h.decide(waitingContact({ name: "Lee", email: "lee@quiet.test" }, "business"), "save", "business")
+  const again = await h.undo(first.activityId!)
+  await triageActivity(h.store, h.leads, { activity: again, decision: "save", actor: "staff@434media.com", relationship: "business" }, [])
+  assert.equal(h.store.orgs.get(quiet.id)!.visibility, "private")
+  assert.equal(h.store.triage.get(again.id)?.undo?.companies_opened, undefined)
+})
+
+test("phone intake: a company that was already open stays open through Undo, a second decision and a second Undo", async () => {
+  const h = intake()
+  await h.store.createPerson({ name: "Lee Sample", emails: ["lee@open.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const open = await h.store.createOrganization({ name: "Open Example Co", domain: "open.test", roles: [], visibility: "business", legacy_refs: [] })
+  const first = await h.decide(waitingContact({ name: "Lee", email: "lee@open.test" }, "business"), "save", "business")
+  const second = await h.decide(await h.undo(first.activityId!), "save", "business")
+  await h.undo(second.activityId!)
+  assert.equal(h.store.orgs.get(open.id)!.visibility, "business")
+})
+
+test("undo: a company an old inquiry opened by its website is private again; one that was open before stays open", async () => {
+  for (const [before, after] of [["private", "private"], ["business", "business"]] as const) {
+    const h = intake()
+    const quiet = await h.store.createOrganization({ name: "Quiet Example Co", domain: "quiet.test", roles: [], visibility: before, legacy_refs: [] })
+    const inquiry = { ...waitingContact({ name: "Lee", email: "x@gmail.com", website: "quiet.test" }, "business"), id: "form:1", type: "form_submission", source: "web" } as Activity
+    const r = await h.decide(inquiry, "save")
+    assert.equal(h.store.orgs.get(quiet.id)!.visibility, "business", before)
+    await undoTriage(h.store, h.leads, { activityId: r.activityId!, actor: OWNER, founder: true })
+    assert.equal(h.store.orgs.get(quiet.id)!.visibility, after, before)
+  }
+})
+
 test("phone intake: Business after an Undo opens the company linked by hand in between", async () => {
   const h = intake()
   const first = await h.decide(waitingContact({ name: "Noor Sample", phone: "210-555-0101" }), "save", "business")
@@ -1021,7 +1098,7 @@ test("old lists: the Clients tab leaves out rows in the Lookup, never an opportu
 })
 
 test("old lists: every list that reads client rows leaves the Lookup's out, and a failed read hides nothing", () => {
-  for (const f of ["app/api/admin/crm/clients/route.ts", "app/api/admin/followups/route.ts", "app/api/cron/lead-followup-digest/route.ts"]) {
+  for (const f of ["app/api/admin/crm/clients/route.ts", "app/api/admin/followups/route.ts", "lib/ask/server.ts"]) {
     assert.match(read(f), /withoutLookupRows/, f)
   }
   assert.match(read("lib/core-model/client-rows.ts"), /catch \(err\) \{[\s\S]*return clients\n/)

@@ -62,8 +62,6 @@ const SENDERS: Record<string, Sender> = {
   "app/api/cron/outreach-sequence/route.ts": { class: "staff", why: "the outreach cron's run summary to the team" },
   "app/api/cron/content-exceptions/route.ts": { class: "staff", why: "content exceptions to their owners on the team" },
   "app/api/cron/cron-watchdog/route.ts": { class: "staff", why: "missed-cron alert to the team" },
-  "app/api/cron/lead-followup-digest/route.ts": { class: "staff", why: "follow-up digest to each rep" },
-  "app/api/cron/stale-opportunity-alert/route.ts": { class: "staff", why: "stale-opportunity alert to the team" },
   "app/api/cron/story-list/route.ts": { class: "staff", why: "the story list to the team" },
   "lib/notifications.ts": { class: "staff", why: "task mention and assignment notices to team members" },
   "lib/cohort-notification.ts": { class: "staff", why: "cohort deliverable notice to the team" },

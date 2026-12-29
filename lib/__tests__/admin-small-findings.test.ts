@@ -15,7 +15,7 @@ import {
 } from "../auth"
 import { blogFiltersFor } from "../blog-access"
 import { bearerSecretMatches } from "../secret-compare"
-import { normalizeTeamMemberEmail } from "../team-member-email"
+import { nameRefusal, normalizeTeamMemberEmail, rosterNameOf } from "../team-member-email"
 import { SESSION_LIFETIME_MS, parseSessionCookieWithExpiry, sessionLifetime, signPayload } from "../session-cookie"
 
 const ROOT = join(__dirname, "..", "..")
@@ -184,4 +184,31 @@ test("ADM-13 follow-up: the profile route keeps the expiry and refuses a deactiv
   const src = read("app/api/admin/profile/route.ts")
   assert.match(src, /keepExpiresAt: current\?\.expiresAt/)
   assert.match(src, /isActive === false\) \{\s*return NextResponse\.json\(\{ error: "Forbidden: this account is deactivated" \}, \{ status: 403 \}\)/)
+})
+
+const ROSTER = [
+  { name: "Sam Staffer", email: "sam@workspace.test" },
+  { name: "Pat Example", email: "Pat@Workspace.test " },
+  { name: "Gone Example", email: "gone@workspace.test", isActive: false },
+  { name: "Twin Example", email: "twin.one@workspace.test" },
+  { name: " twin  example", email: "twin.two@workspace.test" },
+  { name: "", email: "unnamed@workspace.test" },
+]
+
+test("the roster names an address only when no one else has that name", () => {
+  assert.equal(rosterNameOf(ROSTER, " SAM@workspace.test"), "Sam Staffer")
+  assert.equal(rosterNameOf(ROSTER, "pat@workspace.test"), "Pat Example")
+  for (const email of ["twin.one@workspace.test", "twin.two@workspace.test", "unnamed@workspace.test", "nobody@workspace.test", "", null]) {
+    assert.equal(rosterNameOf(ROSTER, email), null, String(email))
+  }
+  // Two records for one person are still one person.
+  assert.equal(rosterNameOf([...ROSTER, { name: "Sam Staffer", email: "Sam@workspace.test" }], "sam@workspace.test"), "Sam Staffer")
+})
+
+test("nobody takes a name someone else on the roster has, active or not, nor an address as a name", () => {
+  for (const name of ["Pat Example", " pat   EXAMPLE ", "Gone Example", "Twin Example"]) {
+    assert.match(nameRefusal(ROSTER, name, "sam@workspace.test") ?? "", /already has that name/, name)
+  }
+  assert.match(nameRefusal(ROSTER, "pat@workspace.test", "sam@workspace.test") ?? "", /cannot be an email address/)
+  for (const name of ["Sam Staffer", "sam staffer", "Samantha Staffer"]) assert.equal(nameRefusal(ROSTER, name, "sam@workspace.test"), null, name)
 })

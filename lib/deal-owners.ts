@@ -82,11 +82,6 @@ export function dealViewerOf(session: User | null): DealViewer {
   return dealViewerAt(session?.email, founderDecision(session, founderEmails()).allowed)
 }
 
-/** Whoever reads the mail sent to this address: the founder at one of his own, or one person. */
-export function dealReaderAt(address: string | null | undefined): DealViewer {
-  return dealViewerAt(address, founderEmails().includes(personKey(address)))
-}
-
 /** Whether this person may see a deal, and so change it. False reads as "not found" everywhere. */
 export function maySeeDeal(viewer: DealViewer, deal: object | null | undefined): boolean {
   return Boolean(deal) && (viewer.founder || isTheirDeal(viewer.address, deal))

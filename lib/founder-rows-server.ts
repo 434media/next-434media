@@ -33,11 +33,13 @@ export async function creatorStampOf(session: User): Promise<string> {
   return creatorStamp(session.email, typeof roster?.record.name === "string" ? roster.record.name : null)
 }
 
-/** The founder sees every row; anyone else is read with his keys, their own roster name and their sign-in address. */
+/**
+ * The founder sees every row; anyone else is read with his keys, their own roster name and their sign-in address. The name
+ * is left out when someone else on the roster has it too.
+ */
 export async function taskViewerOf(session: User): Promise<TaskViewer> {
   if (founderDecision(session, founderEmails()).allowed) return { founder: true }
-  const [{ readRosterEntry }, keys] = await Promise.all([import("./connector-434/permissions"), readFounderRowKeys()])
-  const roster = await readRosterEntry(session.email)
-  const name = typeof roster?.record.name === "string" && roster.record.name.trim() ? roster.record.name.trim() : null
-  return { founder: false, name, email: session.email, keys }
+  const [{ recordOwnerOf }, keys] = await Promise.all([import("./firestore-team-members"), readFounderRowKeys()])
+  const { rosterName } = await recordOwnerOf(session)
+  return { founder: false, name: rosterName, email: session.email, keys }
 }

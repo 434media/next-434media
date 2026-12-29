@@ -73,6 +73,7 @@ interface LeadDetailDrawerProps {
     id: string,
     action: SequenceAction,
     steps?: SequenceStepDraft[],
+    alreadySent?: boolean,
   ) => Promise<SequenceActionResult>
 }
 

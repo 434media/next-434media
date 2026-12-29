@@ -7,7 +7,6 @@ export const collectionBannerImages: Record<string, string> = {
 
   // Active collections
   "txmx-boxing": "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/TXMX%20Hero%20Banner.mp4",
-  vemosvamos: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/VV%20Web%20Banner%202.mp4",
   milcityusa: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/MilCity.mp4",
   devsa: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/DEVSA%20Web%20Banner.mp4",
   "434-media": "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/MilCity.mp4",
