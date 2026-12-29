@@ -25,6 +25,12 @@ export const OPEN_READ_LIMIT = 2000
 /** What To do says when the open rows were not all read. */
 export const OPEN_ROWS_CUT = `To do read the first ${OPEN_READ_LIMIT.toLocaleString("en-US")} open tasks and there are more, so a row may be missing here. The Tasks page lists them all.`
 
+/** What To do says when the drafts, and Polí's and the security check's rows with them, could not be read. */
+export const WAITING_UNREAD = "Your drafts, and Polí's and the security check's rows, could not be read just now, so some may be missing here. Reload to try again."
+
+/** Every notice To do has, each once: when two reads fail together, one never hides the other (TSK-188). */
+export const todoNotice = (...notices: (string | undefined)[]): string | undefined => [...new Set(notices.filter(Boolean))].join(" ") || undefined
+
 const blank = (v: unknown): boolean => v === null || v === undefined || (typeof v === "string" && !v.trim())
 
 /** Whether a status asks for the deferral that is gone, however it is typed. */

@@ -5,11 +5,13 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
 import { assignedTaskRows, mineTaskRows } from "../core-model/waiting"
 import { defaultAssigneeFilter, isAssignedTo } from "../task-default-filter"
 import { plainServerError, responseError } from "../server-error"
 import { HIDDEN_PERSON_LABEL } from "../next-owner"
-import { OPEN_READ_LIMIT, OPEN_ROWS_CUT } from "../task-rule"
+import { OPEN_READ_LIMIT, OPEN_ROWS_CUT, WAITING_UNREAD, todoNotice } from "../task-rule"
 import { stubModule } from "./helpers/stub-module"
 import { memoryTasks, type TaskDoc } from "./helpers/tasks-collection"
 
@@ -207,6 +209,18 @@ test("Mine: when more tasks are open than one read takes, the answer carries the
   assert.equal(r.tasks.length, OPEN_READ_LIMIT)
   assert.equal(r.notice, OPEN_ROWS_CUT)
   assert.match(OPEN_ROWS_CUT, /2,000 open tasks and there are more/)
+})
+
+test("To do: when both of its reads fail, both are said; the same notice twice is said once", () => {
+  assert.equal(todoNotice("Polí's rows could not be read.", "Your tasks could not be read."), "Polí's rows could not be read. Your tasks could not be read.")
+  assert.equal(todoNotice(OPEN_ROWS_CUT, OPEN_ROWS_CUT), OPEN_ROWS_CUT)
+  assert.equal(todoNotice(undefined, OPEN_ROWS_CUT), OPEN_ROWS_CUT)
+  assert.equal(todoNotice(undefined, undefined), undefined)
+  // The screen uses it, and a failed read of the drafts leaves a notice there, not only a message that fades.
+  const screen = readFileSync(join(__dirname, "../../components/admin/people/PeopleWorkspace.tsx"), "utf8")
+  assert.match(screen, /notice=\{todoNotice\(poliNotice, assignedNotice\)\}/)
+  assert.match(screen, /setDrafts\(\[\]\)\n\s+setPoliNotice\(WAITING_UNREAD\)/)
+  assert.match(WAITING_UNREAD, /could not be read just now/)
 })
 
 test("Today: the skill scout's line counts an open proposal however many closed ones there are", async () => {

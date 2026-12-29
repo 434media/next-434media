@@ -11,6 +11,7 @@ import { TodayCard } from "@/components/admin/people/TodayCard"
 import { CompanyAsk, type CompanyQuestion } from "@/components/admin/people/CompanyAsk"
 import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
+import { WAITING_UNREAD, todoNotice } from "@/lib/task-rule"
 import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
@@ -219,6 +220,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       setPoliNotice(typeof body.poliNotice === "string" ? body.poliNotice : undefined)
     } catch (e) {
       setDrafts([])
+      setPoliNotice(WAITING_UNREAD)
       setToast({ type: "error", message: (e as Error).message })
     }
   }, [])
@@ -581,7 +583,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             sourceLabel={(item) => `${SOURCE_LABEL[item.activity.source] ?? item.activity.source}${item.activity.channel ? ` · ${item.activity.channel}` : ""}`}
             holds={holds}
             poli={poliRows}
-            notice={poliNotice ?? assignedNotice}
+            notice={todoNotice(poliNotice, assignedNotice)}
             tasks={mineTasks}
             {...(founder ? { onDismissSolicitation: (item: InboxItem) => void dismissSolicitation(item) } : {})}
             dismissing={busy}

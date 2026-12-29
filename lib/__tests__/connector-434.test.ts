@@ -415,6 +415,18 @@ test("my_open_tasks: the founder also gets his To do's Polí and security rows; 
   assert.deepEqual(staff.tasks, [])
 })
 
+// The read now brings back everyone's open rows (TSK-188), so what a staff member may see is decided on each one, even
+// when a founder-only row is assigned to them.
+test("my_open_tasks: a founder-only row assigned to a staff member is not listed or counted for them", async () => {
+  const db = new MemoryAgentDb()
+  const row = (ref: string, source?: string) => ({ ref, title: ref, assigned_to: "Staff Person", status: "not_started", ...(source ? { source } : {}) })
+  db.col("crm_tasks").set("s", row("TSK-30", "security-check"))
+  db.col("crm_tasks").set("p", row("TSK-31", "poli"))
+  db.col("crm_tasks").set("own", row("TSK-32"))
+  const staff = await listMyOpenTasks(workDeps(db), { actor: "member:staff", assignee: "Staff Person", email: "staff@434media.com" })
+  assert.deepEqual([staff.tasks.map((t) => t.ref), staff.total_open], [["TSK-32"], 1])
+})
+
 test("my_open_tasks: each task carries its latest note, so a held-by or progress note reaches the assistant", async () => {
   const db = new MemoryAgentDb()
   const note = (content: unknown, author_name: unknown, created_at: unknown) => ({ id: `c-${String(created_at)}`, content, author_name, author_email: "founder@434media.com", created_at })
