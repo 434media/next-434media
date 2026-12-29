@@ -4,7 +4,7 @@
  * must match the product route, and its `?variant=` must become that variant's option selection. Matching uses
  * path-to-regexp, the matcher Next.js compiles redirect sources with.
  */
-import { test } from "node:test"
+import { mock, test } from "node:test"
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
 import path from "node:path"
@@ -68,6 +68,28 @@ test("each variant's weight goes with it, so Google can price its shipping; a we
   ])
   assert.deepEqual(rows.map((r) => r.weight), ["0.22 lb", "100 g", "3.5 oz", "0.1 kg", "", "", ""])
   assert.match(merchantFeedTsv(rows).split("\n")[1], /\t0\.22 lb$/)
+})
+
+test("the feed asks Shopify for the weight: what Shopify sends back reaches the feed", async () => {
+  // lib/shopify reads these when it loads, so they are set before the import. Placeholders only; fetch is stubbed.
+  process.env.SHOPIFY_STORE_DOMAIN = "test-store.example"
+  process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN = "test-token"
+  const stored: Record<string, unknown> = { id: "gid://shopify/ProductVariant/1001", title: "Black / M", weight: 0.22, weightUnit: "POUNDS" }
+  mock.method(globalThis, "fetch", async (_url: string, init: RequestInit) => {
+    // Like Shopify, the stand-in answers only the fields the request names.
+    const asked = /variants\(first: \d+\) \{([\s\S]*?)\n {10}\}/.exec(JSON.parse(String(init.body)).query)?.[1] ?? ""
+    const node = Object.fromEntries(Object.entries(stored).filter(([field]) => new RegExp(`\\b${field}\\b`).test(asked)))
+    const product = { id: "gid://shopify/Product/9001", handle: "tee", title: "Tee", tags: [], images: { edges: [] }, variants: { edges: [{ node }] } }
+    return Response.json({ data: { products: { edges: [{ node: product }] } } })
+  })
+  try {
+    const { getProducts } = await import("../shopify")
+    const [header, row] = merchantFeedTsv(merchantFeedRows(await getProducts({}))).split("\n")
+    assert.equal(header, "id\tlink\tshipping_weight")
+    assert.match(row, /^shopify_US_9001_1001\thttps:.*\t0\.22 lb$/)
+  } finally {
+    mock.restoreAll()
+  }
 })
 
 test("the feed is tab-separated with an id, link and shipping_weight header", () => {

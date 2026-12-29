@@ -114,6 +114,8 @@ export const getProductsQuery = /* GraphQL */ `
                   amount
                   currencyCode
                 }
+                weight
+                weightUnit
               }
             }
           }
