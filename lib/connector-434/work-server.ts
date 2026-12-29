@@ -62,7 +62,7 @@ import { contentHash } from "../send-approval"
 import { isOpenTask } from "../task-rule"
 import { NEXT_OWNER_CLIENTS, NextOwnerRefused, checkNextOwnerInput, nameKey, nextOwnerForViewer, normalizeNextOwner, sameNextOwner, stampNextOwner, type NextOwner, type NextOwnerRules } from "../next-owner"
 import type { VisibilityViewer } from "../core-model/visibility"
-import { createdHisRow, maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
+import { createdHisRow, isFounderRow, maySeeTask, type FounderRowKeys, type TaskViewer } from "../founder-rows"
 import { dealViewerAt, maySeeDeal } from "../deal-owners"
 import type { MessageInput } from "../core-model/messages"
 import type { RecordOutcome } from "../core-model/messages-server"
@@ -468,14 +468,16 @@ const shown = (row: Record<string, unknown> | null | undefined, viewer: TaskView
 /**
  * Who is closing, for closeRefusal. The founder's To do rows with no assignee are his own. A row of his that the caller
  * created is theirs too (founder, 2026-12-15; lib/founder-rows.ts isRowCreator): they close, note and update it. A
- * teammate in Slack is held to their own tasks (`ownOnly`, TSK-40).
+ * teammate in Slack is held to their own tasks, and closes none that is on his list (`ownOnly`, TSK-40).
  */
 const closerOf = (caller: WorkCaller, viewer?: TaskViewer): Closer => ({
   assignee: caller.assignee,
   admin: !!caller.admin,
   founderSources: caller.actor === "founder" ? FOUNDER_TODO_SOURCES : [],
   ownOnly: caller.via === SLACK_VIA && caller.actor !== "founder",
-  ...(viewer && !viewer.founder ? { createdBy: (task: Record<string, unknown>) => createdHisRow(task, viewer) } : {}),
+  ...(viewer && !viewer.founder
+    ? { createdBy: (task: Record<string, unknown>) => createdHisRow(task, viewer), onFounderList: (task: Record<string, unknown>) => isFounderRow(task, viewer.keys) }
+    : {}),
 })
 
 /** The rows a reference may mean to the caller: a teammate in Slack is never told that another row carries it too. */

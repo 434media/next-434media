@@ -387,6 +387,29 @@ test("a teammate's done: a row they made that is now on the founder's list is no
   assert.equal((await run(envelope(dm("USTAFF", "note TSK-14 Sent the file")), d))?.code, "slack-note")
 })
 
+test("a teammate's done: no row on the founder's list is closed from Slack, however it names them (founder, 2026-12-29; TSK-40)", async () => {
+  for (const [who, { user, work }] of Object.entries(OWN_TASKS)) {
+    const db = new MemoryAgentDb()
+    const theirs = { created_by: work.assignee, assigned_by: work.assignee }
+    const next = { next_owner: { kind: "person", name: work.assignee, set_by: "founder", set_at: "2026-12-14T18:00:00.000Z" } }
+    const rows: Record<string, Record<string, unknown>> = {
+      "theirs before, now his": row("TSK-50", "Marcos", { ...theirs, updated_by: work.assignee }),
+      "his, by his address": row("TSK-51", FOUNDER_EMAIL, theirs),
+      "his, they act next": row("TSK-52", "Marcos", next),
+      "his, theirs before and they act next": row("TSK-53", "Marcos", { ...theirs, ...next }),
+      "Polí's, assigned to them, they act next": row("TSK-54", work.assignee, { source: "poli", ...theirs, ...next }),
+      "the skill scout's, assigned to them, they act next": row("TSK-55", work.assignee, { source: "skill-scout", ...next }),
+      "the security check's, assigned to them, they act next": row("TSK-56", work.assignee, { source: "security-check", ...next }),
+    }
+    for (const data of Object.values(rows)) db.col("crm_tasks").set(String(data.ref), structuredClone(data))
+    const { d } = ownTaskDeps(db)
+    for (const [which, data] of Object.entries(rows)) {
+      assert.deepEqual(await run(envelope(dm(user, `done ${data.ref} Finished it`)), d), { reply: "You have no task with that reference.", code: "not-found" }, `${which}, ${who}`)
+      assert.deepEqual(db.get("crm_tasks", String(data.ref)), data, `${which}, ${who}`)
+    }
+  }
+})
+
 test("a teammate's done: of two rows sharing a reference, only theirs is meant, and the other is never told of (TSK-40)", async () => {
   const db = new MemoryAgentDb()
   db.col("crm_tasks").set("a-hers", row("TSK-20", "Ana Teammate"))

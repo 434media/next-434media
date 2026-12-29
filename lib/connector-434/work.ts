@@ -860,13 +860,19 @@ export interface Closer {
   founderSources?: readonly string[]
   createdBy?: (task: Record<string, unknown>) => boolean
   /**
-   * A teammate in Slack (TSK-40): whatever their role, they close only a task assigned to them, the ones `tasks` lists,
-   * and a row that is not theirs is answered as one that does not exist, so a refusal never says whether it does.
+   * A teammate in Slack (TSK-40): whatever their role, they close only a task assigned to them that is not on the
+   * founder's list (founder, 2026-12-29), and a row they may not close is answered as one that does not exist, so a
+   * refusal never says whether it does.
    */
   ownOnly?: boolean
+  /** Whether a row is on the founder's list, whoever it names (lib/founder-rows.ts isFounderRow). With `ownOnly`, absent refuses. */
+  onFounderList?: (task: Record<string, unknown>) => boolean
 }
 
 const isAssignedTo = (task: Record<string, unknown>, assignee: string) => String(task.assigned_to ?? "").trim().toLowerCase() === assignee.trim().toLowerCase()
+
+/** Whether a teammate in Slack may close this row: theirs, and known not to be on the founder's list. */
+const isTheirsAlone = (task: Record<string, unknown>, who: Closer) => isAssignedTo(task, who.assignee) && who.onFounderList?.(task) === false
 
 const noSuchTask = (who: Closer) => new WorkRefused(who.ownOnly ? "You have no task with that reference." : "No task has that reference.", "not-found")
 
@@ -882,7 +888,7 @@ export function isOwnTask(task: Record<string, unknown>, who: Closer): boolean {
 
 /** Why the caller may not close this task, or null when they may. An open security-check row: never (TSK-115). */
 export function closeRefusal(task: Record<string, unknown> | null, who: Closer): WorkRefused | null {
-  if (!task || (who.ownOnly && !isAssignedTo(task, who.assignee))) return noSuchTask(who)
+  if (!task || (who.ownOnly && !isTheirsAlone(task, who))) return noSuchTask(who)
   if (!who.admin && !isOwnTask(task, who)) return new WorkRefused("That task is not assigned to you. You can close only your own tasks.", "not-yours")
   if (closesSecurityRow(task, "completed")) return new WorkRefused(SECURITY_CLOSE_REFUSAL, "security-row")
   if (!isOpenTask(task.status)) return new WorkRefused("That task is already closed. Nothing changed.", "closed")
