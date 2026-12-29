@@ -20,8 +20,9 @@ import { ProductImageCarousel, ProductInfoSidebar } from "@/components/shopify/t
 
 export const revalidate = 3600 // Revalidate every hour
 
-export async function generateMetadata({ params }: { params: { collection: string } }): Promise<Metadata> {
-  const collection = await getCollection(params.collection)
+export async function generateMetadata({ params }: { params: Promise<{ collection: string }> }): Promise<Metadata> {
+  const { collection: handle } = await params
+  const collection = await getCollection(handle)
 
   if (!collection) return notFound()
 
@@ -34,12 +35,12 @@ export async function generateMetadata({ params }: { params: { collection: strin
     title,
     description,
     alternates: {
-      canonical: `/search/${params.collection}`,
+      canonical: `/search/${handle}`,
     },
     openGraph: {
       title,
       description,
-      url: `${siteUrl}/search/${params.collection}`,
+      url: `${siteUrl}/search/${handle}`,
       siteName: "434 MEDIA",
       images: [{ url: ogImage, width: 1200, height: 630, alt: title }],
       type: "website",
@@ -60,19 +61,20 @@ export default async function CategoryPage({
   params,
   searchParams,
 }: {
-  params: { collection: string }
-  searchParams?: { [key: string]: string | string[] | undefined }
+  params: Promise<{ collection: string }>
+  searchParams: Promise<{ [key: string]: string | string[] | undefined }>
 }) {
-  const { sort } = (searchParams || {}) as { [key: string]: string }
+  const { collection: handle } = await params
+  const { sort } = await searchParams
   const { sortKey, reverse } = sorting.find((item) => item.slug === sort) || defaultSort
 
   // Safely get collection with error handling
   let collection
   try {
-    collection = await getCollection(params.collection)
+    collection = await getCollection(handle)
     if (!collection) return notFound()
   } catch (error) {
-    console.error(`Error fetching collection ${params.collection}:`, error)
+    console.error(`Error fetching collection ${handle}:`, error)
     return (
       <div className="flex flex-col items-center justify-center min-h-[50vh] p-8">
         <h1 className="text-2xl font-bold mb-4">Collection Not Available</h1>
@@ -88,20 +90,20 @@ export default async function CategoryPage({
   const collections = await getCollections()
 
   // Get the banner image for this collection from our Firebase Storage bucket
-  const bannerImage = getCollectionBannerImage(params.collection)
+  const bannerImage = getCollectionBannerImage(handle)
 
   // Get collection-specific configuration
-  const collectionConfig = getCollectionConfig(params.collection, `/search/${params.collection}`)
+  const collectionConfig = getCollectionConfig(handle, `/search/${handle}`)
 
   // Prefetch products data to avoid waterfall
   const productsPromise = safeGetCollectionProducts({
-    collection: params.collection,
+    collection: handle,
     sortKey,
     reverse,
   })
 
   // Check if this is the TXMX Boxing collection to show special hero
-  const isTXMXCollection = params.collection === "txmx-boxing"
+  const isTXMXCollection = handle === "txmx-boxing"
 
   if (isTXMXCollection) {
     return (
@@ -198,7 +200,7 @@ export default async function CategoryPage({
         logoHeight={collectionConfig.logoHeight}
       />
 
-      <CollectionNavbar collections={collections} sortOptions={sorting} currentCollection={params.collection} />
+      <CollectionNavbar collections={collections} sortOptions={sorting} currentCollection={handle} />
 
       <div className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 products-section" id="products-section">
         <Suspense

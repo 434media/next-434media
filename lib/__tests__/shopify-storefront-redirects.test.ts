@@ -6,8 +6,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { existsSync } from "node:fs"
+import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
+import ts from "typescript"
 import { SHOPIFY_STOREFRONT_REDIRECTS, variantSelectionQuery } from "../shopify-storefront-redirects"
 
 // Next.js ships the matcher untyped.
@@ -84,4 +85,50 @@ test("no variant, an unknown one or a malformed one leaves the page as it is", (
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "" }), null)
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "gid://shopify/ProductVariant/1001" }), null)
   assert.equal(variantSelectionQuery(VARIANTS, { variant: "1001/../x" }), null)
+})
+
+// Landing on a page is not enough: Next.js hands every page, layout and route its `params` and `searchParams` as
+// promises, and reading them without `await` gives undefined, not an error. The build does not check types
+// (`ignoreBuildErrors`), so nothing else catches a file still written the old way; the shop's collection pages failed
+// live for it. The scan covers the whole of app/.
+const REQUEST_FILE = /^(page|layout|route|default|opengraph-image|twitter-image|icon|apple-icon)\.tsx?$/
+
+function requestFiles(dir: string): string[] {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => {
+    const at = path.join(dir, e.name)
+    return e.isDirectory() ? requestFiles(at) : REQUEST_FILE.test(e.name) ? [at] : []
+  })
+}
+
+/** Each `params` or `searchParams` declared in this source with no Promise in its type, as "name: type". */
+function notPromised(source: string): string[] {
+  const file = ts.createSourceFile("x.tsx", source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const found: string[] = []
+  const visit = (node: ts.Node): void => {
+    if (ts.isPropertySignature(node) && /^(params|searchParams)$/.test(node.name.getText(file))) {
+      const type = node.type
+      const either = type && ts.isUnionTypeNode(type) ? type.types : [type]
+      const promised = either.some((t) => t && ts.isTypeReferenceNode(t) && t.typeName.getText(file) === "Promise")
+      if (!promised) found.push(`${node.name.getText(file)}: ${type?.getText(file) ?? "untyped"}`)
+    }
+    ts.forEachChild(node, visit)
+  }
+  visit(file)
+  return found
+}
+
+test("every page, layout and route takes params and searchParams as promises", () => {
+  const files = requestFiles(path.join(ROOT, "app"))
+  assert.ok(files.length > 100, `only ${files.length} files found: is the scan looking in the right place?`)
+  const bad = files.flatMap((f) => notPromised(readFileSync(f, "utf8")).map((hit) => `${path.relative(ROOT, f)} ${hit}`))
+  assert.deepEqual(bad, [])
+})
+
+test("the scan sees the old way, optional or not, and accepts the current one", () => {
+  assert.deepEqual(
+    notPromised("export default function P({ params, searchParams }: { params: { id: string }; searchParams?: { q?: string } }) {}"),
+    ["params: { id: string }", "searchParams: { q?: string }"],
+  )
+  assert.deepEqual(notPromised("export default async function P({ params }: { params: Promise<{ id: string }> }) {}"), [])
+  assert.deepEqual(notPromised("fetch(url, { params: { id: 1 } })"), [])
 })
