@@ -25,9 +25,11 @@ import {
   Calendar,
   ArrowRight,
   Users,
+  UserRound,
 } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 import { parseRef } from "@/lib/record-refs"
+import { searchSections } from "@/lib/admin-search"
 
 interface CommandItem {
   id: string
@@ -35,9 +37,11 @@ interface CommandItem {
   hint?: string
   icon: LucideIcon
   /** Section grouping in the rendered list. */
-  section: "Quick actions" | "Navigate" | "Clients" | "Opportunities" | "Tasks" | "Leads"
-  /** Lower-cased haystack used for fuzzy matching. */
-  search: string
+  section: "Quick actions" | "Navigate" | "People" | "Organizations" | "Clients" | "Opportunities" | "Tasks" | "Leads"
+  /** What a query is matched against, beside the label (lib/admin-search.ts). */
+  search: string | string[]
+  ref?: string
+  typedOnly?: boolean
   /** Action to run on Enter. Receives router so callers don't need to capture it. */
   run: (router: ReturnType<typeof useRouter>) => void
 }
@@ -306,13 +310,19 @@ const STATIC_ITEMS: CommandItem[] = [
 ]
 
 interface EntityCache {
+  people: Array<{ id: string; name: string; emails?: string[]; organizations?: string[]; relationship?: string }>
+  organizations: Array<{ id: string; name: string; domain?: string }>
   clients: Array<{ id: string; name: string; company_name?: string; brand?: string }>
   opportunities: Array<{ id: string; name: string; client_name?: string; stage?: string; value?: number; ref?: string }>
   tasks: Array<{ id: string; title: string; assigned_to?: string; status?: string; due_date?: string; ref?: string }>
   leads: Array<{ id: string; name: string; company?: string; email?: string; score?: number; status?: string; priority?: string }>
+  /** The lists that could not be read, so a search says so instead of "No matches". */
+  unread: string[]
   fetchedAt: number
 }
 
+/** How many matches a section lists; it says how many more there are. */
+const SECTION_LIMIT = 30
 const CACHE_TTL_MS = 30_000
 let entityCache: EntityCache | null = null
 
@@ -320,20 +330,41 @@ async function loadEntities(): Promise<EntityCache> {
   if (entityCache && Date.now() - entityCache.fetchedAt < CACHE_TTL_MS) {
     return entityCache
   }
-  const [clientsRes, opportunitiesRes, tasksRes, leadsRes] = await Promise.all([
-    fetch("/api/admin/crm/clients").then((r) => r.json()).catch(() => ({})),
-    fetch("/api/admin/crm/opportunities").then((r) => r.json()).catch(() => ({})),
-    fetch("/api/admin/crm/tasks").then((r) => r.json()).catch(() => ({})),
-    fetch("/api/admin/leads").then((r) => r.json()).catch(() => ({})),
+  const unread: string[] = []
+  /** A list this person may not see (401, 403) is left out; one that could not be read is named. */
+  const read = async <T,>(name: string, url: string): Promise<Partial<T>> => {
+    try {
+      const res = await fetch(url)
+      if (res.ok) return await res.json()
+      if (res.status !== 401 && res.status !== 403) unread.push(name)
+    } catch {
+      unread.push(name)
+    }
+    return {}
+  }
+  const [people, organizations, clients, opportunities, tasks, leads] = await Promise.all([
+    read<{ data: EntityCache["people"]; warnings: string[] }>("people", "/api/admin/core/people"),
+    read<{ data: EntityCache["organizations"] }>("organizations", "/api/admin/core/organizations"),
+    read<Pick<EntityCache, "clients">>("clients", "/api/admin/crm/clients"),
+    read<Pick<EntityCache, "opportunities">>("opportunities", "/api/admin/crm/opportunities"),
+    read<Pick<EntityCache, "tasks">>("tasks", "/api/admin/crm/tasks"),
+    read<Pick<EntityCache, "leads">>("leads", "/api/admin/leads"),
   ])
-  entityCache = {
-    clients: clientsRes.clients ?? [],
-    opportunities: opportunitiesRes.opportunities ?? [],
-    tasks: tasksRes.tasks ?? [],
-    leads: leadsRes.leads ?? [],
+  // The core model says when one of its sources could not be read: the rest is searched, and the gap is named.
+  if (people.warnings?.length) unread.push("some people and organizations")
+  const loaded: EntityCache = {
+    people: people.data ?? [],
+    organizations: organizations.data ?? [],
+    clients: clients.clients ?? [],
+    opportunities: opportunities.opportunities ?? [],
+    tasks: tasks.tasks ?? [],
+    leads: leads.leads ?? [],
+    unread,
     fetchedAt: Date.now(),
   }
-  return entityCache
+  // A list that failed is read again the next time the search opens.
+  entityCache = unread.length === 0 ? loaded : null
+  return loaded
 }
 
 /** A reference as the palette's token match sees it: "TSK-142" plus "tsk142" and "tsk 142", so each typed form matches. */
@@ -400,10 +431,6 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
     [router, close],
   )
 
-  // A query that is a short reference (TSK-142, OPP-1045) also reaches records past the first 30 of each kind.
-  const refQuery = parseRef(query)?.ref ?? null
-  const firstOrRef = <T extends { ref?: string }>(list: T[]) => list.filter((x, i) => i < 30 || (refQuery !== null && x.ref === refQuery))
-
   // Build entity items lazily — they require the loaded data.
   const entityItems = useMemo<CommandItem[]>(() => {
     if (!entities) return []
@@ -421,7 +448,35 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
       return ""
     }
 
-    for (const c of entities.clients.slice(0, 30)) {
+    for (const p of entities.people) {
+      const emails = (p.emails ?? []).filter((e) => typeof e === "string")
+      const organizations = (p.organizations ?? []).filter((o) => typeof o === "string")
+      items.push({
+        id: `person-${p.id}`,
+        label: pickString(p.name, emails[0]) || "Unnamed person",
+        hint: [p.relationship === "personal" ? "Personal" : "", pickString(organizations[0], emails[0])].filter(Boolean).join(" · "),
+        icon: UserRound,
+        section: "People",
+        search: [...emails, ...organizations],
+        typedOnly: true,
+        run: (router) => router.push(`/admin/people?person=${encodeURIComponent(p.id)}`),
+      })
+    }
+
+    for (const o of entities.organizations) {
+      items.push({
+        id: `organization-${o.id}`,
+        label: pickString(o.name, o.domain) || "Unnamed organization",
+        hint: pickString(o.domain) || undefined,
+        icon: Building2,
+        section: "Organizations",
+        search: pickString(o.domain),
+        typedOnly: true,
+        run: (router) => router.push(`/admin/people?company=${encodeURIComponent(o.id)}`),
+      })
+    }
+
+    for (const c of entities.clients) {
       const label = pickString(c.company_name, c.name) || "Unnamed client"
       const brand = pickString(c.brand)
       items.push({
@@ -430,12 +485,12 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
         hint: brand || undefined,
         icon: Building2,
         section: "Clients",
-        search: `${label} ${brand}`.toLowerCase(),
+        search: [pickString(c.name), brand],
         run: (router) => router.push(`/admin/opportunities?tab=clients&open=${c.id}`),
       })
     }
 
-    for (const o of firstOrRef(entities.opportunities)) {
+    for (const o of entities.opportunities) {
       const label = pickString(o.name, o.client_name) || "Unnamed opportunity"
       const stage = pickString(o.stage)
       const clientName = pickString(o.client_name)
@@ -448,12 +503,15 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
         hint: [pickString(o.ref), stage, valueHint].filter(Boolean).join(" · "),
         icon: Target,
         section: "Opportunities",
-        search: `${label} ${clientName} ${stage} ${refSearchText(o.ref)}`.toLowerCase(),
+        search: [clientName, stage, refSearchText(o.ref)],
+        ref: pickString(o.ref),
         run: (router) => router.push(`/admin/opportunities?tab=pipeline&openOpportunity=${o.id}`),
       })
     }
 
-    for (const t of firstOrRef(entities.tasks)) {
+    // Open tasks before finished ones, so a finished one never takes an open one's place in the list.
+    const finished = (t: EntityCache["tasks"][number]) => Number(t.status === "completed")
+    for (const t of [...entities.tasks].sort((a, b) => finished(a) - finished(b))) {
       const label = pickString(t.title) || "Untitled task"
       const assignee = pickString(t.assigned_to)
       const status = pickString(t.status)
@@ -463,12 +521,13 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
         hint: [pickString(t.ref), assignee, status].filter(Boolean).join(" · "),
         icon: CheckCircle2,
         section: "Tasks",
-        search: `${label} ${assignee} ${status} ${refSearchText(t.ref)}`.toLowerCase(),
+        search: [assignee, status, refSearchText(t.ref)],
+        ref: pickString(t.ref),
         run: (router) => router.push(`/admin/todo?openTask=${encodeURIComponent(t.id)}`),
       })
     }
 
-    for (const l of entities.leads.slice(0, 30)) {
+    for (const l of entities.leads) {
       const label = pickString(l.name, l.email) || "Unnamed lead"
       const company = pickString(l.company)
       const email = pickString(l.email)
@@ -480,46 +539,24 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
         hint: [company, status, scoreHint].filter(Boolean).join(" · "),
         icon: Flag,
         section: "Leads",
-        search: `${label} ${company} ${email} ${status}`.toLowerCase(),
+        search: [company, email, status],
         run: (router) => router.push(`/admin/leads?openLead=${l.id}`),
       })
     }
 
     return items
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [entities, refQuery])
+  }, [entities])
 
   const allItems = useMemo(() => [...STATIC_ITEMS, ...entityItems], [entityItems])
 
-  // Filter + group
-  const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    const tokens = q.split(/\s+/).filter(Boolean)
-    const matches = q
-      ? allItems.filter((item) => {
-          // Defensive: even though entity builders coerce to string, a future
-          // entity type could miss the coercion and crash this filter.
-          const label = String(item.label ?? "").toLowerCase()
-          const search = String(item.search ?? "")
-          return tokens.every((t) => label.includes(t) || search.includes(t))
-        })
-      : allItems
-
-    // Group by section, preserving STATIC_ITEMS first, then entities
-    const grouped = new Map<CommandItem["section"], CommandItem[]>()
-    for (const item of matches) {
-      if (!grouped.has(item.section)) grouped.set(item.section, [])
-      grouped.get(item.section)!.push(item)
-    }
-    return grouped
-  }, [allItems, query])
+  const sections = useMemo(
+    () => searchSections(allItems, query, { limit: SECTION_LIMIT, ref: parseRef(query)?.ref }),
+    [allItems, query],
+  )
 
   // Flat list for arrow-key navigation
-  const flat = useMemo(() => {
-    const out: CommandItem[] = []
-    for (const items of filtered.values()) out.push(...items)
-    return out
-  }, [filtered])
+  const flat = useMemo(() => sections.flatMap((s) => s.items), [sections])
+  const total = flat.length + sections.reduce((sum, s) => sum + s.more, 0)
 
   // Reset active index when the filtered list changes
   useEffect(() => {
@@ -580,8 +617,9 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
                 ref={inputRef}
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
-                placeholder="Search clients, tasks, opportunities, or commands…"
-                className="flex-1 bg-transparent text-[14px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
+                placeholder="Search people, organizations, tasks…"
+                // 16 px on a phone: with less, the phone zooms in when the box is tapped and cuts the results off.
+                className="flex-1 min-w-0 bg-transparent text-[16px] sm:text-[14px] text-neutral-900 placeholder:text-neutral-400 focus:outline-none"
                 autoFocus
               />
               <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 text-[10px] font-medium text-neutral-400 bg-neutral-100 border border-neutral-200 rounded">
@@ -589,14 +627,20 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
               </kbd>
             </div>
 
+            {entities && entities.unread.length > 0 && (
+              <p className="px-4 py-2 border-b border-amber-200 bg-amber-50 text-[12px] text-amber-800">
+                Not searched, because they could not be read just now: {entities.unread.join(", ")}. Close and open the search to try again.
+              </p>
+            )}
+
             {/* Result list */}
             <div className="max-h-[50vh] overflow-y-auto py-2">
               {flat.length === 0 ? (
                 <div className="px-4 py-8 text-center text-[13px] text-neutral-400">
-                  No matches.{!entities && " Loading data…"}
+                  {entities ? "No matches." : "Loading…"}
                 </div>
               ) : (
-                Array.from(filtered.entries()).map(([section, items]) => (
+                sections.map(({ section, items, more }) => (
                   <div key={section} className="pb-1">
                     <div className="px-4 pt-2 pb-1 text-[10px] font-semibold uppercase tracking-wider text-neutral-400">
                       {section}
@@ -626,6 +670,7 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
                         </button>
                       )
                     })}
+                    {more > 0 && <p className="px-4 py-2 text-[12px] text-neutral-500">{more} more. Keep typing to narrow.</p>}
                   </div>
                 ))
               )}
@@ -633,7 +678,7 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
 
             {/* Footer hints */}
             <div className="flex items-center justify-between px-4 py-2 border-t border-neutral-200 bg-neutral-50 text-[11px] text-neutral-400">
-              <div className="flex items-center gap-3">
+              <div className="hidden sm:flex items-center gap-3">
                 <span className="flex items-center gap-1">
                   <kbd className="px-1.5 py-0.5 bg-white border border-neutral-200 rounded font-mono">↑↓</kbd>
                   navigate
@@ -643,7 +688,7 @@ export function CommandPalette({ disabled }: CommandPaletteProps) {
                   select
                 </span>
               </div>
-              <span>{flat.length} {flat.length === 1 ? "result" : "results"}</span>
+              <span>{total} {total === 1 ? "result" : "results"}</span>
             </div>
           </motion.div>
         </div>
