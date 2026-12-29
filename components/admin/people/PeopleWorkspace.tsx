@@ -149,6 +149,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [poliNotice, setPoliNotice] = useState<string | undefined>(undefined)
   // Mine on To do: every open task assigned to the viewer, whoever opened it (founder, 2026-12-08). null until read.
   const [assigned, setAssigned] = useState<AssignedTaskRow[] | null>(null)
+  const [assignedNotice, setAssignedNotice] = useState<string | undefined>(undefined)
   const [confirmingDismiss, setConfirmingDismiss] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentsLine | null>(null)
   // A phone arrival's dismissal is held for the undo window: once sent, nothing about it is left to restore.
@@ -226,11 +227,14 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     let live = true
     void (async () => {
       try {
-        const r = await api<{ tasks: AssignedTaskRow[] }>("/api/admin/todo/mine")
-        if (live) setAssigned(r.tasks ?? [])
+        const r = await api<{ tasks: AssignedTaskRow[]; notice?: string }>("/api/admin/todo/mine")
+        if (!live) return
+        setAssigned(r.tasks ?? [])
+        setAssignedNotice(r.notice)
       } catch (e) {
         if (!live) return
         setAssigned([])
+        setAssignedNotice("Your tasks could not be read just now, so none show here. The Tasks page lists them; reload to try again.")
         setToast({ type: "error", message: (e as Error).message })
       }
     })()
@@ -577,7 +581,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             sourceLabel={(item) => `${SOURCE_LABEL[item.activity.source] ?? item.activity.source}${item.activity.channel ? ` · ${item.activity.channel}` : ""}`}
             holds={holds}
             poli={poliRows}
-            poliNotice={poliNotice}
+            notice={poliNotice ?? assignedNotice}
             tasks={mineTasks}
             {...(founder ? { onDismissSolicitation: (item: InboxItem) => void dismissSolicitation(item) } : {})}
             dismissing={busy}

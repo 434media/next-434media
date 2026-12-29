@@ -40,7 +40,7 @@ import { BRANDS } from "../../components/crm/types"
 import { ASSISTANT_IDS, RESERVED_AGENT_IDS, agentLabel, nextOwnerForViewer, normalizeNextOwner, type AssistantId, type NextOwner } from "../next-owner"
 import { wrappedLinks } from "./draft-rules"
 import { FOUNDER_TODO_SOURCES } from "../founder-rows"
-import { NO_DEFERRAL, isDeferral, isOpenTask, isRealDay } from "../task-rule"
+import { NO_DEFERRAL, OPEN_READ_LIMIT, isDeferral, isOpenTask, isRealDay } from "../task-rule"
 
 /** The skill whose grant offers the working tools. */
 export const WORK_SKILL = POLI_SKILL
@@ -128,8 +128,8 @@ export const CLOSE_ANY_ROLES: readonly string[] = ["crm_super_admin", "full_admi
  */
 export const OPEN_TASKS_PAGE_ROWS = 50
 export const OPEN_TASKS_PAGE_CHARS = 36_000
-/** The most CRM tasks one of my_open_tasks' reads takes. A read that reaches it says so (`read_capped`), never silently. */
-export const TASK_READ_CAP = 2000
+/** The most open CRM tasks my_open_tasks reads. A read that did not get them all says so (`read_capped`), never silently. */
+export const TASK_READ_CAP = OPEN_READ_LIMIT
 /** A saved draft keeps at most this many earlier versions. */
 export const DRAFT_REVISIONS_KEPT = 5
 
@@ -652,7 +652,7 @@ export function openTaskPage(rows: OpenTaskRow[], cursor?: string, readCapped = 
     if (before > 0) said.push(`The first ${before} came on earlier pages.`)
     said.push("Read every page before writing a brief or saying what is open.")
   }
-  if (readCapped) said.push(`The CRM read stopped at ${TASK_READ_CAP} tasks, so open tasks may be missing from every page: say so to the person, and tell the founder.`)
+  if (readCapped) said.push(`The CRM read stopped at ${TASK_READ_CAP} open tasks and there are more, so open tasks may be missing from every page: say so to the person, and tell the founder.`)
   if (said.length) page.notice = said.join(" ")
   return page
 }

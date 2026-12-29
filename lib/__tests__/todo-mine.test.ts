@@ -9,6 +9,9 @@ import { assignedTaskRows, mineTaskRows } from "../core-model/waiting"
 import { defaultAssigneeFilter, isAssignedTo } from "../task-default-filter"
 import { plainServerError, responseError } from "../server-error"
 import { HIDDEN_PERSON_LABEL } from "../next-owner"
+import { OPEN_READ_LIMIT, OPEN_ROWS_CUT } from "../task-rule"
+import { stubModule } from "./helpers/stub-module"
+import { memoryTasks, type TaskDoc } from "./helpers/tasks-collection"
 
 const TODAY = "2026-12-08"
 const POLI = { name: "Polí Example", email: "poli@example.test" }
@@ -172,4 +175,44 @@ test("a failed Response yields its reason, or the fallback when the body has non
   const refused = new Response(JSON.stringify({ error: "Forbidden: you can delete only your own tasks" }), { status: 403 })
   assert.equal(await responseError(refused, "x"), "You can delete only your own tasks.")
   assert.equal(await responseError(new Response("<html>", { status: 500 }), "Couldn't save."), "Couldn't save.")
+})
+
+// ── The read (lib/core-model/mine-server.ts, TSK-188) ───────────────────────────────────────────────────────────────
+
+let stored: TaskDoc[] = []
+stubModule(require.resolve("../firebase-admin"), { __esModule: true, getDb: () => ({ collection: () => memoryTasks(() => stored) }) })
+stubModule(require.resolve("../connector-434/permissions"), { __esModule: true, readRosterEntry: async () => ({ record: { name: POLI.name } }) })
+stubModule(require.resolve("../firestore-crm"), { __esModule: true, isTaskMigrationCompleted: async () => true })
+
+const mine = async () => (await import("../core-model/mine-server")).readAssignedTasks(POLI.email, new Date("2026-12-08T18:00:00.000Z"))
+const task = (id: string, data: Record<string, unknown>): TaskDoc => ({ id, data: { title: id, assigned_to: POLI.name, created_at: "2026-12-01T10:00:00.000Z", ...data } })
+
+test("Mine: every open task shows however many closed ones the person has, whatever its status, and nothing is said", async () => {
+  stored = [
+    ...Array.from({ length: OPEN_READ_LIMIT + 1 }, (_, i) => task(`a${i}`, { status: "completed" })),
+    task("z1", { status: "not_started", due_date: "2026-12-07" }),
+    task("z2", { status: "parked", due_date: "2026-12-08", assigned_to: POLI.email }),
+    task("z3", { due_date: "2026-12-09" }),
+    task("z4", { status: "not_started", assigned_to: "Someone Else" }),
+  ]
+  const r = await mine()
+  assert.deepEqual(r.tasks.map((t) => t.id), ["z1", "z2", "z3"])
+  assert.equal(r.assignee, POLI.name)
+  assert.equal("notice" in r, false)
+})
+
+test("Mine: when more tasks are open than one read takes, the answer carries the notice To do shows", async () => {
+  stored = Array.from({ length: OPEN_READ_LIMIT + 1 }, (_, i) => task(`o${i}`, { status: "not_started" }))
+  const r = await mine()
+  assert.equal(r.tasks.length, OPEN_READ_LIMIT)
+  assert.equal(r.notice, OPEN_ROWS_CUT)
+  assert.match(OPEN_ROWS_CUT, /2,000 open tasks and there are more/)
+})
+
+test("Today: the skill scout's line counts an open proposal however many closed ones there are", async () => {
+  const scout = (id: string, status: string) => task(id, { source: "skill-scout", status, scout: { proposal: id, skill: "434-intake-qualification", codes: [] } })
+  stored = [...Array.from({ length: 600 }, (_, i) => scout(`a${String(i).padStart(3, "0")}`, "completed")), scout("z-open", "not_started")]
+  const { readScoutToday } = await import("../agent/scout-server")
+  const line = await readScoutToday("2026-12-08T18:00:00.000Z", { mode: async () => "draft" })
+  assert.match(String(line?.detail), /^1 proposal waiting/)
 })

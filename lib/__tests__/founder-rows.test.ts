@@ -62,14 +62,24 @@ test("staff, admins included, see none of his rows; a named next owner sees that
 })
 
 test("Ask: staff cannot find his rows by words or by reference; the founder can", () => {
-  assert.deepEqual(tasksMatching(ALL, "lease", STAFF, 10).map((t) => t.id), ["theirs"])
-  assert.deepEqual(tasksMatching(ALL, "invented founder", STAFF, 10), [], "searching by his name finds nothing")
-  assert.deepEqual(tasksMatching(ALL, "lease", FOUNDER, 10).map((t) => t.id), ["his", "his-email", "poli", "named", "theirs"])
+  assert.deepEqual(tasksMatching(ALL, "lease", STAFF, 10).tasks.map((t) => t.id), ["theirs"])
+  assert.deepEqual(tasksMatching(ALL, "invented founder", STAFF, 10), { tasks: [] }, "searching by his name finds nothing")
+  assert.deepEqual(tasksMatching(ALL, "lease", FOUNDER, 10).tasks.map((t) => t.id), ["his", "his-email", "poli", "named", "theirs"])
   assert.equal(taskByRefFor(HIS, STAFF), null)
   assert.equal(taskByRefFor(POLI, ADMIN), null)
   assert.equal(taskByRefFor(HIS, FOUNDER)?.id, "his")
   assert.equal(taskByRefFor(NAMED, OUTSIDER_NOW_STAFF)?.id, "named")
   assert.equal(taskByRefFor(THEIRS, STAFF)?.id, "theirs")
+})
+
+test("Ask: open tasks come before closed ones, and any that did not fit are counted, from this person's rows only (TSK-188)", () => {
+  const closed = Array.from({ length: 12 }, (_, i) => ({ ...THEIRS, id: `a${i}`, status: "completed" }))
+  const one = tasksMatching([...closed, THEIRS, { ...THEIRS, id: "odd", status: "parked" }], "lease", STAFF, 10)
+  assert.deepEqual(one.tasks.slice(0, 3).map((t) => t.id), ["theirs", "odd", "a0"])
+  assert.equal(one.tasks.length, 10)
+  assert.equal(one.tasks_note, undefined, "only closed ones were left out")
+  const open = Array.from({ length: 13 }, (_, i) => ({ ...THEIRS, id: `o${i}` }))
+  assert.match(String(tasksMatching([...ALL, ...open], "lease", STAFF, 10).tasks_note), /^4 more open tasks match and are not listed here/)
 })
 
 // ── The admin task route ──────────────────────────────────────────────────────────────────────────────────────────
@@ -234,8 +244,8 @@ test("creator: never a Polí or security row, whatever it names; never a row wit
 })
 
 test("creator: Ask finds their row by words and by reference; another teammate finds nothing", () => {
-  assert.deepEqual(tasksMatching(CREATOR_ROWS, "budget", CREATOR, 10).map((t) => t.id), ["request"])
-  assert.deepEqual(tasksMatching(CREATOR_ROWS, "budget", OTHER, 10), [])
+  assert.deepEqual(tasksMatching(CREATOR_ROWS, "budget", CREATOR, 10).tasks.map((t) => t.id), ["request"])
+  assert.deepEqual(tasksMatching(CREATOR_ROWS, "budget", OTHER, 10), { tasks: [] })
   assert.equal(taskByRefFor(REQUEST, CREATOR)?.id, "request")
   assert.equal(taskByRefFor(REQUEST, OTHER), null)
   for (const t of NEVER) assert.equal(taskByRefFor(t, CREATOR), null, t.id)

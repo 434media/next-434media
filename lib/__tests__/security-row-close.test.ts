@@ -13,6 +13,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
+import { readOpenDocs } from "../agent/poli-server"
 import { SECURITY_CLOSE_REFUSAL, SECURITY_SOURCE, closesSecurityRow } from "../agent/poli"
 import { founderRowKeys } from "../founder-rows"
 import { SLACK_VIA, TASK_TOOLS_FLOOR, WorkRefused, closeRefusal, sentRefusal } from "../connector-434/work"
@@ -22,6 +23,7 @@ import { AGENT_TASKS_COLLECTION, newTask, type AgentTask } from "../agent/ledger
 import { createTask } from "../agent/ledger-server"
 import { buildMessageRecord } from "../core-model/messages"
 import { MemoryAgentDb } from "./helpers/agent-db"
+import { tasksIn } from "./helpers/tasks-collection"
 
 const NOW = "2026-12-15T15:00:00.000Z"
 const at = (s: number) => new Date(Date.parse(NOW) + s * 1000).toISOString()
@@ -60,6 +62,7 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
         .map(([id, data]) => ({ id, data: data as Record<string, unknown> }))
         .filter(({ data }) => data[field] === value)
         .slice(0, limit),
+    openTasks: () => readOpenDocs(tasksIn(db.col("crm_tasks"))),
     ...over,
   }
 }

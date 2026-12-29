@@ -16,6 +16,15 @@
 /** Whether a task is open. The only test for it; no file keeps its own list of closed statuses. */
 export const isOpenTask = (status: unknown): boolean => status !== "completed"
 
+/**
+ * The most open rows one list reads (lib/agent/poli-server.ts readOpenDocs). Closed rows never count toward it, and a list
+ * that stops at it says so (TSK-188): no open row is left out without a word.
+ */
+export const OPEN_READ_LIMIT = 2000
+
+/** What To do says when the open rows were not all read. */
+export const OPEN_ROWS_CUT = `To do read the first ${OPEN_READ_LIMIT.toLocaleString("en-US")} open tasks and there are more, so a row may be missing here. The Tasks page lists them all.`
+
 const blank = (v: unknown): boolean => v === null || v === undefined || (typeof v === "string" && !v.trim())
 
 /** Whether a status asks for the deferral that is gone, however it is typed. */

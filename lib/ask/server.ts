@@ -174,7 +174,7 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
       }
       if (crm && kinds.includes("tasks")) {
         const { getUnifiedTasks } = await import("../firestore-crm")
-        out.tasks = tasksMatching(await getUnifiedTasks(), q, await tasksViewer(), LIMIT)
+        Object.assign(out, tasksMatching(await getUnifiedTasks(), q, await tasksViewer(), LIMIT))
       }
       return out
     },

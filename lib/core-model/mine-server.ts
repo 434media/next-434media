@@ -2,15 +2,16 @@
 // whoever opened them. A view over the one task store, never a store of its own; the pure part is
 // lib/core-model/waiting.ts assignedTaskRows, tested without Firestore.
 
+import { OPEN_ROWS_CUT } from "../task-rule"
 import { assignedTaskRows, type AssignedTaskRow } from "./waiting"
 
-const READ_LIMIT = 500
-
-/** The viewer's open tasks, by their roster name and their email. Empty before the unified-tasks migration. */
-/** `viewer.founder` decides whether a private Person named as a next owner is shown by name (lib/next-owner.ts). */
-export async function readAssignedTasks(email: string, now = new Date(), viewer: { founder?: boolean } = {}): Promise<{ assignee: string | null; tasks: AssignedTaskRow[] }> {
-  const [{ getDb }, { readRosterEntry }, { isTaskMigrationCompleted }, { toIso }] = await Promise.all([
-    import("../firebase-admin"),
+/**
+ * The viewer's open tasks, by their roster name and their email. Empty before the unified-tasks migration. Read from every
+ * open row (lib/agent/poli-server.ts readOpenDocs), so their closed ones take no room; `notice` when some were not read
+ * (TSK-188). `viewer.founder` decides whether a private Person named as a next owner is shown by name (lib/next-owner.ts).
+ */
+export async function readAssignedTasks(email: string, now = new Date(), viewer: { founder?: boolean } = {}): Promise<{ assignee: string | null; tasks: AssignedTaskRow[]; notice?: string }> {
+  const [{ readRosterEntry }, { isTaskMigrationCompleted }, { readOpenDocs, toIso }] = await Promise.all([
     import("../connector-434/permissions"),
     import("../firestore-crm"),
     import("../agent/poli-server"),
@@ -18,10 +19,10 @@ export async function readAssignedTasks(email: string, now = new Date(), viewer:
   if (!(await isTaskMigrationCompleted())) return { assignee: null, tasks: [] }
   const roster = await readRosterEntry(email)
   const name = typeof roster?.record.name === "string" ? roster.record.name.trim() : ""
-  // Tasks store the assignee's roster name as written; a few older ones hold the email. Both, as stored.
-  const keys = [...new Set([name, email, email.toLowerCase()].filter(Boolean))]
-  const snap = await getDb().collection("crm_tasks").where("assigned_to", "in", keys).limit(READ_LIMIT).get()
-  const docs = snap.docs.map((d) => ({ id: d.id, data: d.data() as Record<string, unknown>, createdAt: toIso(d.data().created_at) }))
+  const { docs: open, capped } = await readOpenDocs()
+  // Tasks store the assignee's roster name as written; a few older ones hold the email. assignedTaskRows matches both.
+  const docs = open.map((d) => ({ ...d, createdAt: toIso(d.data.created_at) }))
   const today = now.toLocaleDateString("en-CA", { timeZone: "America/Chicago" })
-  return { assignee: name || null, tasks: assignedTaskRows(docs, { name, email }, new Set(), today, { founder: viewer.founder === true }) }
+  const tasks = assignedTaskRows(docs, { name, email }, new Set(), today, { founder: viewer.founder === true })
+  return { assignee: name || null, tasks, ...(capped ? { notice: OPEN_ROWS_CUT } : {}) }
 }
