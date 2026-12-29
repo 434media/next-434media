@@ -65,7 +65,7 @@ Today: single draft→send per lead ([generate-draft](../app/api/admin/leads/[id
 
 **Work:**
 1. Sequence state on the lead: current step, next-send date, status (active/paused/completed/stopped).
-2. A cron to send the next step on schedule (build on the existing `lead-followup-digest` cron + `next_followup_date`).
+2. A cron to send the next step on schedule (build on `next_followup_date`).
 3. Stop conditions: reply / engagement (Resend webhook opens-clicks) / unsubscribe / manual pause — all already partially wired.
 4. Per-step draft generation (extend `lib/lead-prompt.ts`) so each email plays its role.
 5. Consent + suppression gates reused from `send-outreach` on every step.
