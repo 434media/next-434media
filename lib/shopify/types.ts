@@ -112,6 +112,8 @@ export type ProductVariant = {
     value: string
   }[]
   price: Money
+  weight?: number | null
+  weightUnit?: string
 }
 
 export type SEO = {

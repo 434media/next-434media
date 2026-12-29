@@ -1,5 +1,6 @@
 /**
- * A Google Merchant Center supplemental feed that gives every Shopify variant its landing page on this site.
+ * A Google Merchant Center supplemental feed that gives every Shopify variant its landing page on this site, and its
+ * weight.
  *
  * The Shopify app's data source submits each variant with a link on the store's own domain
  * (`<store>.myshopify.com/products/<handle>?variant=<id>`), and that source takes no attribute rules, so the link
@@ -8,7 +9,11 @@
  * page turns `?variant=<id>` into the site's own option selection (lib/shopify-storefront-redirects.ts) and keeps the
  * listing's tracking parameters (`LISTING_PARAMS`).
  *
- * Only `id` and `link` are sent: a supplemental source changes nothing it does not name.
+ * The Shopify app submits no weight, and the shipping rates go by weight, so Google showed the highest one on a
+ * shirt that ships at the lowest (2026-12-22; TSK-95). `shipping_weight` gives it the variant's own.
+ *
+ * Only `id`, `link` and `shipping_weight` are sent: a supplemental source changes nothing it does not name, and a blank
+ * cell changes nothing either.
  */
 
 /**
@@ -27,9 +32,19 @@ export const SITE_ORIGIN = "https://www.434media.com"
 export const LISTING_PARAMS =
   "country=US&currency=USD&utm_medium=product_sync&utm_source=google&utm_content=sag_organic&utm_campaign=sag_organic"
 
-type FeedProduct = { id: string; handle: string; variants: { id: string }[] }
+type FeedVariant = { id: string; weight?: number | null; weightUnit?: string }
+type FeedProduct = { id: string; handle: string; variants: FeedVariant[] }
 
-export type FeedRow = { id: string; link: string }
+export type FeedRow = { id: string; link: string; weight: string }
+
+/** Shopify's weight units, as Merchant Center writes them. */
+const WEIGHT_UNITS: Record<string, string> = { POUNDS: "lb", OUNCES: "oz", GRAMS: "g", KILOGRAMS: "kg" }
+
+/** `0.22 lb`; blank when Shopify has no weight for the variant. */
+function shippingWeight({ weight, weightUnit }: FeedVariant): string {
+  const unit = WEIGHT_UNITS[weightUnit ?? ""]
+  return weight && weight > 0 && unit ? `${weight} ${unit}` : ""
+}
 
 /** `gid://shopify/ProductVariant/47541392474354` → `47541392474354`; null for anything else. */
 export function numericShopifyId(gid: string, kind: "Product" | "ProductVariant"): string | null {
@@ -49,6 +64,7 @@ export function merchantFeedRows(products: FeedProduct[]): FeedRow[] {
       rows.push({
         id: `${MERCHANT_OFFER_ID_PREFIX}${productId}_${variantId}`,
         link: `${SITE_ORIGIN}/product/${product.handle}?variant=${variantId}&${LISTING_PARAMS}`,
+        weight: shippingWeight(variant),
       })
     }
   }
@@ -57,5 +73,5 @@ export function merchantFeedRows(products: FeedProduct[]): FeedRow[] {
 
 /** Tab-separated, with a header row: the format Merchant Center reads from a scheduled fetch. */
 export function merchantFeedTsv(rows: FeedRow[]): string {
-  return ["id\tlink", ...rows.map((r) => `${r.id}\t${r.link}`)].join("\n") + "\n"
+  return ["id\tlink\tshipping_weight", ...rows.map((r) => `${r.id}\t${r.link}\t${r.weight}`)].join("\n") + "\n"
 }
