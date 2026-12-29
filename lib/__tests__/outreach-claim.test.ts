@@ -17,6 +17,7 @@ import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { OutreachSequencePanel } from "@/components/crm/OutreachSequencePanel"
 import { advanceSequence } from "@/lib/outreach-sequence"
+import { SendRefused, sendError } from "@/lib/send-refusal"
 import type { Lead, OutreachSequence } from "@/types/crm-types"
 import {
   CLAIM_STALE_MS,
@@ -33,7 +34,6 @@ import {
   UNCLEAR_RETRY_MS,
   unansweredStep,
 } from "../outreach-claim"
-import { SendRefused, sendError } from "../send-refusal"
 import { stepGapMinutes } from "../outreach-step-gap"
 
 interface Seq extends ClaimableSequence {
@@ -226,8 +226,9 @@ test("the panel asks about a step in doubt instead of offering Resume, and offer
   assert.match(doubt, /It went out, continue/)
   assert.match(doubt, /It did not, send it again/)
   assert.doesNotMatch(doubt, />\s*Resume/)
-  const paused = panel({ status: "paused" })
+  const paused = panel({ status: "paused", next_send_at: "2026-10-13" })
   assert.match(paused, /Resume/)
+  assert.match(paused, /Next: email 2 of 3 on Oct 13/, "a day is shown as that day, in any time zone")
   assert.doesNotMatch(paused, /may already have gone out/)
 })
 

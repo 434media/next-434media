@@ -30,7 +30,8 @@ const STEP_LABEL: Record<1 | 2 | 3, string> = { 1: "intro", 2: "value", 3: "fina
 
 function fmt(iso?: string): string {
   if (!iso) return ""
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" })
+  // A day with no time reads as midnight UTC, which is the evening before here.
+  return new Date(iso.length === 10 ? `${iso}T12:00:00` : iso).toLocaleDateString(undefined, { month: "short", day: "numeric" })
 }
 
 // 3-email outreach sequence — set up (rep confirms 3 AI drafts) → enroll → the
