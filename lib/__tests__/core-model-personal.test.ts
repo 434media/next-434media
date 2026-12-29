@@ -18,10 +18,11 @@
 import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readFileSync, readdirSync, statSync } from "node:fs"
+import { createRequire } from "node:module"
 import { join } from "node:path"
 import { NextRequest } from "next/server"
 import type { Activity, AddressBook, Organization, Person } from "../../types/core-model"
-import { assembleCoreView } from "../core-model/assemble"
+import { assembleCoreView, type CoreView } from "../core-model/assemble"
 import { agentMayUse, canHandlePersonal, canSee, canSetVisibility, companyIsPrivate, effectiveVisibility } from "../core-model/visibility"
 import { filterViewFor, type Viewer } from "../core-model/view-filter"
 import { companiesMatching, peopleMatching } from "../ask/people-find"
@@ -147,12 +148,31 @@ const wholeView = (store: MemoryStore) =>
   )
 stubModule(require.resolve("../auth"), {
   requireAdmin: async () => ({ session: at.session }),
+  requireFullAdmin: async () => (at.session.role === "crm_only" ? { error: "Forbidden", status: 403 } : { session: at.session }),
   isCrmSuperAdmin: async (email: string) => email === SIGNED_IN.founder.email,
   hasFullAdmin: async () => false,
   canAccessSection: () => true,
 })
 // `__esModule`: these two are loaded with a dynamic import, which otherwise sees only a default export.
-stubModule(require.resolve("../core-model/read"), { __esModule: true, getVisibleCoreView: async (viewer: Viewer) => filterViewFor(wholeView(at.store), viewer) })
+const visibleView = async (viewer: Viewer) => filterViewFor(wholeView(at.store), viewer)
+const READ = require.resolve("../core-model/read")
+/** The real module's own functions, loaded when a detail route first asks, by when everything under it is replaced. */
+const realRead = () => {
+  const stub = require.cache[READ]
+  delete require.cache[READ]
+  try {
+    return createRequire(__filename)(READ) as typeof import("../core-model/read")
+  } finally {
+    require.cache[READ] = stub
+  }
+}
+stubModule(READ, {
+  __esModule: true,
+  getVisibleCoreView: visibleView,
+  rebuildVisibleCoreView: visibleView,
+  personDetail: (view: CoreView, id: string) => realRead().personDetail(view, id),
+  organizationDetail: (view: CoreView, id: string) => realRead().organizationDetail(view, id),
+})
 stubModule(require.resolve("../core-model/firestore-store"), {
   __esModule: true,
   get firestoreCoreStore() {
@@ -160,6 +180,7 @@ stubModule(require.resolve("../core-model/firestore-store"), {
   },
 })
 stubModule(require.resolve("../firestore-icp-cohorts"), { listIcpCohorts: async () => COHORTS })
+stubModule(require.resolve("../google-contacts/server"), { pendingArrivals: {}, listArrivalActivities: async () => [] })
 
 /** A company known only through the founder's personal contact, beside two he and an assistant may both name. */
 async function crmWithPrivateCompany() {
@@ -391,6 +412,53 @@ test("duplicates: which record holds it is said only to a viewer who may see tha
   assert.deepEqual(await ask(vault.id, FULL_ADMIN), { error: "held", existing_id: vault.id })
   for (const [id, viewer] of [[bakery.id, FULL_ADMIN], [vault.id, STAFF], ["gone", FOUNDER], [vault.id, null]] as Array<[string, Viewer | null]>) {
     assert.deepEqual(await ask(id, viewer), plain, id)
+  }
+})
+
+test("a contact or company back from the Lookup: only the founder's replies list the links that move ended", async () => {
+  const people = await import("../../app/api/admin/core/people/route")
+  const person = await import("../../app/api/admin/core/people/[id]/route")
+  const merge = await import("../../app/api/admin/core/people/[id]/merge/route")
+  const organizations = await import("../../app/api/admin/core/organizations/route")
+  const organization = await import("../../app/api/admin/core/organizations/[id]/route")
+  const triage = await import("../../app/api/admin/core/inbox/[activityId]/triage/route")
+  const request = (method: string, body?: object) => new NextRequest("https://example.com/api/admin/core", { method, ...(body ? { body: JSON.stringify(body) } : {}) })
+  const params = (id: string) => ({ params: Promise.resolve({ id }) })
+  for (const who of ["staff", "fullAdmin", "founder"] as const) {
+    const { store, friend, bakery, supply } = await crmWithPrivateCompany()
+    const { person: pat } = await ensurePerson(store, { contact: { name: "Pat Client", email: "pat@client.test" }, source: "web", at: AT })
+    const { person: twin } = await ensurePerson(store, { contact: { name: "Pat Twin", email: "twin@client.test" }, source: "web", at: AT })
+    // A phone contact made a moment ago and back in the inbox, linked to the private company.
+    const { person: robin, activity } = await recordArrival(store, { type: "google_contact", source: "google_contacts", occurred_at: AT, contact: { name: "Robin", phone: "210-555-0143" }, summary: "Added on the phone", created_by: SIGNED_IN.founder.email, relationship: "business" }, COHORTS)
+    await store.createAffiliation({ person_id: robin.id, organization_id: bakery.id, role: "works_at", title: "Night baker", active: true })
+    // Moved to the Lookup and brought back by a Cleanup run: each record keeps the mark, with the link it ended.
+    for (const [kind, id, link] of [["person", pat.id, { person_id: pat.id, organization_id: bakery.id }], ["organization", supply.id, { person_id: friend.id, organization_id: supply.id }]] as const) {
+      await store.setLookupMark(kind, id, { at: AT, by: SIGNED_IN.founder.email, reason: "not-tied", via: "cleanup", before: { ended_links: [{ id: `link-${kind}`, role: "works_at", title: "Night baker", ...link }] } })
+      await store.setLookupMark(kind, id, null, { restoredByRun: "run-1" })
+    }
+    at.store = store
+    at.session = SIGNED_IN[who]
+    const doors: Array<[string, () => Promise<Response>]> = [
+      ["the contacts", () => people.GET(request("GET"))],
+      ["a contact", () => person.GET(request("GET"), params(pat.id))],
+      ["the companies", () => organizations.GET(request("GET"))],
+      ["a company", () => organization.GET(request("GET"), params(supply.id))],
+      ["a contact, edited", () => person.PATCH(request("PATCH", { title: "Director" }), params(pat.id))],
+      ["a company, edited", () => organization.PATCH(request("PATCH", { location: "San Antonio" }), params(supply.id))],
+      ...(who === "staff" ? [] : [["contacts, merged", () => merge.POST(request("POST", { absorb_id: twin.id }), params(pat.id))] as [string, () => Promise<Response>]]),
+      ["an arrival, dismissed", () => triage.POST(request("POST", { decision: "dismiss" }), { params: Promise.resolve({ activityId: activity.id }) })],
+    ]
+    const listed: string[] = []
+    for (const [door, act] of doors) {
+      const res = await act()
+      const text = await res.text()
+      assert.equal(res.status, 200, `${door}, ${who}: ${text}`)
+      if (text.includes("Night baker")) listed.push(door)
+    }
+    assert.deepEqual(listed, who === "founder" ? doors.map(([door]) => door) : [], who)
+    // What Undo needs is still stored.
+    assert.equal(store.people.get(pat.id)?.restored_by_run?.mark.before.ended_links.length, 1, who)
+    assert.equal(store.orgs.get(supply.id)?.restored_by_run?.mark.before.ended_links.length, 1, who)
   }
 })
 

@@ -3,6 +3,7 @@ import { requireFullAdmin } from "@/lib/auth"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { mergePeople } from "@/lib/core-model/service"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
+import { recordFor } from "@/lib/core-model/view-filter"
 
 export const runtime = "nodejs"
 
@@ -19,9 +20,9 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ id: st
   if (!absorbId) return NextResponse.json({ error: "absorb_id is required" }, { status: 400 })
   try {
     // A private (personal) Person is the founder's alone: anyone else gets "not found" for it.
-    const { founder } = await viewerOf(auth.session)
-    const kept = await mergePeople(firestoreCoreStore, decodeURIComponent(id), absorbId, auth.session.email, founder === true)
-    return NextResponse.json({ success: true, data: kept })
+    const viewer = await viewerOf(auth.session)
+    const kept = await mergePeople(firestoreCoreStore, decodeURIComponent(id), absorbId, auth.session.email, viewer.founder === true)
+    return NextResponse.json({ success: true, data: recordFor(kept, viewer) })
   } catch (error) {
     return coreErrorResponse("POST /api/admin/core/people/:id/merge", error)
   }

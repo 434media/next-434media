@@ -6,6 +6,7 @@ import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { normalizeDomain } from "@/lib/core-model/identity"
 import { canSee } from "@/lib/core-model/visibility"
 import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
+import { recordFor } from "@/lib/core-model/view-filter"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { editOrganizationRecord, type OrganizationEdit } from "@/lib/core-model/edit"
 import { CORE_ROLES, type CoreRole } from "@/types/core-model"
@@ -74,7 +75,7 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
       listIcpCohorts().catch(() => []),
     ])
     const org = await editOrganizationRecord(firestoreCoreStore, view, id, edit, { viewer, actor: auth.session.email, cohorts })
-    return NextResponse.json({ success: true, data: org })
+    return NextResponse.json({ success: true, data: recordFor(org, viewer) })
   } catch (error) {
     return coreErrorResponse("PATCH /api/admin/core/organizations/:id", error, auth.session)
   }

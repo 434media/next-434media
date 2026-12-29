@@ -5,6 +5,7 @@ import { companyNeeded } from "@/lib/core-model/company-rule"
 import { firestoreCoreStore, firestoreLeadPath } from "@/lib/core-model/firestore-store"
 import { triageActivity } from "@/lib/core-model/service"
 import { coreErrorResponse, readJson, viewerOf } from "@/lib/core-model/route-helpers"
+import { recordFor } from "@/lib/core-model/view-filter"
 import { listIcpCohorts } from "@/lib/firestore-icp-cohorts"
 import { pendingArrivals } from "@/lib/google-contacts/server"
 import { TRIAGE_DECISIONS, type TriageDecision } from "@/types/core-model"
@@ -49,7 +50,7 @@ export async function POST(request: NextRequest, ctx: { params: Promise<{ activi
     const saved = result.person
     const links = saved ? view.affiliations.filter((a) => a.person_id === saved.id && a.active !== false).length : 0
     const needed = Boolean(saved && result.company?.from === "ask_founder" && companyNeeded(saved, links))
-    return NextResponse.json({ success: true, data: { ...result, companyNeeded: needed } })
+    return NextResponse.json({ success: true, data: { ...result, ...(saved ? { person: recordFor(saved, viewer) } : {}), companyNeeded: needed } })
   } catch (error) {
     return coreErrorResponse("POST /api/admin/core/inbox/:activityId/triage", error)
   }

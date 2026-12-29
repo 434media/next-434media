@@ -3,6 +3,7 @@
 // it to every read.
 
 import type { AdminRole } from "@/lib/session-cookie"
+import type { LookupMark, Organization, Person } from "@/types/core-model"
 import { isInboxArrival, type CoreView } from "./assemble"
 import { isInLookup } from "./lookup-mark"
 import { canSee, type VisibilityViewer } from "./visibility"
@@ -12,6 +13,21 @@ export interface Viewer extends VisibilityViewer {
   superAdmin?: boolean
   /** The founder (ADMIN_FOUNDER_EMAIL, verified sign-in): the only viewer of `private` records. */
   founder?: boolean
+}
+
+/**
+ * A contact or company as this viewer may read it. The mark a move to the Lookup leaves keeps the links it ended, for
+ * Undo; only the founder reads them, and no screen shows them (TSK-176). `filterViewFor` applies it, and a reply that
+ * carries a record straight from the store applies it itself.
+ */
+export function recordFor<R extends Person | Organization>(record: R, viewer: Viewer): R {
+  if (viewer.founder === true || !(record.archived || record.restored_by_run)) return record
+  const unlisted = (mark: LookupMark): LookupMark => ({ ...mark, before: { ...mark.before, ended_links: [] } })
+  return {
+    ...record,
+    ...(record.archived ? { archived: unlisted(record.archived) } : {}),
+    ...(record.restored_by_run ? { restored_by_run: { ...record.restored_by_run, mark: unlisted(record.restored_by_run.mark) } } : {}),
+  }
 }
 
 /**
@@ -31,8 +47,8 @@ export interface Viewer extends VisibilityViewer {
  * A history entry that names a record the viewer may not see is shown without the name (`namesFor`).
  */
 export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
-  const people = view.people.filter((p) => canSee(p, viewer) && !isInLookup(p))
-  const organizations = view.organizations.filter((o) => canSee(o, viewer) && !isInLookup(o))
+  const people = view.people.filter((p) => canSee(p, viewer) && !isInLookup(p)).map((p) => recordFor(p, viewer))
+  const organizations = view.organizations.filter((o) => canSee(o, viewer) && !isInLookup(o)).map((o) => recordFor(o, viewer))
   const hiddenPeople = new Set(view.people.filter((p) => !canSee(p, viewer)).map((p) => p.id))
   const hiddenOrgs = new Set(view.organizations.filter((o) => !canSee(o, viewer)).map((o) => o.id))
   const hiddenAddresses = new Set(view.people.filter((p) => !canSee(p, viewer)).flatMap((p) => p.emails))
