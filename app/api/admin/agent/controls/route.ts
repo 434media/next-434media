@@ -14,9 +14,8 @@ export const maxDuration = 60
  * POST { intakeMode?: "off" | "proof" | "draft", intakeSends?: boolean } → sets intake's mode and its send flag.
  * POST { ask: boolean } → turns the Ask panel on or off (lib/ask/). Off at merge; a stop turns it off too.
  * POST { poliMode?: "off" | "proof" | "draft" } → sets Polí's rule pass (lib/agent/poli.ts). Off at merge.
- * POST { scoutMode?: "off" | "proof" } → sets the skill scout (lib/agent/scout.ts; V1 item 5). Draft, which writes its
- *                                      proposals to To do (slice 2), is refused until Polí's cut-over (build sequence
- *                                      item 5: "Draft (slice 4) wait[s] for Polí's cut-over").
+ * POST { scoutMode?: "off" | "proof" | "draft" } → sets the skill scout (lib/agent/scout.ts; V1 item 5). Draft writes
+ *                                      its proposals to the founder's To do.
  */
 export async function GET() {
   const auth = await requireFounder("GET /api/admin/agent/controls")
@@ -41,14 +40,13 @@ export async function POST(req: Request) {
       console.warn(`[POST /api/admin/agent/controls] STOP: ${out.cancelled.length} cancelled, ${out.reconcile.length} to reconcile`)
       return NextResponse.json({ stopped: true, ...out, controls: await server.readStoredControls() })
     }
-    const change: { intakeMode?: "off" | "proof" | "draft"; intakeSends?: boolean; ask?: boolean; poliMode?: "off" | "proof" | "draft"; scoutMode?: "off" | "proof"; resume?: boolean } = {}
+    const change: { intakeMode?: "off" | "proof" | "draft"; intakeSends?: boolean; ask?: boolean; poliMode?: "off" | "proof" | "draft"; scoutMode?: "off" | "proof" | "draft"; resume?: boolean } = {}
     if (body.action === "resume") change.resume = true
     if (body.intakeMode === "off" || body.intakeMode === "proof" || body.intakeMode === "draft") change.intakeMode = body.intakeMode
     if (typeof body.intakeSends === "boolean") change.intakeSends = body.intakeSends
     if (typeof body.ask === "boolean") change.ask = body.ask
     if (body.poliMode === "off" || body.poliMode === "proof" || body.poliMode === "draft") change.poliMode = body.poliMode
-    if (body.scoutMode === "draft") return NextResponse.json({ error: "The skill scout's Draft waits for Polí's cut-over (build sequence item 5); Proof reports what it would propose" }, { status: 400 })
-    if (body.scoutMode === "off" || body.scoutMode === "proof") change.scoutMode = body.scoutMode
+    if (body.scoutMode === "off" || body.scoutMode === "proof" || body.scoutMode === "draft") change.scoutMode = body.scoutMode
     if (!Object.keys(change).length) return NextResponse.json({ error: "Nothing to change" }, { status: 400 })
     // Loosening (a resume, a mode up, sends on, Ask on) needs Touch ID too (TSK-114, H8); tightening stays one click.
     // The switch as stored decides which; when it cannot be read, the change counts as loosening.

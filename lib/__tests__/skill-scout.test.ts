@@ -18,8 +18,9 @@ import type { StoredExamReport } from "../agent/exam-reports"
 import { parseControls, skillMode } from "../agent/controls"
 import { jobOf, parseCron } from "../cron-watchdog"
 import { STAGING_PROJECT_ID } from "../preview-auth"
-import { FAILURE_REPEATS, HELD_SKILLS, LOG_WINDOW_DAYS, MAX_OPEN_PROPOSALS, SCOUT_SKILL, ScoutRefused, checkScoutDecision, planScout, proposalId, scoutDrawerView, scoutLine, scoutRowView, scoutTaskRecord, scoutTodayLine, skillOf, type ScoutInput, type ScoutRowView } from "../agent/scout"
+import { FAILURE_REPEATS, LOG_WINDOW_DAYS, MAX_OPEN_PROPOSALS, SCOUT_SKILL, ScoutRefused, checkScoutDecision, planScout, proposalId, scoutDrawerView, scoutLine, scoutRowView, scoutTaskRecord, scoutTodayLine, skillOf, type ScoutInput, type ScoutRowView } from "../agent/scout"
 import { decideProposal, readScoutMode, readScoutToday, runScoutPass } from "../agent/scout-server"
+import { controlsChangeLoosens } from "../founder-step-up"
 import { SCOUT_SOURCE, planPass, routeTask, type PoliTaskView } from "../agent/poli"
 import { taskView } from "../agent/poli-server"
 import { todayBrief, type TodayLine } from "../agent/today"
@@ -214,13 +215,11 @@ test(`cap: ${MAX_OPEN_PROPOSALS} open proposals at most; the rest wait, counted`
   assert.match(scoutLine(plan), /would propose 5, 2 waiting/)
 })
 
-test("priority 6, Chief of Staff: held until Polí's cut-over, however strong the evidence, and counted", () => {
-  assert.ok(HELD_SKILLS[COS])
+test("priority 6, Chief of Staff: no longer held since Polí's cut-over (2026-12-24); proposed on its evidence like any skill", () => {
   const f = [failed("c1", COS, "stale-run"), failed("c2", COS, "stale-run"), failed("c3", COS, "stale-run")]
   const plan = planScout(input({ tasks: f.map((x) => x.t), entries: f.map((x) => x.e) }))
-  assert.equal(plan.propose.length, 0)
-  assert.deepEqual(plan.held.map((c) => [c.skill, c.recommendation]), [[COS, "held"]])
-  assert.match(scoutLine(plan), /1 held/)
+  assert.deepEqual(plan.propose.map((c) => [c.skill, c.recommendation]), [[COS, "improve"]])
+  assert.equal(plan.held.length, 0)
 })
 
 test("priority 5, MCU lessons into brand-content-production: three edits in a week propose improving the existing skill", () => {
@@ -439,12 +438,14 @@ test("the writer: no founder on the roster writes nothing", async () => {
   assert.deepEqual([r.note, r.proposed, db.commits], ["founder-unresolved", [], 0])
 })
 
-test("Draft stays refused until Polí's cut-over: the switch route refuses it and the Agents page disables it", () => {
+test("Draft can be turned on since Polí's cut-over: the switch route takes it, behind Touch ID, and the Agents page offers it", () => {
   const root = join(__dirname, "..", "..")
   const route = readFileSync(join(root, "app", "api", "admin", "agent", "controls", "route.ts"), "utf8")
-  assert.match(route, /body\.scoutMode === "draft"\) return NextResponse\.json\(\{ error: "[^"]*Polí's cut-over \(build sequence item 5\)[^"]*" \}, \{ status: 400 \}\)/)
+  assert.match(route, /if \(body\.scoutMode === "off" \|\| body\.scoutMode === "proof" \|\| body\.scoutMode === "draft"\) change\.scoutMode = body\.scoutMode/)
+  const off = { intakeMode: "off", poliMode: "off", scoutMode: "off", intakeSends: false, ask: false } as const
+  assert.equal(controlsChangeLoosens({ ...off, scoutMode: "proof" }, { scoutMode: "draft" }), true)
   const ui = readFileSync(join(root, "components", "admin", "agents", "AgentsConsole.tsx"), "utf8")
-  assert.match(ui, /disabled=\{busy \|\| m === "draft"\}/)
+  assert.doesNotMatch(ui, /disabled=\{busy \|\| m === "draft"\}/)
 })
 
 test("decisions: Approve: build it sets the row in progress, adds his comment and hand-off lines, and logs scout-approved", async () => {
