@@ -15,10 +15,11 @@
  * another of its reads is unfiltered, so a reviewer still reads the diff.
  *
  * To do rows (crm_tasks) are held to the same rule since their viewer filter landed (TSK-113, next-434media#414): a
- * route, connector tool or Ask tool that reads tasks from lib/firestore-crm or the crm_tasks collection must pass them
- * through maySeeTask or visibleTasks (lib/founder-rows.ts), or Ask's taskByRefFor and tasksMatching built on them. Those
- * carry the founder-row rule with its two exceptions, the row's creator and his named next owner, so this test only
- * checks that the filter is applied; lib/__tests__/founder-rows.test.ts checks what it decides.
+ * route, connector tool or Ask tool that reads tasks from lib/firestore-crm, the crm_tasks collection or the shared read
+ * of every open row (lib/agent/poli-server.ts readOpenDocs, and readOpenTasks on it; TSK-188) must pass them through
+ * maySeeTask or visibleTasks (lib/founder-rows.ts), or Ask's taskByRefFor and tasksMatching built on them. Those carry
+ * the founder-row rule with its two exceptions, the row's creator and his named next owner, so this test only checks
+ * that the filter is applied; lib/__tests__/founder-rows.test.ts checks what it decides.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -39,6 +40,9 @@ const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*)["']([^"']+)["']/g
 /** The task store: lib/firestore-crm's task reads, or the crm_tasks collection named directly. */
 const TASK_MODULE = /(?:^|\/)firestore-crm$/
 const TASK_CALL = /\b(getTasks|getTaskById|findTaskInAnyCollection|getAllTasks|getUnifiedTasks|getTaskByRef|getUnifiedTaskById)\s*\(/
+/** The read behind every list of open rows. It returns everyone's: whoever answers a person picks theirs. */
+const OPEN_ROWS_MODULE = /(?:^|\/)agent\/poli-server$/
+const OPEN_ROWS_CALL = /\b(readOpenDocs|readOpenTasks)\s*\(/
 const TASK_COLLECTION = /["']crm_tasks["']/
 const TASK_HELPER = /\b(maySeeTask|visibleTasks|taskByRefFor|tasksMatching)\s*\(/
 
@@ -88,7 +92,8 @@ function importsFrom(src: string, module: RegExp): boolean {
   return false
 }
 const importsUnfiltered = (src: string) => importsFrom(src, UNFILTERED_MODULE)
-const readsTasks = (src: string) => (importsFrom(src, TASK_MODULE) && TASK_CALL.test(src)) || TASK_COLLECTION.test(src)
+const readsTasks = (src: string) =>
+  (importsFrom(src, TASK_MODULE) && TASK_CALL.test(src)) || (importsFrom(src, OPEN_ROWS_MODULE) && OPEN_ROWS_CALL.test(src)) || TASK_COLLECTION.test(src)
 
 type Read = { file: string; unfiltered: boolean; filtered: boolean; tasks: boolean; tasksFiltered: boolean }
 const READS: Read[] = inScope().map((file) => {
@@ -147,6 +152,11 @@ test("the task patterns see a filtered task read and an unfiltered one", () => {
   const filtered = `import { getAllTasks } from "@/lib/firestore-crm"\nreturn visibleTasks(await getAllTasks(), viewer)`
   assert.ok(readsTasks(filtered) && TASK_HELPER.test(filtered))
   assert.ok(readsTasks(`const CRM_TASKS = "crm_tasks"`))
+  // The shared read of every open row, imported either way (TSK-188).
+  for (const open of [`import { readOpenDocs } from "@/lib/agent/poli-server"\nreturn (await readOpenDocs()).docs`, `return (await import("../agent/poli-server")).readOpenTasks()`]) {
+    assert.ok(readsTasks(open) && !TASK_HELPER.test(open), open)
+  }
+  assert.ok(!readsTasks(`import { readPoliMode } from "@/lib/agent/poli-server"\nawait readPoliMode()`))
   assert.ok(!readsTasks(`import { getPerson } from "@/lib/firestore-crm"\nawait getPerson(id)`))
 })
 
