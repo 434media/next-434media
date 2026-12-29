@@ -64,6 +64,7 @@ export interface OpportunityFormData {
   web_links: string[]
   docs: string[]
   client_id?: string | null  // FK to the parent client row (for the Customer 360 jump)
+  client_picked?: boolean  // When editing: the person chose another client, so the save says which
 }
 
 export const EMPTY_CLIENT_FORM: ClientFormData = {
@@ -321,7 +322,14 @@ export function useClientHandlers({
 
       const method = isEditingOpportunity && opportunityForm.existing_company_id ? "PUT" : "POST"
       const body = isEditingOpportunity && opportunityForm.existing_company_id
-        ? { ...opportunityData, id: opportunityForm.existing_company_id }
+        ? {
+            ...opportunityData,
+            id: opportunityForm.existing_company_id,
+            // Nothing about the client unless the person chose another: the deal keeps the name and the link it has.
+            ...(opportunityForm.client_picked
+              ? { client_id: opportunityForm.client_id || null }
+              : clients.find(c => c.id === opportunityForm.existing_company_id)?.company_name ? { company_name: undefined } : {}),
+          }
         : {
             ...opportunityData,
             // Persist the parent-client FK chosen via the company picker, so the
