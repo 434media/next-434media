@@ -179,6 +179,8 @@ jobs:
       - run: tsx --test lib/__tests__/core-model-personal.test.ts
       # A detail read rebuilds the cached core view once when the id is missing (People drawer "Not found" after a replace).
       - run: tsx --test lib/__tests__/core-model-detail-lookup.test.ts
+      # The admin's searches find a person or a company by what someone would type, and never cut a list unsearched.
+      - run: tsx --test lib/__tests__/admin-search.test.ts
       # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
       # wins, read only (two GETs, no call that could change a contact), the read-only OAuth scope alone.
       - run: tsx --test lib/__tests__/google-contacts.test.ts

@@ -1,7 +1,8 @@
 "use client"
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
+import { useSearchParams } from "next/navigation"
 import { Archive, ArchiveRestore, Building2, CheckCircle2, AlertCircle, Inbox, Search, UserPlus, Users, Flag, Bookmark, X, Lock, Briefcase, RefreshCw, Contact, Pencil, Plus, Power, FileText, Reply } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { DraftDrawer, dismissOutcome, type DraftItem } from "@/components/admin/review/DraftDrawer"
@@ -12,6 +13,7 @@ import { CompanyAsk, type CompanyQuestion } from "@/components/admin/people/Comp
 import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import { WAITING_UNREAD, todoNotice } from "@/lib/task-rule"
+import { searchMatcher } from "@/lib/admin-search"
 import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
@@ -440,26 +442,19 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     }
   }
 
-  const q = query.trim().toLowerCase()
+  const matches = useMemo(() => searchMatcher(query), [query])
   const shownInbox = useMemo(
     () =>
       (inbox ?? []).filter((i) =>
-        !q ||
-        [i.activity.contact.name, i.activity.contact.email, i.activity.contact.company, i.activity.summary]
-          .join(" ")
-          .toLowerCase()
-          .includes(q),
+        matches([i.activity.contact.name, i.activity.contact.email, i.activity.contact.company, i.activity.summary]),
       ),
-    [inbox, q],
+    [inbox, matches],
   )
   const shownPeople = useMemo(
-    () => (people ?? []).filter((p) => !q || [p.name, ...p.emails, ...p.organizations].join(" ").toLowerCase().includes(q)),
-    [people, q],
+    () => (people ?? []).filter((p) => matches([p.name, ...p.emails, ...p.organizations])),
+    [people, matches],
   )
-  const shownOrgs = useMemo(
-    () => (orgs ?? []).filter((o) => !q || `${o.name} ${o.domain ?? ""}`.toLowerCase().includes(q)),
-    [orgs, q],
-  )
+  const shownOrgs = useMemo(() => (orgs ?? []).filter((o) => matches([o.name, o.domain])), [orgs, matches])
 
   // The combined count: one per arrival, an arrival with a draft counted once (lib/core-model/waiting.ts).
   const waitingCount = drafts && inbox && assigned ? waitingRows(drafts, inbox).length + poliRows.length + mineTasks.length : undefined
@@ -551,7 +546,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={tab === "lookup" ? "Search by name, email, phone or phone note" : "Search by name, email or company"}
-              className="w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-neutral-300"
+              className="w-full rounded-lg border border-neutral-200 bg-white pl-9 pr-3 py-2 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-neutral-300"
             />
           </div>
           {tab === "people" && (
@@ -590,7 +585,15 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             confirmingDismiss={confirmingDismiss}
           />
         )}
-        {tab === "inbox" && (
+        {/* The page opens on the Inbox, so a search for someone already in the CRM starts here: point it at People. */}
+        {tab === "inbox" && query.trim() !== "" && inbox !== null && shownInbox.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-neutral-300 bg-white px-6 py-12 text-center text-sm text-neutral-500">
+            <p>Nothing in the Inbox matches.</p>
+            <button onClick={() => setTab("people")} className="mt-3 inline-flex items-center justify-center gap-1.5 rounded-lg bg-neutral-900 px-3 py-2 text-xs font-medium text-white hover:bg-neutral-800">
+              <Users className="w-4 h-4" /> Search People
+            </button>
+          </div>
+        ) : tab === "inbox" && (
           <InboxList
             items={shownInbox}
             loading={inbox === null}
@@ -622,6 +625,14 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
         )}
       </main>
 
+      {view === "records" && (
+        <Suspense fallback={null}>
+          <OpenFromLink
+            onPerson={(id) => { setTab("people"); setOpenOrg(null); setOpenPerson(id) }}
+            onCompany={(id) => { setTab("organizations"); setOpenPerson(null); setOpenOrg(id) }}
+          />
+        </Suspense>
+      )}
       <ActivityDrawer
         item={openActivity}
         busy={busy}
@@ -710,6 +721,27 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
 }
 
 // ── Lists ───────────────────────────────────────────────────────────────────────────────────────────────────────
+
+/**
+ * ?person= and ?company= open that record: the top search's links, also while this page is already open. The address
+ * loses them once read, so choosing the same record again opens it again.
+ */
+function OpenFromLink({ onPerson, onCompany }: { onPerson: (id: string) => void; onCompany: (id: string) => void }) {
+  const params = useSearchParams()
+  const person = params.get("person")
+  const company = params.get("company")
+  useEffect(() => {
+    if (person) onPerson(person)
+    else if (company) onCompany(company)
+    else return
+    const url = new URL(window.location.href)
+    url.searchParams.delete("person")
+    url.searchParams.delete("company")
+    window.history.replaceState(null, "", `${url.pathname}${url.search}`)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [person, company])
+  return null
+}
 
 function Empty({ loading, text }: { loading: boolean; text: string }) {
   return (
