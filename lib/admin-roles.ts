@@ -96,13 +96,22 @@ export function canOpenAdminPage(role: AdminRole | null | undefined, path: strin
 }
 
 /**
+ * A person as a record's owner fields can name them: their sign-in address, and the name the roster alone gives them
+ * (recordOwnerOf, lib/firestore-team-members.ts). A session is not one: its name is whatever the person chose.
+ */
+export interface RecordOwner {
+  email: string
+  rosterName: string | null
+}
+
+/**
  * Whether a record is the caller's own: one of its owner fields (assigned_to, secondary assignees, created_by) names the
- * caller, by email or by display name, ignoring case and surrounding spaces. CRM records name people either way: tasks
+ * caller, by email or by roster name, ignoring case and surrounding spaces. CRM records name people either way: tasks
  * by display name, leads and cohort tasks by email.
  */
-export function ownsRecord(who: { email: string; name?: string | null }, ...owners: unknown[]): boolean {
+export function ownsRecord(who: RecordOwner, ...owners: unknown[]): boolean {
   const mine = new Set(
-    [who.email, who.name].filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim().toLowerCase()),
+    [who.email, who.rosterName].filter((v): v is string => typeof v === "string" && v.trim() !== "").map((v) => v.trim().toLowerCase()),
   )
   if (mine.size === 0) return false
   const values = owners.flatMap((o) => (Array.isArray(o) ? o : [o]))

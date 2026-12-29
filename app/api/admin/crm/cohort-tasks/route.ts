@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { hasFullAdmin, requireAdmin } from "@/lib/auth"
 import { LEAD_OWNER_FIELDS, changesAny, ownsRecord } from "@/lib/admin-roles"
+import { recordOwnerOf } from "@/lib/firestore-team-members"
 import {
   getCohortTasksByCohort,
   getCohortTaskById,
@@ -95,7 +96,7 @@ export async function PATCH(request: NextRequest) {
       const current = await getCohortTaskById(id)
       const next = { assigned_to: String(body.assigned_to).trim() }
       if (current && changesAny(current as unknown as Record<string, unknown>, next, LEAD_OWNER_FIELDS) &&
-          !ownsRecord(auth.session, current.assigned_to, current.created_by)) {
+          !ownsRecord(await recordOwnerOf(auth.session), current.assigned_to, current.created_by)) {
         return NextResponse.json({ success: false, error: "Forbidden: you can reassign only your own tasks" }, { status: 403 })
       }
     }
@@ -152,7 +153,7 @@ export async function DELETE(request: NextRequest) {
     if (!(await hasFullAdmin(auth.session))) {
       const current = await getCohortTaskById(id)
       if (!current) return NextResponse.json({ success: false, error: "Task not found" }, { status: 404 })
-      if (!ownsRecord(auth.session, current.assigned_to, current.created_by)) {
+      if (!ownsRecord(await recordOwnerOf(auth.session), current.assigned_to, current.created_by)) {
         return NextResponse.json({ success: false, error: "Forbidden: you can delete only your own tasks" }, { status: 403 })
       }
     }

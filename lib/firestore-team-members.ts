@@ -1,5 +1,6 @@
 import { getDb } from "./firebase-admin"
-import { memberEmailByName, membersNamed, type NamedMember } from "./team-member-email"
+import type { RecordOwner } from "./admin-roles"
+import { memberEmailByName, membersNamed, rosterNameOf, type NamedMember } from "./team-member-email"
 import { CRM_COLLECTIONS } from "../types/crm-types"
 
 /**
@@ -20,5 +21,25 @@ export async function activeMemberEmail(name: string | undefined): Promise<strin
   } catch (error) {
     console.error("[team-members] the roster could not be read; no email used:", error)
     return null
+  }
+}
+
+/** Every roster record's name and address, inactive ones too. Throws when the roster cannot be read. */
+export async function rosterNames(): Promise<NamedMember[]> {
+  const snap = await getDb().collection(CRM_COLLECTIONS.TEAM_MEMBERS).get()
+  return snap.docs.map((d) => d.data() as NamedMember)
+}
+
+/**
+ * Who the person signed in with this address is to a record's owner fields (ownsRecord, lib/admin-roles.ts): the address,
+ * and the name the roster gives it when no one else has that name. Never the session's own name: that comes from the
+ * sign-in provider or the profile page, so the person chooses it. An unreadable roster leaves the address alone.
+ */
+export async function recordOwnerOf(session: { email: string }): Promise<RecordOwner> {
+  try {
+    return { email: session.email, rosterName: rosterNameOf(await rosterNames(), session.email) }
+  } catch (error) {
+    console.error("[team-members] the roster could not be read; ownership goes by address alone:", error)
+    return { email: session.email, rosterName: null }
   }
 }

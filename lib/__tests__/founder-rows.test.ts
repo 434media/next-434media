@@ -100,6 +100,8 @@ function taskRoute(viewer: TaskViewer, opts: { fullAdmin?: boolean; rows?: Recor
   })
   mockModule("../../lib/founder-rows-server", { taskViewerOf: async () => viewer, creatorStampOf: async () => opts.stamp ?? "Staff Person" })
   mockModule("../../lib/core-model/route-helpers", { viewerOf: async () => ({ founder: viewer.founder }) })
+  // No roster name: what the creator rule allows, it allows by itself.
+  mockModule("../../lib/firestore-team-members", { recordOwnerOf: async (s: { email: string }) => ({ email: s.email, rosterName: null }) })
   mockModule("../../lib/next-owner-server", { resolveNextOwner: async () => null })
   mockModule("../../lib/firestore-crm", {
     isTaskMigrationCompleted: async () => true,
@@ -252,9 +254,8 @@ async function askSetup() {
 
 test("creator: Ask edits, completes, reopens and reassigns their row; another teammate, a forged or unattributed row: not found", async () => {
   const { db, turn, now } = await askSetup()
-  // The sign-in name is not the roster name the create stamped, so only the creator rule lets the reassign through.
   const ask = (n: number, taskId: string, patch: Record<string, unknown>, viewer: TaskViewer = CREATOR) =>
-    applyTaskEdit({ db, turnTaskId: turn, n, taskId, patch, by: viewer.founder ? "founder@example.test" : viewer.email!, byName: "Staffer P.", actor: "member:staff01", viewer, now })
+    applyTaskEdit({ db, turnTaskId: turn, n, taskId, patch, by: viewer.founder ? "founder@example.test" : viewer.email!, actor: "member:staff01", viewer, now })
   await ask(1, "request", { due_date: "2026-12-30" })
   await ask(2, "request", { assigned_to: "Staff Person" })
   assert.equal(db.get<Record<string, unknown>>(TASKS_COLLECTION, "request")!.assigned_to, "Staff Person")

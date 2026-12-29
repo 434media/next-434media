@@ -1,6 +1,7 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, hasFullAdmin, isAuthorizedAdmin } from "@/lib/auth"
 import { LEAD_OWNER_FIELDS, changesAny, ownsRecord } from "@/lib/admin-roles"
+import { recordOwnerOf } from "@/lib/firestore-team-members"
 import { deleteLead, getLeadById, updateLead, appendLeadActivity } from "@/lib/firestore-leads"
 import { coldGateEditRefusal } from "@/lib/prospecting/scorer"
 import { markPartnerListMemberPromoted } from "@/lib/firestore-partner-list-members"
@@ -176,7 +177,7 @@ export async function PATCH(req: NextRequest, ctx: { params: Promise<{ id: strin
     const current = await getLeadById(id)
     if (!current) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
     if (changesAny(current as unknown as Record<string, unknown>, patch as Record<string, unknown>, LEAD_OWNER_FIELDS) &&
-        !ownsRecord(auth.session, current.assigned_to, current.created_by)) {
+        !ownsRecord(await recordOwnerOf(auth.session), current.assigned_to, current.created_by)) {
       return NextResponse.json({ error: "Forbidden: you can reassign only your own leads" }, { status: 403 })
     }
   }
@@ -231,7 +232,7 @@ export async function DELETE(_req: NextRequest, ctx: { params: Promise<{ id: str
     const existing = await getLeadById(id)
     if (!existing) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
     // Role matrix (security log ADM-5): full admins delete any lead; crm_only and interns only their own.
-    if (!(await hasFullAdmin(auth.session)) && !ownsRecord(auth.session, existing.assigned_to, existing.created_by)) {
+    if (!(await hasFullAdmin(auth.session)) && !ownsRecord(await recordOwnerOf(auth.session), existing.assigned_to, existing.created_by)) {
       return NextResponse.json({ error: "Forbidden: you can delete only your own leads" }, { status: 403 })
     }
     await deleteLead(id)
