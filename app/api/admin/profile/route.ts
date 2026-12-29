@@ -2,6 +2,9 @@ import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 import { getSession, getSessionWithExpiry, setSession, isAuthorizedAdmin, withProfileChanges } from "@/lib/auth"
 import { getDb } from "@/lib/firebase-admin"
+import { rosterNames } from "@/lib/firestore-team-members"
+import { nameKey } from "@/lib/next-owner"
+import { nameRefusal } from "@/lib/team-member-email"
 
 const TEAM_MEMBERS_COLLECTION = "crm_team_members"
 
@@ -122,6 +125,13 @@ export async function PATCH(request: NextRequest) {
     // A deactivated member's open session cannot edit the profile or be re-issued.
     if (!snapshot.empty && snapshot.docs[0].data().isActive === false) {
       return NextResponse.json({ error: "Forbidden: this account is deactivated" }, { status: 403 })
+    }
+    // CRM records name people by display name, so no one takes a name another person on the roster has. The page sends
+    // the name with every save: one that does not change is not asked about.
+    const heldName = snapshot.empty ? session.name : snapshot.docs[0].data().name
+    if (name !== undefined && nameKey(name) !== nameKey(String(heldName ?? ""))) {
+      const refusal = nameRefusal(await rosterNames(), name, normalizedEmail)
+      if (refusal) return NextResponse.json({ error: refusal }, { status: 409 })
     }
     if (!snapshot.empty) {
       const docId = snapshot.docs[0].id

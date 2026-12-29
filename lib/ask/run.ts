@@ -56,8 +56,6 @@ export const ASK_EDITS_PER_TURN = 5
 
 export interface AskPerson {
   email: string
-  /** The display name, which tasks name their owners by (ownsRecord). */
-  name?: string
   role: string
   /**
    * A full admin or super admin (hasFullAdmin): may reassign anyone's task. Anyone else reassigns only their own, as in
@@ -339,7 +337,7 @@ function askTools(c: { person: AskPerson; actor: string; taskId: string; deps: A
       execute: ({ task_id, ...patch }) =>
         guard(async () => {
           writesLeft()
-          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, byName: c.person.name, fullAdmin: c.person.fullAdmin === true, actor: c.actor, viewer: await deps.data.taskViewer(), now: deps.now() })
+          const applied = await applyTaskEdit({ db: deps.db, turnTaskId: c.taskId, n: edits.length + 1, taskId: await idOf(task_id, "task"), patch: patch as TaskPatch, by: c.person.email, fullAdmin: c.person.fullAdmin === true, actor: c.actor, viewer: await deps.data.taskViewer(), now: deps.now() })
           const label = `${applied.title}: ${applied.changes.map((x) => `${x.field.replace(/_/g, " ")} ${fmt(x.before)} → ${fmt(x.after)}`).join(", ")}`
           // A task Ask moved off completed is reopened: it gets its reference, as an update anywhere else would give it.
           const status = applied.changes.find((x) => x.field === "status")

@@ -49,3 +49,28 @@ export function memberEmailByName(members: readonly NamedMember[], name: unknown
   const hits = membersNamed(members, name)
   return hits.length === 1 ? textKey(hits[0].email) || null : null
 }
+
+/** Whether someone else on the roster has this name, ignoring case and spacing. Pass every record, inactive ones too. */
+function heldByOther(members: readonly NamedMember[], name: string, email: string): boolean {
+  return members.some((m) => textKey(m.name) === name && textKey(m.email) !== email)
+}
+
+/**
+ * The name the roster gives this address, or null when it gives none or when someone else has the same one. CRM records
+ * name their owner by display name, so a name two people hold says nothing about which of them it means.
+ */
+export function rosterNameOf(members: readonly NamedMember[], email: unknown): string | null {
+  const who = textKey(email)
+  const mine = who ? members.find((m) => textKey(m.email) === who && textKey(m.name) !== "") : undefined
+  return mine && !heldByOther(members, textKey(mine.name), who) ? String(mine.name).trim() : null
+}
+
+/**
+ * Why this person may not take this name, or null when they may: it is an address, or someone else on the roster has it,
+ * whether or not they are still active (their records keep it).
+ */
+export function nameRefusal(members: readonly NamedMember[], name: string, email: unknown): string | null {
+  const wanted = textKey(name)
+  if (wanted.includes("@")) return "Your name cannot be an email address"
+  return heldByOther(members, wanted, textKey(email)) ? "Someone else on the team already has that name" : null
+}

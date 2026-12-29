@@ -54,7 +54,6 @@ export async function askPersonOf(session: User): Promise<{ person: AskPerson; v
   return {
     person: {
       email: session.email.toLowerCase(),
-      name: session.name,
       role: session.role ?? "crm_only",
       fullAdmin: await hasFullAdmin(session),
       founder,

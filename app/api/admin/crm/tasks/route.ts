@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto"
 import { type NextRequest, NextResponse } from "next/server"
 import { getSession, hasFullAdmin, isAuthorizedAdmin, type User } from "@/lib/auth"
 import { TASK_OWNER_FIELDS, changesAny, ownsRecord } from "@/lib/admin-roles"
+import { recordOwnerOf } from "@/lib/firestore-team-members"
 import {
   getUnifiedTasks,
   getUnifiedTaskById,
@@ -206,7 +207,7 @@ export async function PUT(request: NextRequest) {
       const owners = current as unknown as Record<string, unknown> | null
       // A row of the founder's that this person created stays theirs to reassign (founder, 2026-12-15).
       if (owners && changesAny(owners, updates, TASK_OWNER_FIELDS) &&
-          !ownsRecord(session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
+          !ownsRecord(await recordOwnerOf(session), owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
         return NextResponse.json({ error: "Forbidden: you can reassign only your own tasks" }, { status: 403 })
       }
     }
@@ -323,7 +324,7 @@ export async function DELETE(request: NextRequest) {
       return NextResponse.json({ error: "Task not found" }, { status: 404 })
     }
     const owners = existing as unknown as Record<string, unknown>
-    if (!fullAdmin && !ownsRecord(authResult.session, owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
+    if (!fullAdmin && !ownsRecord(await recordOwnerOf(authResult.session), owners.assigned_to, owners.secondary_assigned_to, owners.created_by) && !createdHisRow(owners, viewer)) {
       return NextResponse.json({ error: "Forbidden: you can delete only your own tasks" }, { status: 403 })
     }
     await deleteUnifiedTask(id)

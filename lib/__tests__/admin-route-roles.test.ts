@@ -261,7 +261,9 @@ test("own-record handlers check ownership for anyone below full admin", () => {
     const h = byKey.get(key)
     assert.ok(h?.body, `${key}: not found`)
     assert.match(h.body, /hasFullAdmin\(/, key)
-    assert.match(h.body, /ownsRecord\(/, key)
+    // By the address and the roster's name, never the session's own name, which the person chose.
+    assert.match(h.body, /ownsRecord\(await recordOwnerOf\(/, key)
+    assert.doesNotMatch(h.body, /ownsRecord\((?!await recordOwnerOf\()/, key)
   }
 })
 
@@ -276,12 +278,16 @@ test("a deal's delete is the founder's or its creator's, a client's a full admin
   }
 })
 
-test("ownsRecord matches the caller by email or name, in any owner field, ignoring case", () => {
-  const me = { email: "staffer@workspace.test", name: "Sam Staffer" }
+test("ownsRecord matches the caller by email or roster name, in any owner field, ignoring case", () => {
+  const me = { email: "staffer@workspace.test", rosterName: "Sam Staffer" }
   assert.equal(ownsRecord(me, "STAFFER@workspace.test"), true)
   assert.equal(ownsRecord(me, "Someone", ["Other", " sam staffer "]), true)
   assert.equal(ownsRecord(me, "Someone", undefined, null, ["Other"]), false)
-  assert.equal(ownsRecord({ email: "", name: "" }, ""), false)
+  assert.equal(ownsRecord({ email: "", rosterName: "" }, ""), false)
+  // No roster name of their own: the address alone.
+  const unnamed = { email: "staffer@workspace.test", rosterName: null }
+  assert.equal(ownsRecord(unnamed, "Sam Staffer", [null, ""]), false)
+  assert.equal(ownsRecord(unnamed, "Someone", ["staffer@workspace.test"]), true)
 })
 
 test("changesAny ignores an owner field sent back unchanged", () => {

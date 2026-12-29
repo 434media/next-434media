@@ -449,17 +449,23 @@ test("a stored deal assigned by name alone stays hidden from that person until s
   assert.ok((await listOf(FULL)).includes("deal-second"))
 }))
 
-test("renaming yourself to match an assignee shows you nothing, and spoils the name for a later assignment", () => quietly(async () => {
+test("nobody takes a name someone else on the roster has; two people who already share one are both left out of an assignment", () => quietly(async () => {
   const rename = (name: string) => call("PATCH", "admin/profile", { body: { name } })
-  for (const name of ["Invented assignee", "Invented full", "Invented creator"]) {
+  const roster = () => [...db.all("crm_team_members").values()].filter((m) => m.email === INTERN.email).map((m) => m.name)
+  for (const name of ["Invented assignee", " invented  FULL ", "Invented creator", "Invented gone", ASSIGNEE.email]) {
     viewer = { ...INTERN }
-    assert.equal((await rename(name)).status, 200)
-    assert.equal(viewer!.name, name, "the new name is on the session and on the roster")
-    assert.ok([...db.all("crm_team_members").values()].some((m) => m.name === name && m.email === INTERN.email))
+    assert.equal((await rename(name)).status, 409, name)
+    assert.deepEqual([viewer!.name, roster()], [INTERN.name, [INTERN.name]], `${name}: neither the session nor the roster changes`)
     const { raw } = await get("admin/crm/clients", "?fresh=1")
     assert.deepEqual(dealsIn(raw), [], name)
   }
-  await as(INTERN, () => rename("Invented assignee"))
+  // Their own name sent back, and a new one nobody has, both save.
+  viewer = { ...INTERN }
+  assert.equal((await rename(INTERN.name)).status, 200)
+  assert.equal((await rename("Invented newcomer")).status, 200)
+  assert.deepEqual([viewer!.name, roster()], ["Invented newcomer", ["Invented newcomer"]])
+  // A shared name from before this rule: neither person is given the deal.
+  for (const [id, m] of db.all("crm_team_members")) if (m.email === INTERN.email) db.docs.set(`crm_team_members/${id}`, { ...m, name: "Invented assignee" })
   await as(CREATOR, () => put({ id: "deal-second", assigned_to: "Invented assignee" }))
   assert.ok(!("assigned_to_key" in stored("deal-second")), "two people by that name now, so neither is given it")
   assert.deepEqual([await listOf(INTERN), await listOf(ASSIGNEE)], [[], ["deal-open", "deal-won"]])
