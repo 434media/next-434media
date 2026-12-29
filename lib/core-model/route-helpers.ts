@@ -4,7 +4,7 @@ import { NextResponse } from "next/server"
 import { isCrmSuperAdmin, type User } from "@/lib/auth"
 import { founderDecision, founderEmails } from "@/lib/founder-guard"
 import type { Viewer } from "./read"
-import { CoreRuleError, DuplicateError } from "./service"
+import { CoreRuleError, DuplicateError, duplicateAnswer } from "./service"
 
 /**
  * Who is viewing. `founder` comes from the founder guard (ADMIN_FOUNDER_EMAIL and a verified sign-in), never from a
@@ -18,10 +18,19 @@ export async function viewerOf(session: User): Promise<Viewer> {
   }
 }
 
-/** 400/404/409/502 for a broken rule, 409 with the existing id for a duplicate, 500 for anything else. */
-export function coreErrorResponse(label: string, err: unknown) {
+/**
+ * 400/404/409/502 for a broken rule, 409 for a duplicate, 500 for anything else. A duplicate names the record that holds
+ * the email or website only when `session` is given and may see it (`duplicateAnswer`).
+ */
+export async function coreErrorResponse(label: string, err: unknown, session?: User) {
   if (err instanceof DuplicateError) {
-    return NextResponse.json({ error: err.message, existing_id: err.existingId }, { status: 409 })
+    const { firestoreCoreStore } = await import("./firestore-store")
+    const viewer = session ? await viewerOf(session).catch(() => null) : null
+    const answer = await duplicateAnswer(firestoreCoreStore, err, viewer).catch((e: unknown) => {
+      console.error(`[${label}] the record holding a duplicate could not be read:`, e instanceof Error ? e.name : "unknown")
+      return duplicateAnswer(firestoreCoreStore, err, null)
+    })
+    return NextResponse.json(answer, { status: 409 })
   }
   if (err instanceof CoreRuleError) {
     if (err.status === 502) console.error(`[${label}]`, err.message)

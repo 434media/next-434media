@@ -11,7 +11,8 @@
  *   6. personal stays private, and every edit is logged as a triaged Activity carrying the record's visibility;
  *   7. the founder's case: a client contact moved from the client's Organization to a new one on his own domain;
  *   8. a private company opens to staff when the founder links a business contact to it, and its personal contacts stay
- *      hidden (TSK-167); a contact's history that others can read never names one that is still private (TSK-168).
+ *      hidden (TSK-167); a contact's history that others can read never names one that is still private (TSK-168), nor
+ *      does an entry stored before that rule, which is shown without the name and never rewritten (TSK-176).
  *
  * Run: tsx --test lib/__tests__/core-model-edit.test.ts
  */
@@ -24,8 +25,8 @@ import type { Organization, Person } from "../../types/core-model"
 import { adaptClient, adaptLead, emptyBundle, type CoreBundle } from "../core-model/adapters"
 import { assembleCoreView, type CoreView } from "../core-model/assemble"
 import { editOrganizationRecord, editPersonRecord, type EditContext } from "../core-model/edit"
-import { filterViewFor, type Viewer } from "../core-model/view-filter"
-import { CoreRuleError } from "../core-model/service"
+import { filterViewFor, lookupViewFor, type Viewer } from "../core-model/view-filter"
+import { CoreRuleError, logEdit, WEBSITE_NOT_USABLE } from "../core-model/service"
 import { MemoryStore } from "./helpers/core-memory-store"
 
 const ROOT = join(__dirname, "..", "..")
@@ -456,6 +457,86 @@ test("private company: it is still named where only the founder reads, and once 
   assert.ok(JSON.stringify(historyOf(store, FOUNDER, friend.id)).includes(`${bakery.name} (works_at)`), "a personal contact's own history")
   await editPersonRecord(store, viewOf(store, [], FOUNDER), pat.id, link(bakery.id), ctx(FOUNDER))
   assert.deepEqual(historyOf(store, STAFF, pat.id)[0].change?.map((c) => c.after), [`${bakery.name} (client)`])
+})
+
+test("history: an entry stored with a private company's name is shown without it to anyone but the founder, and is not rewritten", async () => {
+  const store = new MemoryStore()
+  const { pat, bakery } = await privateCompany(store)
+  const other = await store.createOrganization({ name: "Other Co (Texas)", domain: "other.test", roles: [], visibility: "business", legacy_refs: [] })
+  await logEdit(
+    store,
+    { actor: "editor@example.test", now: () => AT },
+    { person: pat },
+    [
+      { field: "link_ended", before: `${bakery.name} (client)`, after: null, winner: "crm" },
+      { field: "link_added", before: null, after: `${bakery.name} (works_at)`, winner: "crm" },
+      { field: "link_added", before: null, after: `${other.name} (client)`, winner: "crm" },
+      { field: "title", before: "Buyer (old)", after: "Buyer", winner: "crm" },
+    ],
+    "Edited: link_ended, link_added, title",
+  )
+  const stored = structuredClone([...store.activities.values()])
+  const read = (viewer: Viewer) => historyOf(store, viewer, pat.id)[0].change?.map((c) => c.before ?? c.after)
+  // The other company was renamed since: it is still one they may see, so its old name stays.
+  await editOrganizationRecord(store, viewOf(store, [], FOUNDER), other.id, { name: "Other Company" }, ctx(FOUNDER))
+  for (const viewer of [STAFF, FULL_ADMIN]) {
+    assert.deepEqual(read(viewer), ["a company (client)", "a company (works_at)", "Other Co (Texas) (client)", "Buyer (old)"])
+    assert.ok(!JSON.stringify(viewOf(store, [], viewer)).includes(bakery.name))
+  }
+  assert.deepEqual(read(FOUNDER), [`${bakery.name} (client)`, `${bakery.name} (works_at)`, "Other Co (Texas) (client)", "Buyer (old)"])
+  assert.deepEqual([...store.activities.values()].slice(0, stored.length), stored, "the stored entries are as they were")
+
+  // The same in the Lookup, where the contact's history goes with them.
+  await store.setLookupMark("person", pat.id, { at: AT, by: "editor@example.test", reason: "marked", via: "admin", before: { ended_links: [] } })
+  const inLookup = (viewer: Viewer) => {
+    const whole = assembleCoreView({ people: [...store.people.values()], organizations: [...store.orgs.values()], affiliations: [], activities: [...store.activities.values()] }, [], new Set(store.triage.keys()))
+    return JSON.stringify(lookupViewFor(whole, viewer).activities)
+  }
+  assert.ok(!inLookup(STAFF).includes(bakery.name))
+  assert.ok(inLookup(FOUNDER).includes(bakery.name))
+  await store.setLookupMark("person", pat.id, null)
+
+  // Renamed, the private company's old name is still not theirs to read; once it opens, it is.
+  await store.updateOrganization(bakery.id, { name: "Bakery Two" })
+  assert.deepEqual(read(STAFF)?.slice(0, 2), ["a company (client)", "a company (works_at)"])
+  await store.updateOrganization(bakery.id, { name: bakery.name, visibility: "business" })
+  assert.deepEqual(read(STAFF)?.slice(0, 2), [`${bakery.name} (client)`, `${bakery.name} (works_at)`])
+})
+
+test("history: a company whose website came from a contact who moved names that contact only to those who may see them", async () => {
+  const cleared = async (over: Partial<Person>) => {
+    const store = new MemoryStore()
+    const adapted = [adaptClient(CLIENT)]
+    const view = viewOf(store, adapted, FOUNDER)
+    const pat = await editPersonRecord(store, view, view.people[0].id, over, ctx(FOUNDER))
+    await editPersonRecord(store, viewOf(store, adapted, FOUNDER), pat.id, { links: [{ create: { name: "Second Devices", domain: "seconddevices.test" }, role: "works_at" }] }, ctx(FOUNDER))
+    const entry = [...store.activities.values()].find((a) => a.summary?.startsWith("Domain cleared"))
+    assert.ok(entry, "the entry was written")
+    const seen = (viewer: Viewer) => viewOf(store, adapted, viewer).activities.find((a) => a.id === entry.id)?.summary
+    return { store, pat, entry, seen }
+  }
+  const named = "Domain cleared: it came from Pat Doe's email, and Pat Doe moved to another organization"
+  const unnamed = "Domain cleared: it came from a contact's email, and a contact moved to another organization"
+  const open = await cleared({ title: "Producer" })
+  assert.deepEqual([open.entry.summary, open.seen(STAFF)], [named, named])
+  // Restricted or personal since: the stored entry still names them, and what staff read does not.
+  for (const over of [{ visibility: "restricted" }, { relationship: "personal", visibility: "private" }] as Partial<Person>[]) {
+    await open.store.updatePerson(open.pat.id, over)
+    assert.equal(open.seen(STAFF), unnamed, JSON.stringify(over))
+    assert.equal(open.seen(FOUNDER), named)
+  }
+  // Already so when it was written: it is not named there at all.
+  const hidden = await cleared({ visibility: "restricted" })
+  assert.equal(hidden.entry.summary, unnamed)
+})
+
+test("links: a website held by a private company in the Lookup is refused without saying so, except to the founder", async () => {
+  const store = new MemoryStore()
+  const { pat, bakery } = await privateCompany(store)
+  await store.setLookupMark("organization", bakery.id, { at: AT, by: "editor@example.test", reason: "not-tied", via: "cleanup", before: { ended_links: [] } })
+  const add = (viewer: Viewer) => editPersonRecord(store, viewOf(store, [], viewer), pat.id, { links: [{ create: { name: "Bakery", domain: "bakery.test" }, role: "client" }] }, ctx(viewer))
+  await assert.rejects(add(STAFF), (e: unknown) => e instanceof CoreRuleError && e.status === 409 && e.message === WEBSITE_NOT_USABLE && !e.code)
+  await assert.rejects(add(FOUNDER), (e: unknown) => e instanceof CoreRuleError && e.code === "in_lookup")
 })
 
 test("links: a new company whose website belongs to a company in the Lookup is refused, and nothing is linked", async () => {

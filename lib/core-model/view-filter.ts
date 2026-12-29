@@ -4,6 +4,7 @@
 
 import type { AdminRole } from "@/lib/session-cookie"
 import { isInboxArrival, type CoreView } from "./assemble"
+import { namesFor } from "./history-names"
 import { isInLookup } from "./lookup-mark"
 import { canSee, type VisibilityViewer } from "./visibility"
 
@@ -27,6 +28,8 @@ export interface Viewer extends VisibilityViewer {
  *     ensurePerson); dismissing it is allowed;
  *   - an activity of a Person who stays in the CRM keeps its place on their timeline when the Organization it names is
  *     in the Lookup; only that Organization is unlinked from it.
+ *
+ * A history entry that names a record the viewer may not see is shown without the name (./history-names.ts).
  */
 export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
   const people = view.people.filter((p) => canSee(p, viewer) && !isInLookup(p))
@@ -36,12 +39,17 @@ export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
   const hiddenAddresses = new Set(view.people.filter((p) => !canSee(p, viewer)).flatMap((p) => p.emails))
   const lookupPeople = new Set(view.people.filter((p) => canSee(p, viewer) && isInLookup(p)).map((p) => p.id))
   const lookupOrgs = new Set(view.organizations.filter((o) => canSee(o, viewer) && isInLookup(o)).map((o) => o.id))
+  const named = namesFor(view, hiddenPeople, hiddenOrgs)
   const activities: T["activities"] = []
   for (const a of view.activities) {
     if (!canSee(a, viewer)) continue
     if (a.person_id && hiddenPeople.has(a.person_id)) continue
-    if (a.organization_id && hiddenOrgs.has(a.organization_id)) continue
     let shown = a
+    if (a.organization_id && hiddenOrgs.has(a.organization_id)) {
+      // A phone contact back in the inbox after an undo closed the company it had opened stays there, unlinked from it.
+      if (a.type !== "google_contact" || !isInboxArrival(a)) continue
+      shown = { ...shown, organization_id: undefined }
+    }
     if (a.person_id && lookupPeople.has(a.person_id)) {
       // History goes with the Person to the Lookup; a waiting arrival stays in the inbox, unlinked and flagged.
       if (!isInboxArrival(a)) continue
@@ -51,7 +59,7 @@ export function filterViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
       if (!shown.person_id && !shown.in_lookup && !isInboxArrival(shown)) continue
       shown = { ...shown, organization_id: undefined }
     }
-    activities.push(shown.email ? redactHiddenAddresses(shown, hiddenAddresses) : shown)
+    activities.push(named(shown.email ? redactHiddenAddresses(shown, hiddenAddresses) : shown))
   }
   return {
     ...view,
@@ -82,6 +90,7 @@ export function lookupViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
   const hiddenPeople = new Set(view.people.filter((p) => !canSee(p, viewer)).map((p) => p.id))
   const hiddenOrgs = new Set(view.organizations.filter((o) => !canSee(o, viewer)).map((o) => o.id))
   const hiddenAddresses = new Set(view.people.filter((p) => !canSee(p, viewer)).flatMap((p) => p.emails))
+  const named = namesFor(view, hiddenPeople, hiddenOrgs)
   return {
     ...view,
     people,
@@ -99,7 +108,7 @@ export function lookupViewFor<T extends CoreView>(view: T, viewer: Viewer): T {
           ((a.person_id && lookupPeople.has(a.person_id)) || (!a.person_id && a.organization_id && lookupOrgs.has(a.organization_id))) &&
           !(a.organization_id && hiddenOrgs.has(a.organization_id)),
       )
-      .map((a) => (a.email ? redactHiddenAddresses(a, hiddenAddresses) : a)),
+      .map((a) => named(a.email ? redactHiddenAddresses(a, hiddenAddresses) : a)),
   }
 }
 

@@ -9,7 +9,8 @@
  *   5. automation never edits address-book fields;
  *   6. latest edit wins, field by field, keeping what it overwrote;
  *   7. a private company (known only through a personal contact) is never returned by an assistant's find, and never
- *      opened by a staff member adding someone by its website or an address there (TSK-168). These call the real readers
+ *      opened by a staff member adding someone by its website or an address there (TSK-168), nor named, nor its id
+ *      given, when they add or edit a company with its website (TSK-176). These call the real readers
  *      and routes, with only the sign-in and the store replaced.
  *
  * Run: tsx --test lib/__tests__/core-model-personal.test.ts
@@ -29,7 +30,11 @@ import { stageMoveRefusal } from "../core-model/lifecycle"
 import { emptyAddressBook, mergeLatestEditWins, applyPersonEditToBook, personFieldsFromBook } from "../core-model/address-book"
 import {
   CoreRuleError,
+  DuplicateError,
+  EMAIL_NOT_USABLE,
+  WEBSITE_NOT_USABLE,
   automationPatchRefusal,
+  duplicateAnswer,
   editPerson,
   ensurePerson,
   mergePeople,
@@ -146,9 +151,10 @@ stubModule(require.resolve("../auth"), {
   hasFullAdmin: async () => false,
   canAccessSection: () => true,
 })
-// `__esModule`: lib/ask/server.ts loads this one with a dynamic import, which otherwise sees only a default export.
+// `__esModule`: these two are loaded with a dynamic import, which otherwise sees only a default export.
 stubModule(require.resolve("../core-model/read"), { __esModule: true, getVisibleCoreView: async (viewer: Viewer) => filterViewFor(wholeView(at.store), viewer) })
 stubModule(require.resolve("../core-model/firestore-store"), {
+  __esModule: true,
   get firestoreCoreStore() {
     return at.store
   },
@@ -344,6 +350,63 @@ test("staff: adding someone by a private company's website, or an address there,
       assert.ok([...store.affs.values()].some((a) => a.person_id === pat.id && a.organization_id === bakery.id), label)
       assert.equal(store.people.get(friend.id)?.relationship, "personal")
     }
+  }
+})
+
+test("staff: an email or a website held by a record they may not see is refused with no id and no word of it; the founder gets the id", async () => {
+  const organizations = await import("../../app/api/admin/core/organizations/route")
+  const organization = await import("../../app/api/admin/core/organizations/[id]/route")
+  const person = await import("../../app/api/admin/core/people/[id]/route")
+  const patch = (path: string, body: object) => new NextRequest(`https://example.com${path}`, { method: "PATCH", body: JSON.stringify(body) })
+  const params = (id: string) => ({ params: Promise.resolve({ id }) })
+  for (const who of ["staff", "fullAdmin", "founder"] as const) {
+    const { store, friend, bakery, supply } = await crmWithPrivateCompany()
+    const { person: pat } = await ensurePerson(store, { contact: { name: "Pat Client", email: "pat@client.test" }, source: "web", at: AT })
+    at.store = store
+    at.session = SIGNED_IN[who]
+    const doors: Array<[string, string, () => Promise<Response>, string]> = [
+      ["add a company", bakery.id, () => organizations.POST(post("/api/admin/core/organizations", { name: "Corner Bakery", website: "https://www.bakery.test/" })), WEBSITE_NOT_USABLE],
+      ["edit a company", bakery.id, () => organization.PATCH(patch(`/api/admin/core/organizations/${supply.id}`, { domain: "bakery.test" }), params(supply.id)), WEBSITE_NOT_USABLE],
+      ["edit a contact", friend.id, () => person.PATCH(patch(`/api/admin/core/people/${pat.id}`, { emails: ["pat@client.test", "friend@example.com"] }), params(pat.id)), EMAIL_NOT_USABLE],
+    ]
+    for (const [door, holder, act, refusal] of doors) {
+      const res = await act()
+      assert.equal(res.status, 409, `${door}, ${who}`)
+      const body = await res.json()
+      if (who === "founder") assert.equal(body.existing_id, holder, door)
+      else assert.deepEqual(body, { error: refusal }, `${door}, ${who}`)
+    }
+    // One they may see is still pointed at.
+    const shown = await organizations.POST(post("/api/admin/core/organizations", { name: "Supply", website: "supply.test" }))
+    assert.equal((await shown.json()).existing_id, supply.id, who)
+    assert.equal(store.orgs.get(bakery.id)?.visibility, "private", who)
+  }
+})
+
+test("duplicates: which record holds it is said only to a viewer who may see that record; one that is gone, or no viewer, gets the plain refusal", async () => {
+  const { store, bakery, vault } = await crmWithPrivateCompany()
+  const ask = (id: string, viewer: Viewer | null) => duplicateAnswer(store, new DuplicateError("held", id, "organization"), viewer)
+  const plain = { error: WEBSITE_NOT_USABLE }
+  assert.deepEqual(await ask(bakery.id, FOUNDER), { error: "held", existing_id: bakery.id })
+  assert.deepEqual(await ask(vault.id, FULL_ADMIN), { error: "held", existing_id: vault.id })
+  for (const [id, viewer] of [[bakery.id, FULL_ADMIN], [vault.id, STAFF], ["gone", FOUNDER], [vault.id, null]] as Array<[string, Viewer | null]>) {
+    assert.deepEqual(await ask(id, viewer), plain, id)
+  }
+})
+
+test("affiliations route: the founder linking a business contact opens a private company, logged; a restricted contact, or staff, does not", async () => {
+  const { POST } = await import("../../app/api/admin/core/affiliations/route")
+  for (const [who, visibility, status, opens] of [["founder", "business", 201, true], ["founder", "restricted", 201, false], ["fullAdmin", "business", 404, false], ["staff", "business", 404, false]] as const) {
+    const { store, bakery } = await crmWithPrivateCompany()
+    const { person: pat } = await ensurePerson(store, { contact: { name: "Pat Client", email: "pat@client.test" }, source: "web", at: AT, visibility })
+    at.store = store
+    at.session = SIGNED_IN[who]
+    const label = `${who}, ${visibility}`
+    const res = await POST(post("/api/admin/core/affiliations", { person_id: pat.id, organization_id: bakery.id, role: "client" }))
+    assert.equal(res.status, status, label)
+    assert.equal(store.orgs.get(bakery.id)?.visibility, opens ? "business" : "private", label)
+    const log = [...store.activities.values()].filter((a) => a.organization_id === bakery.id)
+    assert.deepEqual(log.map((a) => a.summary), opens ? ["Visible to staff: a business contact was linked"] : [], label)
   }
 })
 

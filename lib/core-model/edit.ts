@@ -28,6 +28,7 @@ import type { CohortLike } from "@/lib/prospecting/cohort-match"
 import { applyPersonEditToBook } from "./address-book"
 import type { CoreView } from "./assemble"
 import { personColdEditRefusal } from "./cold-gate"
+import { domainClearedSummary } from "./history-names"
 import { domainFromEmail, isOwnDomain, normalizeDomain, normalizeEmail } from "./identity"
 import { stageMoveRefusal } from "./lifecycle"
 import { isInLookup } from "./lookup-mark"
@@ -44,6 +45,7 @@ import {
   type EditedBy,
   type NewOrganization,
   type NewPerson,
+  WEBSITE_NOT_USABLE,
 } from "./service"
 import { canHandlePersonal, canSee, canSetVisibility, companyIsPrivate, effectiveVisibility, type VisibilityViewer } from "./visibility"
 
@@ -330,7 +332,8 @@ async function applyLinks(
       ctx,
       { organization: saved },
       [{ field: "domain", before: org.domain, after: null, winner: "crm" }],
-      `Domain cleared: it came from ${person.name}'s email, and ${person.name} moved to another organization`,
+      // Read by everyone who sees the company, so it names only a contact every staff member sees.
+      domainClearedSummary(effectiveVisibility(person) === "business" ? person.name : undefined),
     )
   }
 
@@ -359,6 +362,7 @@ async function applyLinks(
         if (!(err instanceof DuplicateError)) throw err
         const existing = await store.getOrganization(err.existingId)
         if (isInLookup(existing)) {
+          if (!canSee(existing as Organization, ctx.viewer)) throw new CoreRuleError(WEBSITE_NOT_USABLE, 409)
           throw new CoreRuleError("That website belongs to a company in the Lookup. Restore it in the Lookup tab first.", 409, "in_lookup")
         }
         orgId = err.existingId

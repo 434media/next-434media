@@ -34,7 +34,7 @@ export class MemoryStore implements CoreStore {
   async createPerson(input: NewPerson) {
     for (const e of input.emails) {
       const held = this.emailIndex.get(e)
-      if (held) throw new DuplicateError(`${e} is held`, held)
+      if (held) throw new DuplicateError(`${e} is held`, held, "person")
     }
     this.writes++
     const p: Person = { ...input, id: this.id("p"), created_at: AT, updated_at: AT }
@@ -48,7 +48,7 @@ export class MemoryStore implements CoreStore {
     if (refusal) throw new CoreRuleError(refusal, 409)
     for (const e of patch.emails ?? []) {
       const held = this.emailIndex.get(e)
-      if (held && held !== id) throw new DuplicateError(`${e} is held`, held)
+      if (held && held !== id) throw new DuplicateError(`${e} is held`, held, "person")
     }
     this.writes++
     const p = { ...(this.people.get(id) as Person), ...patch, updated_at: AT }
@@ -72,7 +72,7 @@ export class MemoryStore implements CoreStore {
     return id ? (this.orgs.get(id) ?? null) : null
   }
   async createOrganization(input: NewOrganization) {
-    if (input.domain && this.domainIndex.has(input.domain)) throw new DuplicateError("held", this.domainIndex.get(input.domain) as string)
+    if (input.domain && this.domainIndex.has(input.domain)) throw new DuplicateError("held", this.domainIndex.get(input.domain) as string, "organization")
     this.writes++
     const o: Organization = { ...input, id: this.id("o"), created_at: AT, updated_at: AT }
     this.orgs.set(o.id, o)
@@ -80,9 +80,12 @@ export class MemoryStore implements CoreStore {
     return o
   }
   async updateOrganization(id: string, patch: Partial<NewOrganization>) {
+    const held = patch.domain ? this.domainIndex.get(patch.domain) : undefined
+    if (held && held !== id) throw new DuplicateError("held", held, "organization")
     this.writes++
     const o = { ...(this.orgs.get(id) as Organization), ...patch }
     this.orgs.set(id, o)
+    if (patch.domain) this.domainIndex.set(patch.domain, id)
     return o
   }
   async findAffiliation(personId: string, organizationId: string, role: string) {

@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { requireAdmin } from "@/lib/auth"
 import { getVisibleCoreView } from "@/lib/core-model/read"
 import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
-import { recordArrival } from "@/lib/core-model/service"
+import { EMAIL_NOT_USABLE, recordArrival } from "@/lib/core-model/service"
 import { normalizeEmail } from "@/lib/core-model/identity"
 import { canHandlePersonal, canSee, canSetVisibility, normalizeVisibility } from "@/lib/core-model/visibility"
 import { isInLookup } from "@/lib/core-model/lookup-mark"
@@ -82,7 +82,7 @@ export async function POST(request: NextRequest) {
       if (existing) {
         // A record the caller may not see (restricted or private) is named to nobody below its visibility.
         if (!canSee(existing, viewer)) {
-          return NextResponse.json({ error: "That email address is already on file" }, { status: 409 })
+          return NextResponse.json({ error: EMAIL_NOT_USABLE }, { status: 409 })
         }
         // In the Lookup (TSK-117): say so, so the person can restore them rather than add a copy.
         if (isInLookup(existing)) {
@@ -131,6 +131,6 @@ export async function POST(request: NextRequest) {
     })
     return NextResponse.json({ success: true, data: person }, { status: 201 })
   } catch (error) {
-    return coreErrorResponse("POST /api/admin/core/people", error)
+    return coreErrorResponse("POST /api/admin/core/people", error, auth.session)
   }
 }

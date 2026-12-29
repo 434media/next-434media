@@ -116,7 +116,7 @@ export async function createPerson(input: NewPerson): Promise<Person> {
     const claims = emails.map((e) => db.collection(EMAILS).doc(emailClaimId(e)))
     const snaps = claims.length ? await tx.getAll(...claims) : []
     snaps.forEach((s, i) => {
-      if (s.exists) throw new DuplicateError(`${emails[i]} already belongs to a person.`, s.data()?.person_id as string)
+      if (s.exists) throw new DuplicateError(`${emails[i]} already belongs to a person.`, s.data()?.person_id as string, "person")
     })
     tx.set(ref, stripUndefined({ ...input, emails, created_at: now, updated_at: now }))
     claims.forEach((c, i) => tx.set(c, { email: emails[i], person_id: ref.id, at: now }))
@@ -149,7 +149,7 @@ export async function updatePerson(id: string, patch: Partial<NewPerson>): Promi
       const snaps = claims.length ? await tx.getAll(...claims) : []
       snaps.forEach((s, i) => {
         const holder = s.data()?.person_id as string | undefined
-        if (s.exists && holder !== id) throw new DuplicateError(`${emails[i]} already belongs to a person.`, holder as string)
+        if (s.exists && holder !== id) throw new DuplicateError(`${emails[i]} already belongs to a person.`, holder as string, "person")
         if (!s.exists) tx.set(claims[i], { email: emails[i], person_id: id, at: now })
       })
     }

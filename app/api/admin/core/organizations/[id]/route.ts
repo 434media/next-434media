@@ -38,8 +38,8 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 
 // PATCH /api/admin/core/organizations/:id — edit an Organization: name, domain, roles, industry, location. One read
 // from an old collection is saved as a core record that replaces it; the old collection is never written. A change to
-// what the rubric reads rescores it with the shared rubric; a domain another Organization holds is refused (409 with
-// its id). Every edit is logged as an Activity (lib/core-model/edit.ts).
+// what the rubric reads rescores it with the shared rubric; a domain another Organization holds is refused (409, with
+// its id only when the viewer may see it). Every edit is logged as an Activity (lib/core-model/edit.ts).
 export async function PATCH(request: NextRequest, ctx: Ctx) {
   const auth = await requireAdmin()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
@@ -76,6 +76,6 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
     const org = await editOrganizationRecord(firestoreCoreStore, view, id, edit, { viewer, actor: auth.session.email, cohorts })
     return NextResponse.json({ success: true, data: org })
   } catch (error) {
-    return coreErrorResponse("PATCH /api/admin/core/organizations/:id", error)
+    return coreErrorResponse("PATCH /api/admin/core/organizations/:id", error, auth.session)
   }
 }
