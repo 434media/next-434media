@@ -87,7 +87,7 @@ export async function GET(request: NextRequest) {
   }
 }
 
-/** The client a new deal is linked to: a client record this person may see, by id. Null for anything else, another deal included. */
+/** The client a deal is linked to: a client record this person may see, by id. Null for anything else, another deal included. */
 async function linkableClient(id: unknown, viewer: DealViewer): Promise<string | null> {
   const stored = typeof id === "string" && !id.includes("/") ? await getClientById(id) : null
   const client = stored && clientForViewer(stored, viewer)
@@ -200,7 +200,18 @@ export async function PUT(request: NextRequest) {
     const save = clientSaveFor(sent, viewer, before)
     if ("error" in save) return NextResponse.json({ error: save.error }, { status: save.status })
 
-    const client = await updateClient(id, save.updates)
+    // Another client for a deal is checked as on a new one; an empty one takes the link off. The link it has is not sent
+    // again, so a deal whose client is gone still saves, and an account is never given one.
+    const updates = save.updates
+    if (updates.client_id !== undefined) {
+      if (!(updates.is_opportunity ?? before?.is_opportunity) || updates.client_id === before?.client_id) delete updates.client_id
+      else if (!updates.client_id) updates.client_id = null
+      else if (!(await linkableClient(updates.client_id, viewer))) {
+        return NextResponse.json({ error: "That client was not found. Choose it again from the list." }, { status: 404 })
+      }
+    }
+
+    const client = await updateClient(id, updates)
 
     // Fire-and-forget GA4 server-side event when an opportunity transitions to closed_won: the highest-value event in
     // the whole system, tying revenue back to the original acquisition source. Shared with the Ask panel's Confirm.

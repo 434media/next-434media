@@ -9,6 +9,8 @@
  *    pre-save stage. A failed save must say so and keep the drawer open.
  * 2. A "Due today & follow-ups" card linked to ?tab=pipeline only, where the
  *    owner filter (defaulting to the signed-in user) hid other owners' deals.
+ * 3. Choosing another client on a stored deal changed the name and kept the link to the old client, and typing a new
+ *    client name saved a second deal.
  */
 import { after, afterEach, test } from "node:test"
 import assert from "node:assert/strict"
@@ -56,12 +58,17 @@ let params = new URLSearchParams()
 const replacements: string[] = []
 const router = { replace: (url: string) => { replacements.push(url) }, push: (url: string) => { replacements.push(url) } }
 let drawer!: { open: boolean; mayGive: boolean; formData: OpportunityFormData; onSave: () => Promise<unknown>; onClose: () => void; onFormChange: (f: OpportunityFormData) => void }
+/** The real form, for the tests that choose a client in it. Its client field is replaced, so a test can choose. */
+let form: ((props: never) => ReactNode) | null = null
+let picker!: { options: { value: string; label: string }[]; onChange: (value: string, option: { value: string; label: string }) => void; onCreateNew: (name: string) => void }
 let toast: Toast | null = null
-let board!: { assigneeFilter: string; currentUserName?: string; onAssigneeFilterChange: (name: string) => void }
+let board!: { assigneeFilter: string; currentUserName?: string; onAssigneeFilterChange: (name: string) => void; onAddOpportunity: () => void }
 const nothing = () => null
 mockModule("next/navigation", { useSearchParams: () => params, useRouter: () => router, usePathname: () => "/admin/opportunities" })
 mockModule("../../components/AdminRoleGuard", { AdminRoleGuard: ({ children }: { children: ReactNode }) => children })
 mockModule("../../components/admin/HowItWorks", { HowItWorks: nothing })
+mockModule("../../components/crm/Combobox", { Combobox: (props: typeof picker & { ariaLabel?: string }) => { if (props.ariaLabel === "Client / company") picker = props; return null } })
+mockModule("../../components/admin/DetailDrawer", { DetailDrawer: (props: { children: ReactNode }) => props.children })
 mockModule("../../components/crm", {
   Toast: (props: { toast: Toast | null }) => { toast = props.toast; return null },
   DashboardView: nothing,
@@ -70,7 +77,7 @@ mockModule("../../components/crm", {
   ClientsView: nothing,
   TasksView: nothing,
   ClientDetailDrawer: nothing,
-  OpportunityDetailDrawer: (props: typeof drawer) => { drawer = props; return null },
+  OpportunityDetailDrawer: (props: typeof drawer) => { drawer = props; return form && createElement(form, props as never) },
   TaskDetailDrawer: nothing,
   LinkedTasksPanel: nothing,
 })
@@ -94,6 +101,7 @@ afterEach(async () => {
   document.body.innerHTML = ""
   globalThis.fetch = originalFetch
   toast = null
+  form = null
 })
 after(() => dom.window.close())
 
@@ -179,6 +187,107 @@ test("a new deal for a client chosen in the form is sent with the link to that c
   await act(async () => { await drawer.onSave() })
   await settle()
   assert.deepEqual([sent!["company_name"], sent!["client_id"], sent!["is_opportunity"]], ["Example Works", "client-1", true])
+})
+
+// ---- The client of a stored deal, chosen in the real form ----
+const works = { id: "client-1", name: "Dana Example", company_name: "Example Works", status: "active", contacts: [{ id: "c1", first_name: "Dana", last_name: "Example", is_primary: true }] } as unknown as Client
+const museum = { id: "client-2", name: "Lee Example", company_name: "Sample Museum", status: "active", contacts: [{ id: "c2", first_name: "Lee", last_name: "Example", is_primary: true }] } as unknown as Client
+const linked = { ...deal("proposal"), name: "Dana Example", company_name: "Example Works", client_id: "client-1", contacts: works.contacts } as Client
+type Sent = Record<string, unknown> & { method: string }
+
+/** Opens deal-1 (or, with no `stored`, the board's form for a new one) and returns what each later save sends about a deal. */
+async function openForm(clients: Client[], stored = true) {
+  form = load("../../components/crm/OpportunityDetailDrawer").OpportunityDetailDrawer
+  params = new URLSearchParams(stored ? "tab=pipeline&openOpportunity=deal-1" : "tab=pipeline")
+  backend(() => response({ success: true }))
+  const reads = globalThis.fetch
+  const sent: Sent[] = []
+  globalThis.fetch = async (input, options) => {
+    if (!String(input).startsWith("/api/admin/crm/clients")) return reads(input, options)
+    if (!options?.method) return response({ clients })
+    const body = JSON.parse(String(options.body)) as Record<string, unknown>
+    if (body.is_opportunity) sent.push({ method: options.method, ...body })
+    return response({ success: true })
+  }
+  await mount()
+  if (!stored) await act(async () => board.onAddOpportunity())
+  assert.equal(drawer.open, true)
+  return sent
+}
+const choose = (name: string) => act(async () => { const option = picker.options.find((o) => o.label === name)!; picker.onChange(option.value, option) })
+const type = (name: string) => act(async () => picker.onCreateNew(name))
+const save = async () => { await act(async () => { await drawer.onSave() }); await settle() }
+
+test("choosing another client on a stored deal moves its link along with its name", async () => {
+  const sent = await openForm([works, museum, linked])
+  await choose("Sample Museum")
+  assert.equal(drawer.formData.client_id, "client-2", "the form's own Customer 360 button follows")
+  await save()
+  assert.deepEqual(sent.map((s) => [s.method, s.id, s.company_name, s.client_id]), [["PUT", "deal-1", "Sample Museum", "client-2"]])
+})
+
+test("a client the CRM knows only from its deals takes the old link off: there is no record to link to", async () => {
+  const other = { ...deal("proposal"), id: "deal-2", company_name: "Harbor Trust" } as Client
+  const sent = await openForm([works, linked, other])
+  await choose("Harbor Trust")
+  await save()
+  assert.deepEqual(sent.map((s) => [s.method, s.id, s.company_name, s.client_id]), [["PUT", "deal-1", "Harbor Trust", null]])
+})
+
+test("typing a new client name on a stored deal changes that deal, and does not make a second", async () => {
+  const sent = await openForm([works, museum, linked])
+  await type("Quiet Orchard")
+  await save()
+  assert.deepEqual(sent.map((s) => [s.method, s.id, s.company_name, s.client_id]), [["PUT", "deal-1", "Quiet Orchard", null]])
+  assert.deepEqual((sent[0].contacts as { first_name: string }[]).map((c) => c.first_name), ["Dana"], "the deal keeps the people it has")
+})
+
+test("an edit that leaves the client alone sends nothing about it", async () => {
+  const about = (s: Sent) => ["company_name", "client_id"].filter((field) => field in s)
+  const untouched: [string, Client[], () => Promise<unknown>][] = [
+    ["another field", [works, museum, linked], async () => {}],
+    ["the same client chosen again", [works, museum, linked], () => choose("Example Works")],
+    ["another client, then back", [works, museum, linked], async () => { await choose("Sample Museum"); await choose("Example Works") }],
+    ["a new name, then back", [works, museum, linked], async () => { await type("Quiet Orchard"); await choose("Example Works") }],
+    // A contact moved to the Lookup is not on the list, and the deal is still linked to it.
+    ["the same name, linked to a client the list leaves out", [museum, linked], () => choose("Example Works")],
+    ["the same name, linked to the second of two clients by that name", [{ ...works, id: "client-0" }, works, linked], () => choose("Example Works")],
+  ]
+  for (const [label, clients, edit] of untouched) {
+    const sent = await openForm(clients)
+    await edit()
+    assert.deepEqual([drawer.formData.company_name, drawer.formData.client_id], ["Example Works", "client-1"], label)
+    await act(async () => drawer.onFormChange({ ...drawer.formData, title: "Changed" }))
+    await save()
+    assert.deepEqual(sent.map((s) => [s.method, s.id, s.title, about(s)]), [["PUT", "deal-1", "Changed", []]], label)
+    await act(async () => { for (const root of roots.splice(0)) root.unmount() })
+  }
+})
+
+test("a deal with no link gets one when its client is chosen, and one with no client name of its own keeps its name", async () => {
+  const bare = { ...linked, client_id: undefined } as Client
+  const sent = await openForm([works, bare])
+  await choose("Example Works")
+  await save()
+  assert.deepEqual(sent.map((s) => [s.method, s.id, s.company_name, s.client_id]), [["PUT", "deal-1", "Example Works", "client-1"]])
+  await act(async () => { for (const root of roots.splice(0)) root.unmount() })
+  // The form shows such a deal under its card's name; the name is stored with the first save, as before.
+  const unnamed = await openForm([{ ...bare, name: "Example Works", company_name: "", contacts: [] } as Client])
+  await save()
+  assert.deepEqual(unnamed.map((s) => [s.method, s.company_name, "client_id" in s]), [["PUT", "Example Works", false]])
+})
+
+test("a new deal is linked to the client chosen in the form, and not to a name typed after it", async () => {
+  for (const [typed, link] of [[null, "client-2"], ["Quiet Orchard", undefined]] as const) {
+    const sent = await openForm([works, museum], false)
+    await choose("Sample Museum")
+    if (typed) await type(typed)
+    assert.equal(drawer.formData.client_id, undefined, "the Customer 360 button is for a stored deal")
+    await act(async () => drawer.onFormChange({ ...drawer.formData, brand: "434 Media" }))
+    await save()
+    assert.deepEqual(sent.map((s) => [s.method, s.company_name, s.client_id]), [["POST", typed ?? "Sample Museum", link]])
+    await act(async () => { for (const root of roots.splice(0)) root.unmount() })
+  }
 })
 
 test("a follow-up card links to its exact opportunity, whatever name it is assigned to", async () => {

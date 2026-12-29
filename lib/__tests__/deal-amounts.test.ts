@@ -543,6 +543,46 @@ test("a new deal is linked to a client record the person may see and nothing els
   assert.deepEqual([...db.all("crm_clients")], before, "no deal was stored")
 }))
 
+test("a stored deal moves to another client, or to none, for whoever may change it, and stays put when a save says nothing", () => quietly(async () => {
+  const page = async (id: string) => (await get("admin/crm/clients/[id]/360", "", { id })).raw.includes("Spring film")
+  for (const session of [FOUNDER, CREATOR, ASSIGNEE]) {
+    viewer = session
+    assert.equal((await put({ id: "deal-open", company_name: "Sample Museum", client_id: "client-2" })).status, 200)
+    assert.deepEqual([stored("deal-open").client_id, await page("client-1"), await page("client-2")], ["client-2", false, true], session.name)
+    for (const quiet of [{ title: "Spring film" }, { disposition: "proposal", is_opportunity: true }]) {
+      assert.equal((await put({ id: "deal-open", ...quiet })).status, 200)
+      assert.equal(stored("deal-open").client_id, "client-2", `${session.name}: ${JSON.stringify(quiet)}`)
+    }
+    for (const none of [null, ""]) {
+      assert.equal((await put({ id: "deal-open", company_name: "Quiet Orchard", client_id: none })).status, 200)
+      assert.ok(!("client_id" in stored("deal-open")), `${session.name}: ${JSON.stringify(none)} takes the link off`)
+      assert.equal((await put({ id: "deal-open", company_name: "Example Works", client_id: "client-1" })).status, 200)
+    }
+  }
+}))
+
+test("a stored deal is linked to a client record and nothing else; a refused link saves nothing", () => quietly(async () => {
+  const before = structuredClone([...db.all("crm_clients")])
+  for (const session of [FOUNDER, CREATOR, ASSIGNEE]) {
+    const link = (client_id: unknown) => as(session, () => put({ id: "deal-open", title: "Changed", company_name: "Changed", client_id }))
+    const missing = await link("no-such-client")
+    assert.deepEqual([missing.status, /Choose it again/.test(missing.raw)], [404, true], missing.raw)
+    // Another deal is not a client, whoever's it is, and neither is the deal itself.
+    for (const id of [...DEALS, "client-1/x", { id: "client-1" }, ["client-1"], 7, true]) assert.deepEqual(await link(id), missing, `${session.name}: ${JSON.stringify(id)}`)
+  }
+  assert.deepEqual([...db.all("crm_clients")], before)
+  // A deal that is not theirs answers as one that is not there, whatever client is named.
+  for (const client_id of ["client-1", "no-such-client"]) assert.match((await as(INTERN, () => put({ id: "deal-open", client_id }))).raw, /Client not found/)
+}))
+
+test("a deal whose client is gone still saves with the link it has, and an account is never given one", () => quietly(async () => {
+  db.docs.delete("crm_clients/client-1")
+  assert.equal((await as(CREATOR, () => put({ id: "deal-open", title: "Changed", client_id: "client-1" }))).status, 200)
+  assert.deepEqual([stored("deal-open").title, stored("deal-open").client_id], ["Changed", "client-1"])
+  assert.equal((await as(FOUNDER, () => put({ id: "client-2", notes: "Changed", client_id: "client-1" }))).status, 200)
+  assert.deepEqual([stored("client-2").notes, "client_id" in stored("client-2")], ["Changed", false])
+}))
+
 test("an agent's own deal is there for the founder and its assignee, and for nobody who signs in under an agent's name", () => quietly(async () => {
   const AGENT = "agent:chief-of-staff"
   db.docs.set("crm_clients/deal-agent", { ...stored("deal-open"), title: "Agent film", created_by: AGENT })
