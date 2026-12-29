@@ -27,7 +27,8 @@ import { POLI_SKILL } from "./poli"
 import { SCOUT_SKILL } from "./scout"
 import type { Activity, Organization } from "../../types/core-model"
 import type { Viewer } from "../core-model/read"
-import { isOpenTask } from "../task-rule"
+import type { TasksCollection } from "./poli-server"
+import { OPEN_ROWS_CUT } from "../task-rule"
 
 const db = (): AgentDb => firestoreAgentDb()
 
@@ -397,26 +398,21 @@ export interface PoliRow {
  * Open rows are filtered in the query, before any limit (founder, 2026-12-14, "Approve", to "Approve fixing To do's
  * Waiting list so open Polí and security rows stop dropping off?"). The old reads took 200 Polí and security rows and
  * 100 drafted tasks with no status filter and dropped the closed ones afterwards, so closed rows could crowd open ones
- * out. Now one read takes the open tasks, in the shape Polí's own pass reads them (lib/agent/poli-server.ts
- * readOpenTasks): `status != "completed"`, one inequality on one field, which Firestore serves from its automatic index,
- * so no composite index is needed. Every task carries a status (each path that creates one sets it). To do's rows are
- * picked from that set. A read that reaches POLI_READ_LIMIT, or fails, returns a `notice` To do shows: never silent.
+ * out. Now one read takes the open tasks (lib/agent/poli-server.ts readOpenDocs), and To do's rows are picked from that
+ * set. A read that did not get them all, or fails, returns a `notice` To do shows: never silent.
  */
 export async function readPoliRows(collection?: TasksCollection, viewer: { founder?: boolean } = {}): Promise<{ rows: PoliRow[]; notice?: string }> {
   try {
-    const [{ taskView, toIso, POLI_READ_LIMIT }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("./poli-server"), import("./poli")])
+    const [{ readOpenDocs, taskView, toIso }, { POLI_SOURCE, SECURITY_SOURCE, securityFields }] = await Promise.all([import("./poli-server"), import("./poli")])
     const { nextOwnerLabel, normalizeNextOwner } = await import("../next-owner")
-    const tasks = collection ?? (await import("../firebase-admin")).getDb().collection("crm_tasks")
-    // One more than the limit, so reaching it is known rather than guessed.
-    const snap = await tasks.where("status", "!=", "completed").limit(POLI_READ_LIMIT + 1).get()
-    const capped = snap.docs.length > POLI_READ_LIMIT
+    const { docs, capped } = await readOpenDocs(collection)
     // To do's: Polí's and the security check's rows, and any task the founder's assistant saved a reply draft on
     // (save_draft, Polí slice 2), whatever its source.
     const mine = (d: Record<string, unknown>) =>
       d.source === POLI_SOURCE || d.source === SECURITY_SOURCE || (!!d.reply_draft && typeof d.reply_draft === "object" && (d.reply_draft as { by?: unknown }).by === "founder")
-    const rows = snap.docs
-      .map((d) => ({ d: d.data(), v: taskView(d.id, d.data()) }))
-      .filter(({ d, v }) => isOpenTask(v.status) && mine(d))
+    const rows = docs
+      .map((d) => ({ d: d.data, v: taskView(d.id, d.data) }))
+      .filter(({ d }) => mine(d))
       .map(({ d, v }): PoliRow => {
         const nextOwner = nextOwnerLabel(normalizeNextOwner(d.next_owner), viewer)
         const poli = (d.poli ?? {}) as Record<string, unknown>
@@ -431,17 +427,12 @@ export async function readPoliRows(collection?: TasksCollection, viewer: { found
       })
       .sort((a, b) => (a.createdAt ?? "").localeCompare(b.createdAt ?? ""))
     if (!capped) return { rows }
-    console.error(`[agent:waiting] the open-task read reached its limit of ${POLI_READ_LIMIT}; some of To do's rows may be missing`)
-    return { rows, notice: `To do read the first ${POLI_READ_LIMIT.toLocaleString("en-US")} open tasks, so some of Polí's, the security check's or your drafted rows may be missing here. The Tasks page lists them all.` }
+    console.error("[agent:waiting] more open tasks than one read takes; some of To do's rows may be missing")
+    return { rows, notice: OPEN_ROWS_CUT }
   } catch (e) {
     console.error("[agent:waiting] Polí's tasks could not be read:", e instanceof Error ? e.message : e)
     return { rows: [], notice: "Polí's and the security check's rows could not be read just now, so none show here. The Tasks page lists them; reload to try again." }
   }
-}
-
-/** The part of a Firestore collection readPoliRows uses; the tests pass an in-memory one. */
-export interface TasksCollection {
-  where(field: string, op: "==" | "!=" | "in" | "not-in", value: unknown): { limit(n: number): { get(): Promise<{ size: number; docs: { id: string; data(): Record<string, unknown> }[] }> } }
 }
 
 /** An arrival the pre-check held with no draft, as To do marks it. */

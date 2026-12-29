@@ -67,7 +67,7 @@ export function WaitingOnYou({
   dismissing,
   confirmingDismiss,
   poli = [],
-  poliNotice,
+  notice,
   tasks = [],
 }: {
   drafts: DraftItem[]
@@ -87,8 +87,8 @@ export function WaitingOnYou({
   confirmingDismiss?: string | null
   /** Polí's open tasks for the founder. They sit after the drafts and before the arrivals, oldest first. */
   poli?: PoliRow[]
-  /** Said when To do could not read every open Polí, security or drafted row (lib/agent/review-server.ts readPoliRows). */
-  poliNotice?: string
+  /** Said when To do could not read every open row (lib/agent/review-server.ts readPoliRows, lib/core-model/mine-server.ts). */
+  notice?: string
   /** Every other open task assigned to the viewer, whoever opened it, after the Polí rows and before the arrivals. */
   tasks?: AssignedTaskRow[]
 }) {
@@ -119,9 +119,9 @@ export function WaitingOnYou({
             {late} draft{late === 1 ? " has" : "s have"} waited more than 24 hours.
           </span>
         )}
-        {poliNotice && view === "waiting" && (
+        {notice && view === "waiting" && (
           <span role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs text-amber-800">
-            {poliNotice}
+            {notice}
           </span>
         )}
       </div>

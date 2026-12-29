@@ -19,10 +19,11 @@ import type { AgentDb } from "./ledger-server"
 import { AGENT_CONTROLS_DOC, parseControls, readAgentControls, skillMode } from "./controls"
 import { POLI_ACTOR, POLI_OBJECTIVE, POLI_SKILL, planPass, poliTaskRecord, routeTask, findingId, type PoliFinding, type PoliMode, type PoliPlan, type PoliTaskView } from "./poli"
 import { checkAuthProject, deployEnv } from "../preview-auth"
+import { OPEN_READ_LIMIT, isOpenTask } from "../task-rule"
 
 export const CRM_TASKS = "crm_tasks"
 /** The most open tasks one pass reads; more is reported, never silently cut, and then nothing is raised (planOpen). */
-export const POLI_READ_LIMIT = 2000
+export const POLI_READ_LIMIT = OPEN_READ_LIMIT
 
 /**
  * A rules-only skill's mode here: Polí's and the skill scout's (lib/agent/scout-server.ts). Never cached. Production
@@ -86,6 +87,37 @@ export function taskView(id: string, d: Record<string, unknown>): PoliTaskView {
   }
 }
 
+/** The part of the `crm_tasks` collection the open read uses; the tests pass an in-memory one. */
+export interface TasksCollection {
+  where(field: string, op: "==" | "!=", value: unknown): { limit(n: number): { get(): Promise<TaskDocs> }; count(): TaskCount }
+  count(): TaskCount
+  get(): Promise<TaskDocs>
+}
+type TaskDocs = { docs: { id: string; data(): Record<string, unknown> }[] }
+type TaskCount = { get(): Promise<{ data(): { count: number } }> }
+
+/**
+ * Every open row of `crm_tasks`, and whether any was left out (TSK-188): the one read behind every list of open rows.
+ * Closed rows are left out by the query, so however many there are they take no room. The rows are then counted against
+ * the store: all of them less the completed ones. A row stored with no status is open, and no query for "not completed"
+ * returns it; when the count shows one, every row is read, as the Tasks page does, and it is listed. `capped` is true
+ * only when more than OPEN_READ_LIMIT rows are open: whoever shows the list says so.
+ *
+ * One filter on one field at a time, so Firestore's automatic indexes serve every query and none has to be created.
+ */
+export async function readOpenDocs(collection?: TasksCollection): Promise<{ docs: { id: string; data: Record<string, unknown> }[]; capped: boolean }> {
+  const tasks = collection ?? (await import("../firebase-admin")).getDb().collection(CRM_TASKS)
+  const [open, all, closed] = await Promise.all([
+    tasks.where("status", "!=", "completed").limit(OPEN_READ_LIMIT).get(),
+    tasks.count().get(),
+    tasks.where("status", "==", "completed").count().get(),
+  ])
+  const missing = all.data().count - closed.data().count - open.docs.length
+  const capped = missing > 0 && open.docs.length >= OPEN_READ_LIMIT
+  const read = missing > 0 && !capped ? await tasks.get() : open
+  return { docs: read.docs.map((d) => ({ id: d.id, data: d.data() })).filter((d) => isOpenTask(d.data.status)), capped }
+}
+
 /**
  * Every task not completed, from the unified `crm_tasks`. Before the unified-tasks migration (`crm_meta/task_migration`)
  * the tasks live in the per-person collections, which Polí does not read: it reports `notUnified` and raises nothing.
@@ -93,9 +125,8 @@ export function taskView(id: string, d: Record<string, unknown>): PoliTaskView {
 export async function readOpenTasks(): Promise<{ tasks: PoliTaskView[]; truncated: boolean; notUnified?: boolean }> {
   const { isTaskMigrationCompleted } = await import("../firestore-crm")
   if (!(await isTaskMigrationCompleted())) return { tasks: [], truncated: false, notUnified: true }
-  const { getDb } = await import("../firebase-admin")
-  const snap = await getDb().collection(CRM_TASKS).where("status", "!=", "completed").limit(POLI_READ_LIMIT).get()
-  return { tasks: snap.docs.map((d) => taskView(d.id, d.data())), truncated: snap.size >= POLI_READ_LIMIT }
+  const { docs, capped } = await readOpenDocs()
+  return { tasks: docs.map((d) => taskView(d.id, d.data)), truncated: capped }
 }
 
 /**

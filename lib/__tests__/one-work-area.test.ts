@@ -5,9 +5,9 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { decideApproval, editDraft, closeArrivalAfterSend, readPoliRows, type TasksCollection } from "../agent/review-server"
+import { decideApproval, editDraft, closeArrivalAfterSend, readPoliRows } from "../agent/review-server"
 import { HIDDEN_PERSON_LABEL } from "../next-owner"
-import { POLI_READ_LIMIT } from "../agent/poli-server"
+import { POLI_READ_LIMIT, readOpenDocs } from "../agent/poli-server"
 import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS, sendApprovedEmail } from "../agent/send-email"
 import { createTask, step } from "../agent/ledger-server"
 import { newTask } from "../agent/ledger"
@@ -24,6 +24,7 @@ import { inboxItems, waitingRows } from "../core-model/waiting"
 import type { ContactFormSubmission } from "../firestore-contact-forms"
 import { MemoryAgentDb } from "./helpers/agent-db"
 import { FakeLeadPath, MemoryStore } from "./helpers/core-memory-store"
+import { memoryTasks, type TaskDoc } from "./helpers/tasks-collection"
 
 const NOW = "2026-11-16T12:00:00.000Z"
 const HOUR = 3_600_000
@@ -290,42 +291,10 @@ test("waiting on you: a personal phone arrival reaches the founder only", () => 
 // "Approve". readPoliRows read 200 Polí and security rows and 100 drafted tasks with no status filter, then dropped
 // the closed ones: once about 200 closed security rows existed, open ones could fall off "Waiting on you" unseen.
 
-type Doc = { id: string; data: Record<string, unknown> }
-/** An in-memory crm_tasks with Firestore's rules for the filters To do uses: `!=` and `not-in` skip a missing field, and
- * results come in document-id order (an inequality first orders by its field). */
-function memoryTasks(docs: Doc[], opts: { fail?: boolean } = {}): TasksCollection & { reads: number } {
-  const get = (d: Record<string, unknown>, path: string) => path.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), d)
-  const coll = {
-    reads: 0,
-    where(field: string, op: "==" | "!=" | "in" | "not-in", value: unknown) {
-      const match = (d: Doc) => {
-        const v = get(d.data, field)
-        if (op === "==") return v === value
-        if (op === "in") return (value as unknown[]).includes(v)
-        if (v === undefined || v === null) return false
-        return op === "!=" ? v !== value : !(value as unknown[]).includes(v)
-      }
-      const byId = (a: Doc, b: Doc) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
-      const order = op === "!=" || op === "not-in" ? (a: Doc, b: Doc) => String(get(a.data, field)).localeCompare(String(get(b.data, field))) || byId(a, b) : byId
-      return {
-        limit: (n: number) => ({
-          get: async () => {
-            if (opts.fail) throw new Error("unavailable")
-            const out = docs.filter(match).sort(order).slice(0, n)
-            coll.reads += out.length
-            return { size: out.length, docs: out.map((d) => ({ id: d.id, data: () => d.data })) }
-          },
-        }),
-      }
-    },
-  }
-  return coll
-}
-
-const row = (id: string, data: Record<string, unknown>): Doc => ({ id, data: { title: id, created_at: "2026-12-01T00:00:00.000Z", ...data } })
+const row = (id: string, data: Record<string, unknown>): TaskDoc => ({ id, data: { title: id, created_at: "2026-12-01T00:00:00.000Z", ...data } })
 
 test("To do: every open Polí and security row and every open drafted task shows, however many closed rows there are", async () => {
-  const docs: Doc[] = []
+  const docs: TaskDoc[] = []
   // Closed rows sort first by id, as the real ids may: 250 closed security rows and 120 closed tasks with a saved draft.
   for (let i = 0; i < 250; i++) docs.push(row(`a-sec-${String(i).padStart(3, "0")}`, { source: "security-check", status: "completed" }))
   for (let i = 0; i < 120; i++) docs.push(row(`a-drf-${String(i).padStart(3, "0")}`, { source: "connector", status: "completed", reply_draft: { by: "founder", body: "x" } }))
@@ -348,11 +317,26 @@ test("To do: every open Polí and security row and every open drafted task shows
   assert.ok(rows.filter((r) => r.id.startsWith("z-drf")).every((r) => r.draft))
 })
 
+test("open rows: closed ones take no room, a row with no status is found, and the read is whole only when it must be (TSK-188)", async () => {
+  const closed = Array.from({ length: POLI_READ_LIMIT + 5 }, (_, i) => row(`a-${i}`, { status: "completed" }))
+  const open = [row("z-1", { status: "not_started" }), row("z-2", { status: "parked" })]
+  const usual = memoryTasks([...closed, ...open])
+  assert.deepEqual((await readOpenDocs(usual)).docs.map((d) => d.id).sort(), ["z-1", "z-2"])
+  assert.equal(usual.reads, 2, "the closed rows are not read")
+  const odd = await readOpenDocs(memoryTasks([...closed, ...open, row("z-3", {}), row("z-4", { status: null })]))
+  assert.deepEqual(odd.docs.map((d) => d.id).sort(), ["z-1", "z-2", "z-3", "z-4"])
+  assert.equal(odd.capped, false)
+  // Exactly the limit is all of them, so nothing is said; one more is not.
+  const full = Array.from({ length: POLI_READ_LIMIT }, (_, i) => row(`o-${i}`, { status: "not_started" }))
+  assert.equal((await readOpenDocs(memoryTasks([...closed, ...full]))).capped, false)
+  assert.equal((await readOpenDocs(memoryTasks([...full, row("z-none", {})]))).capped, true, "a row with no status past the limit is still told")
+})
+
 test("To do: a read that reaches its limit, or fails, says so instead of dropping rows silently", async () => {
-  const docs: Doc[] = []
+  const docs: TaskDoc[] = []
   for (let i = 0; i <= POLI_READ_LIMIT; i++) docs.push(row(`open-${String(i).padStart(5, "0")}`, { source: i % 2 ? "poli" : "airtable", status: "not_started" }))
   const capped = await readPoliRows(memoryTasks(docs))
-  assert.match(String(capped.notice), new RegExp(`first ${POLI_READ_LIMIT.toLocaleString("en-US")} open tasks`))
+  assert.match(String(capped.notice), new RegExp(`first ${POLI_READ_LIMIT.toLocaleString("en-US")} open tasks and there are more`))
   assert.match(String(capped.notice), /Tasks page/)
   const failed = await readPoliRows(memoryTasks([], { fail: true }))
   assert.deepEqual(failed.rows, [])
@@ -364,7 +348,7 @@ test("To do: a read that reaches its limit, or fails, says so instead of droppin
 test("To do: Polí, security and drafted rows carry their next owner's label; a private Person is named only to the founder", async () => {
   const stamp = { set_by: "founder", set_at: "2026-12-14T18:00:00.000Z" }
   const draft = { by: "founder", subject: "Re", body: "Draft", saved_at: "2026-12-01T00:00:00.000Z", hash: "h" }
-  const docs: Doc[] = [
+  const docs: TaskDoc[] = [
     row("p-coord", { source: "poli", status: "not_started", next_owner: { kind: "agent", agent: "build-coordinator", ...stamp } }),
     row("p-none", { source: "poli", status: "not_started" }),
     row("s-poli", { source: "security-check", status: "not_started", description: "Finding. Row: x", next_owner: { kind: "agent", agent: "chief-of-staff", ...stamp } }),

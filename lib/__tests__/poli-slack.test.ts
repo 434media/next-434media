@@ -7,6 +7,7 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { founderRowKeys } from "../founder-rows"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
+import { POLI_READ_LIMIT, readOpenDocs } from "../agent/poli-server"
 import { slackPersonOf, type SlackPerson } from "../connector-434/dispatch"
 import { SLACK_VIA, WorkRefused, checkNote } from "../connector-434/work"
 import { addTaskNote, createConnectorTask, type WorkCaller, type WorkDeps } from "../connector-434/work-server"
@@ -19,6 +20,7 @@ import { parseSlackMembers, type SlackMember } from "../slack/members"
 import { checkSlackSignature, signSlackBody } from "../slack/signature"
 import { STAGING_PROJECT_ID } from "../preview-auth"
 import { MemoryAgentDb } from "./helpers/agent-db"
+import { tasksIn } from "./helpers/tasks-collection"
 
 const SECRET = "test-signing-secret", TEAM = "T0TEST", BOT = "UPOLI1"
 const NOW_MS = Date.parse("2026-12-05T18:00:00.000Z"), NOW_S = Math.floor(NOW_MS / 1000)
@@ -48,6 +50,7 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
     tasksWhere: async (field, value, limit) =>
       [...db.col("crm_tasks").entries()].map(([id, data]) => ({ id, data: data as Record<string, unknown> })).filter(({ data }) => field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), data) === value)
         .slice(0, limit),
+    openTasks: () => readOpenDocs(tasksIn(db.col("crm_tasks"))),
     ...over,
   }
 }
@@ -266,6 +269,18 @@ test("tasks: listed only in a DM; in a channel the outcome only", async () => {
   const listed = taskLines(page, 130)
   assert.match(listed, /^Your open tasks \(130\):/)
   assert.match(listed, /…and 105 more in To do\.$/)
+})
+
+test("tasks: when not every open task could be read, the DM says so, with a list and without one (TSK-188)", async () => {
+  const db = new MemoryAgentDb()
+  for (let i = 0; i <= POLI_READ_LIMIT; i++) db.col("crm_tasks").set(`k${String(i).padStart(5, "0")}`, { ref: `TSK-${7001 + i}`, title: `Open ${i}`, assigned_to: i < 2 ? "Marcos" : "Someone Else", status: "not_started" })
+  const { d } = slackDeps(db)
+  const his = (await run(envelope(dm("UFOUNDER", "tasks")), d))!.reply!
+  assert.match(his, /^Your open tasks \(2\):/)
+  assert.match(his, /Not every open task could be read, so some of yours may be missing here\. The Tasks page in the admin lists them all\.$/)
+  const theirs = (await run(envelope(dm("USTAFF", "tasks")), d))!.reply!
+  assert.match(theirs, /Not every open task could be read/)
+  assert.doesNotMatch(theirs, /You have no open tasks/)
 })
 
 test("new: one task with the event as its item key and the Slack provenance; done closes it", async () => {

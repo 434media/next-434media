@@ -22,8 +22,9 @@ import { buildMessageRecord } from "../core-model/messages"
 import { savedDraftOf, sentOf } from "../connector-434/draft-view"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
 import { routeTask } from "../agent/poli"
-import { taskView } from "../agent/poli-server"
+import { readOpenDocs, taskView } from "../agent/poli-server"
 import { MemoryAgentDb } from "./helpers/agent-db"
+import { tasksIn } from "./helpers/tasks-collection"
 import { manifestSopVersion, servedSkillOf, versionRefusal } from "../connector-434/sop"
 import { isReadable, namedPaths, namedScripts, requiredFiles, skillPayload, unreachableFiles } from "../connector-434/skill-files"
 import { parseSkill, readSkillFolder } from "../skills/loader"
@@ -269,6 +270,7 @@ function workDeps(db: MemoryAgentDb, over: Partial<WorkDeps> = {}): WorkDeps {
         .map(([id, data]) => ({ id, data: data as Record<string, unknown> }))
         .filter(({ data }) => field.split(".").reduce<unknown>((o, k) => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined), data) === value)
         .slice(0, limit),
+    openTasks: () => readOpenDocs(tasksIn(db.col("crm_tasks"))),
     ...over,
   }
 }
@@ -413,6 +415,18 @@ test("my_open_tasks: the founder also gets his To do's Polí and security rows; 
   assert.deepEqual(staff.tasks, [])
 })
 
+// The read now brings back everyone's open rows (TSK-188), so what a staff member may see is decided on each one, even
+// when a founder-only row is assigned to them.
+test("my_open_tasks: a founder-only row assigned to a staff member is not listed or counted for them", async () => {
+  const db = new MemoryAgentDb()
+  const row = (ref: string, source?: string) => ({ ref, title: ref, assigned_to: "Staff Person", status: "not_started", ...(source ? { source } : {}) })
+  db.col("crm_tasks").set("s", row("TSK-30", "security-check"))
+  db.col("crm_tasks").set("p", row("TSK-31", "poli"))
+  db.col("crm_tasks").set("own", row("TSK-32"))
+  const staff = await listMyOpenTasks(workDeps(db), { actor: "member:staff", assignee: "Staff Person", email: "staff@434media.com" })
+  assert.deepEqual([staff.tasks.map((t) => t.ref), staff.total_open], [["TSK-32"], 1])
+})
+
 test("my_open_tasks: each task carries its latest note, so a held-by or progress note reaches the assistant", async () => {
   const db = new MemoryAgentDb()
   const note = (content: unknown, author_name: unknown, created_at: unknown) => ({ id: `c-${String(created_at)}`, content, author_name, author_email: "founder@434media.com", created_at })
@@ -522,9 +536,38 @@ test("my_open_tasks: says plainly what it left out; a page stays a sensible size
   assert.deepEqual((await listMyOpenTasks(workDeps(db), ME, undefined, "")).tasks.map((t) => t.id), r.tasks.map((t) => t.id))
 })
 
-test("my_open_tasks: a CRM read that reaches its cap says so instead of dropping rows silently", async () => {
+test("my_open_tasks: however many closed tasks there are, every open one is listed and nothing is said (TSK-188)", async () => {
   const db = new MemoryAgentDb()
-  for (let i = 0; i <= TASK_READ_CAP; i++) db.col("crm_tasks").set(`k${i}`, { ref: `TSK-${10000 + i}`, title: `Old ${i}`, assigned_to: "Marcos", status: i < 3 ? "not_started" : "completed" })
+  // Closed ones sort first by id, as the real ids may.
+  for (let i = 0; i <= TASK_READ_CAP; i++) db.col("crm_tasks").set(`a${i}`, { ref: `TSK-${7001 + i}`, title: `Old ${i}`, assigned_to: "Marcos", status: "completed" })
+  db.col("crm_tasks").set("z1", { ref: "TSK-1", title: "One", assigned_to: "Marcos", status: "not_started" })
+  db.col("crm_tasks").set("z2", { ref: "TSK-2", title: "A status nobody knows", assigned_to: "Marcos", status: "parked" })
+  db.col("crm_tasks").set("z3", { ref: "TSK-3", title: "No status stored", assigned_to: "Marcos" })
+  db.col("crm_tasks").set("z4", { ref: "TSK-4", title: "Status stored as null", assigned_to: "Marcos", status: null })
+  db.col("crm_tasks").set("z5", { ref: "TSK-5", title: "Raised by the security check", source: "security-check", status: "not_started" })
+  db.col("crm_tasks").set("z6", { ref: "TSK-6", title: "A teammate's", assigned_to: "Staff Person", status: "not_started" })
+  const r = await listMyOpenTasks(workDeps(db), ME)
+  assert.deepEqual(r.tasks.map((t) => t.ref), ["TSK-1", "TSK-2", "TSK-3", "TSK-4", "TSK-5"])
+  assert.equal(r.total_open, 5)
+  assert.equal(r.left_out, 0)
+  assert.equal(r.read_capped, undefined)
+  assert.equal(r.notice, undefined)
+})
+
+test("create_task: an open task for the same item is found however many closed ones it has (TSK-188)", async () => {
+  const db = new MemoryAgentDb()
+  const input = { title: "Weekly check", due_date: "2026-12-02", source_key: "weekly-check", skill_version: PUBLISHED }
+  const { id } = await createConnectorTask(workDeps(db), ME, input)
+  const made = db.get<Record<string, unknown>>("crm_tasks", id)!
+  db.col("crm_tasks").delete(id)
+  for (let i = 0; i < 30; i++) db.col("crm_tasks").set(`old${i}`, { ...made, ref: `TSK-${500 + i}`, status: "completed" })
+  db.col("crm_tasks").set("open", { ...made, ref: "TSK-900" })
+  await assert.rejects(createConnectorTask(workDeps(db), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate" && /TSK-900/.test(e.message))
+})
+
+test("my_open_tasks: a CRM read that did not get every open task says so instead of dropping rows silently", async () => {
+  const db = new MemoryAgentDb()
+  for (let i = 0; i <= TASK_READ_CAP; i++) db.col("crm_tasks").set(`k${i}`, { ref: `TSK-${7001 + i}`, title: `Open ${i}`, assigned_to: i < 3 ? "Marcos" : "Staff Person", status: "not_started" })
   const r = await listMyOpenTasks(workDeps(db), ME)
   assert.equal(r.read_capped, true)
   assert.match(String(r.notice), new RegExp(`stopped at ${TASK_READ_CAP}`))

@@ -111,6 +111,8 @@ export interface WorkDeps {
   recentTasks: (sinceIso: string) => Promise<RecentTask[]>
   /** CRM tasks with one field equal to a value, at most `limit`. */
   tasksWhere: (field: string, value: string, limit: number) => Promise<{ id: string; data: Record<string, unknown> }[]>
+  /** Every open CRM task, whoever's, and whether any was left out (lib/agent/poli-server.ts readOpenDocs). */
+  openTasks: () => Promise<{ docs: { id: string; data: Record<string, unknown> }[]; capped: boolean }>
   /** Stores a message in full on the CRM (lib/core-model/messages-server.ts recordMessage). */
   recordMessage: (m: MessageInput) => Promise<RecordOutcome>
   /**
@@ -293,9 +295,9 @@ export const viewerOf = (caller: WorkCaller): VisibilityViewer => ({ role: (call
  * (`cursor` is the last page's `next_cursor`), and `can_send`: whether their assistant may send now. Read it immediately
  * before every send; false while Stop all is on or `chief-of-staff` is off.
  *
- * Every open row is reachable and none is cut silently (founder, 2026-12-14: "Yes, if fix ships first"). Each read takes
- * up to TASK_READ_CAP tasks, closed ones included (the store filters only by assignee or source); one that reaches the
- * cap is reported as `read_capped` with a notice, rather than dropping rows as the old limits of 500 and 200 could.
+ * Every open row is reachable and none is cut silently (founder, 2026-12-14: "Yes, if fix ships first"). The open rows
+ * are read without the closed ones (TSK-188), and the caller's are picked from them; should more than TASK_READ_CAP be
+ * open, that is reported as `read_capped` with a notice, rather than dropping rows as the old limits of 500 and 200 could.
  *
  * `filter` (from TASK_TOOLS_FLOOR): only the rows whose next owner matches, counted as their own list, with a cursor
  * that carries it (the coordinator's queue). A `ref` reads that one task whole, whatever its status (plan 2d).
@@ -311,20 +313,18 @@ export async function listMyOpenTasks(deps: WorkDeps, caller: WorkCaller, ref?: 
     if (!offered) throw notOffered(published)
     f = checkNextOwnerFilter(filter, deps.agentIds ? await deps.agentIds().catch(() => []) : [])
   }
-  // The founder's To do also holds Polí's and the security check's rows, which carry no assignee: read them by source.
+  // The founder's To do also holds Polí's and the security check's rows, some with no assignee: they are his by source.
   const sources = caller.actor === "founder" ? FOUNDER_TODO_SOURCES : []
   const want = ref ? parseRef(ref)?.ref ?? null : null
-  const [controls, byRef, ...reads] = await Promise.all([
+  const [controls, byRef, { docs: open, capped: readCapped }] = await Promise.all([
     deps.controls(),
-    // One task is read by its reference too, so a closed one beyond the list's cap is still found.
+    // One task is read by its reference too: a closed one is not among the open rows.
     want && offered ? deps.tasksWhere("ref", want, 3) : Promise.resolve([]),
-    deps.tasksWhere("assigned_to", caller.assignee, TASK_READ_CAP + 1),
-    ...sources.map((src) => deps.tasksWhere("source", src, TASK_READ_CAP + 1)),
+    deps.openTasks(),
   ])
-  const readCapped = reads.some((r) => r.length > TASK_READ_CAP)
   // A founder's row reaches no one else, even one assigned to them (TSK-113): Polí's and the security check's are his.
   const viewer = await rowViewerOf(deps, caller)
-  const listed = reads.flat().filter((d) => maySeeTask(d.data, viewer))
+  const listed = open.filter((d) => maySeeTask(d.data, viewer))
   const founder = caller.actor === "founder"
   let page: OpenTaskPage
   if (ref && offered) {
@@ -361,7 +361,7 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, CREATE_TASK_TOOL_INPUTS) })
   const nextOwner = c.nextOwner !== undefined ? await nextOwnerOf(deps, caller, c.nextOwner, now, c.assistant) : null
   if (c.sourceKeyHash) {
-    const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, 20)).filter(({ data }) => isOpenTask(data.status))
+    const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, TASK_READ_CAP)).filter(({ data }) => isOpenTask(data.status))
     if (open.length) {
       const ref = typeof open[0].data.ref === "string" ? open[0].data.ref : open[0].id
       throw new WorkRefused(`An open task already covers this item: ${ref}. Nothing was written.`, "duplicate")
@@ -832,6 +832,7 @@ export async function liveWorkDeps(publishedVersion: () => Promise<string | null
     controls: () => readAgentControls(),
     recentTasks: async (since) => (await db.collection(AGENT_TASKS_COLLECTION).where("createdAt", ">=", since).limit(1000).get()).docs.map((x) => x.data()),
     tasksWhere: async (field, value, limit) => (await db.collection(CRM_TASKS).where(field, "==", value).limit(limit).get()).docs.map((x) => ({ id: x.id, data: x.data() })),
+    openTasks: async () => (await import("../agent/poli-server")).readOpenDocs(),
     recordMessage: (m) => recordMessage(m),
     publishedVersion,
     agentIds: async () => agentIdsFrom(await readCatalog()),

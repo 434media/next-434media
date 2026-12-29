@@ -155,15 +155,18 @@ async function receive(eventId: string, e: SlackEventFields, botUserId: string |
   return outcome
 }
 
+/** Said when not every open task was read (my_open_tasks' read_capped): the list may miss some (TSK-188). */
+const LIST_CUT = "\nNot every open task could be read, so some of yours may be missing here. The Tasks page in the admin lists them all."
+
 /** One line per task, for a DM. */
 /** The person's open tasks as a Slack reply. `total` is all of them (my_open_tasks' total_open); `tasks` may be a page. */
-export function taskLines(tasks: { ref: string | null; title: string; due_date: string | null }[], total = tasks.length): string {
-  if (!tasks.length) return "You have no open tasks."
+export function taskLines(tasks: { ref: string | null; title: string; due_date: string | null }[], total = tasks.length, cut = false): string {
+  if (!tasks.length) return cut ? `None of the tasks read are yours.${LIST_CUT}` : "You have no open tasks."
   const shown = tasks.slice(0, SLACK_LIST_LIMIT)
   const lines = shown.map((t) => `• ${t.ref ?? "(no ref)"} · ${t.title}${t.due_date ? ` · due ${t.due_date}` : ""}`)
   const rest = Math.max(total, tasks.length) - shown.length
   const more = rest > 0 ? `\n…and ${rest} more in To do.` : ""
-  return `Your open tasks (${Math.max(total, tasks.length)}):\n${lines.join("\n")}${more}`
+  return `Your open tasks (${Math.max(total, tasks.length)}):\n${lines.join("\n")}${more}${cut ? LIST_CUT : ""}`
 }
 
 const CODE_OF: Record<SlackCommand["cmd"], string> = { tasks: "slack-tasks", new: "slack-new", note: "slack-note", done: "slack-done", help: "slack-help", unknown: "slack-unknown" }
@@ -206,7 +209,7 @@ async function respond(e: SlackEventFields, eventId: string, deps: SlackDeps): P
         }
         const r = await listMyOpenTasks(await deps.workDeps(), w)
         logCall(tool, who, { count: r.tasks.length, total_open: r.total_open })
-        return { reply: taskLines(r.tasks, r.total_open), code: CODE_OF.tasks, actor: w.actor }
+        return { reply: taskLines(r.tasks, r.total_open, r.read_capped), code: CODE_OF.tasks, actor: w.actor }
       }
       case "new": {
         if (!command.due) {
