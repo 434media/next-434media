@@ -22,6 +22,8 @@ interface DetailDrawerProps {
   subtitle?: ReactNode
   badge?: ReactNode
   width?: DrawerWidth
+  /** Gives the body the header's inset. Leave it off for a body that sets its own, or runs edge to edge. */
+  inset?: boolean
   children: ReactNode
   /** Sticky footer area — primary action(s). Use for Save / Cancel etc. */
   footer?: ReactNode
@@ -47,6 +49,7 @@ export function DetailDrawer({
   subtitle,
   badge,
   width = "lg",
+  inset = false,
   children,
   footer,
   closeOnEscape = true,
@@ -169,7 +172,7 @@ export function DetailDrawer({
             </header>
 
             {/* Scrollable body */}
-            <div className="flex-1 overflow-y-auto overscroll-contain">{children}</div>
+            <div className={`flex-1 overflow-y-auto overscroll-contain ${inset ? "px-4 py-4 sm:px-5 sm:py-5" : ""}`}>{children}</div>
 
             {/* Sticky footer */}
             {footer && (

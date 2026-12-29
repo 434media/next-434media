@@ -175,7 +175,7 @@ export function RowApprovalDrawer({ rowId, open, onClose, onChanged, onOpenDetai
   }
 
   return (
-    <DetailDrawer open={open} onClose={onClose} width="xl" closeOnOverlayClick={!dirty}
+    <DetailDrawer inset open={open} onClose={onClose} width="xl" closeOnOverlayClick={!dirty}
       title={first ? titleOf(first) : "Approval"}
       subtitle={variations.length ? `${variations.length} variation${variations.length > 1 ? "s" : ""} from one Create row` : undefined}
       footer={view && <div className="flex flex-col gap-2">
