@@ -7,6 +7,8 @@
  *
  * Only that one-line form counts: not a commented-out line, and not a test inside a longer script, which may be
  * conditional. The staging walkthrough's *.spec.ts files are Playwright's, which finds them by folder.
+ * It also holds two rules for the workflows themselves: a tool they fetch is one exact version, and the lanes check wakes
+ * on every event that can change its answer.
  * Run: tsx --test lib/__tests__/ci-runs-every-test.test.ts   (needs git)
  */
 import { test } from "node:test"
@@ -72,4 +74,25 @@ test("what counts: a run line, for each file it names; not a commented-out line,
     "gone.test.ts: left out of CI, but there is no such file",
     "a.test.ts: left out of CI, but a workflow runs it",
   ])
+})
+
+/** The tools a workflow fetches by name as it runs, outside the lockfile. */
+const fetched = (text: string) =>
+  text
+    .split("\n")
+    .filter((line) => !/^\s*#/.test(line))
+    .flatMap((line) => [...line.matchAll(/\b(?:(?:pnpm|npm) (?:add|install|i) (?:-g|--global)|npx|(?:pnpm )?dlx)((?: +-{1,2}[\w-]+)*) +([^\s-]\S*)/g)].map((m) => m[2]))
+const unpinned = (text: string) => fetched(text).filter((tool) => !/.@\d+\.\d+\.\d+$/.test(tool))
+
+test("a tool a workflow fetches as it runs is one exact version, so a new release is never picked up unseen", () => {
+  assert.deepEqual(unpinned("- run: pnpm add -g tsx\n- run: npx --yes a/b@latest x\n- run: pnpm dlx c@^1.2.3\n# npx d\n- run: npx -y @e/f@1.2.3 go"), ["tsx", "a/b@latest", "c@^1.2.3"])
+  const text = readdirSync(WORKFLOWS).filter((f) => /\.ya?ml$/.test(f)).map((f) => readFileSync(join(WORKFLOWS, f), "utf8")).join("\n")
+  assert.ok(fetched(text).some((tool) => tool.startsWith("tsx@")), "tsx is not among the tools found, so this would prove nothing")
+  assert.deepEqual(unpinned(text), [])
+})
+
+test("the lanes check wakes on every pull request event that can change its answer, a changed base branch included", () => {
+  const trigger = readFileSync(join(WORKFLOWS, "lanes-pr-trigger.yml"), "utf8")
+  const types = /^ {4}types: \[(.+)\]$/m.exec(trigger)?.[1].split(", ") ?? []
+  assert.deepEqual(types.sort(), ["edited", "opened", "ready_for_review", "reopened", "synchronize"])
 })
