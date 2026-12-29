@@ -32,9 +32,9 @@ const PRODUCTS = [
 
 test("one row per variant, the Shopify app's id and a link on the site", () => {
   assert.deepEqual(merchantFeedRows(PRODUCTS), [
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1001`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1001&${LISTING_PARAMS}` },
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1002`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1002&${LISTING_PARAMS}` },
-    { id: `${MERCHANT_OFFER_ID_PREFIX}9002_2001`, link: `${SITE_ORIGIN}/product/one-size-cap?variant=2001&${LISTING_PARAMS}` },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1001`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1001&${LISTING_PARAMS}`, weight: "" },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9001_1002`, link: `${SITE_ORIGIN}/product/txmx-boxing-founders-tee?variant=1002&${LISTING_PARAMS}`, weight: "" },
+    { id: `${MERCHANT_OFFER_ID_PREFIX}9002_2001`, link: `${SITE_ORIGIN}/product/one-size-cap?variant=2001&${LISTING_PARAMS}`, weight: "" },
   ])
   assert.equal(MERCHANT_OFFER_ID_PREFIX.startsWith("shopify_"), true)
   assert.equal(SITE_ORIGIN, "https://www.434media.com")
@@ -57,12 +57,25 @@ test("an unreadable id or handle is skipped, not guessed", () => {
   assert.deepEqual(rows.map((r) => r.id), [`${MERCHANT_OFFER_ID_PREFIX}3_3`])
 })
 
-test("the feed is tab-separated with an id and link header", () => {
+test("each variant's weight goes with it, so Google can price its shipping; a weight Shopify does not have is left blank", () => {
+  const variant = (n: number, weight?: number | null, weightUnit?: string) => ({ id: `gid://shopify/ProductVariant/${n}`, weight, weightUnit })
+  const rows = merchantFeedRows([
+    {
+      id: "gid://shopify/Product/9",
+      handle: "tee",
+      variants: [variant(1, 0.22, "POUNDS"), variant(2, 100, "GRAMS"), variant(3, 3.5, "OUNCES"), variant(4, 0.1, "KILOGRAMS"), variant(5, 0, "POUNDS"), variant(6, null), variant(7, 1, "STONE")],
+    },
+  ])
+  assert.deepEqual(rows.map((r) => r.weight), ["0.22 lb", "100 g", "3.5 oz", "0.1 kg", "", "", ""])
+  assert.match(merchantFeedTsv(rows).split("\n")[1], /\t0\.22 lb$/)
+})
+
+test("the feed is tab-separated with an id, link and shipping_weight header", () => {
   const tsv = merchantFeedTsv(merchantFeedRows(PRODUCTS))
-  const lines = tsv.trimEnd().split("\n")
-  assert.equal(lines[0], "id\tlink")
+  const lines = tsv.replace(/\n$/, "").split("\n")
+  assert.equal(lines[0], "id\tlink\tshipping_weight")
   assert.equal(lines.length, 4)
-  for (const line of lines) assert.equal(line.split("\t").length, 2, line)
+  for (const line of lines) assert.equal(line.split("\t").length, 3, line)
 })
 
 test("every link lands on the product page: no redirect catches it and the variant becomes its selection", async () => {
