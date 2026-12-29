@@ -11,7 +11,7 @@
  * every deal's id, title and reference, for every figure and for every sum the deals could make, and what it holds must be
  * exactly what that person may see. The routes, the CRM reads, the 30-second list cache and the guard are the real ones,
  * over an in-memory Firestore; only the session and the outside services are replaced. Then: writes, the two owners'
- * addresses, the delete, the shared cache, the emails, Ask and the pages. Every name, address and figure is invented.
+ * addresses, the delete, the shared cache, Ask and the pages. Every name, address and figure is invented.
  */
 import { beforeEach, test } from "node:test"
 import assert from "node:assert/strict"
@@ -144,15 +144,12 @@ beforeEach(() => {
   crm().invalidateCache()
   viewer = null
   wonEvents.length = 0
-  sent.length = 0
 })
 
 // ── Outside services, replaced ────────────────────────────────────────────────────────────────────────────────────
 
 const wonEvents: { value: number }[] = []
-const sent: { to: string; subject: string; html: string; text: string }[] = []
 mockModule("../ga4-events", { trackOpportunityWon: async (e: { value: number }) => void wonEvents.push(e), trackLeadConverted: async () => {} })
-mockModule("../resend", { getResend: () => ({ emails: { send: async (m: (typeof sent)[number]) => (sent.push(m), { data: { id: "email-1" }, error: null }) } }), DEFAULT_FROM: "434 <x@example.test>", assertVerifiedSender: () => {} })
 mockModule("../search-console", {})
 mockModule("../crux", {})
 mockModule("../analytics-config", { validateAnalyticsConfig: () => true, getConfigurationStatus: () => ({ configured: true, missingVariables: [], hasServiceAccountKey: true, configuredProperties: ["1"] }) })
@@ -663,54 +660,12 @@ test("answering staff changes neither the cached records nor what the founder re
   assert.deepEqual([dealsIn(raw), figuresIn(raw)], [DEALS, sorted(...Object.values(AMOUNTS).flatMap((a) => Object.values(a)))])
 }))
 
-// ── Stored and emailed copies ─────────────────────────────────────────────────────────────────────────────────────
+// ── Stored copies ─────────────────────────────────────────────────────────────────────────────────────────────────
 
 const cron = async (job: string): Promise<Answer> => {
   const res = await handler(`cron/${job}`, "GET")(new NextRequest(`https://example.test/api/cron/${job}`, { headers: { authorization: "Bearer test-only" } }))
   return { status: res.status, raw: await res.text() }
 }
-
-test("the follow-up email carries a person's own deals, each to an address that may see it, and no amount", () => quietly(async () => {
-  // The digest finds a person's address by name in `team_members`, so it is given a wrong one here: the intern, under the
-  // assignee's name. What the deal says about its owner decides, not that list.
-  const members = { "Invented assignee": ASSIGNEE.email, "Invented full": FULL.email, "Invented creator": CREATOR.email, "Invented super": SUPER.email }
-  const put = (list: Record<string, string>) => Object.entries(list).forEach(([name, email], i) => db.docs.set(`team_members/m${i}`, { name, email, isActive: true }))
-  put(members)
-  db.docs.set("leads/lead-1", { name: "Kim Example", email: "kim@example.test", status: "contacted", assigned_to: "Invented full", next_followup_date: daysFromNow(-1).slice(0, 10), created_at: AT, updated_at: AT })
-  await (load("../firestore-leads") as typeof import("../firestore-leads")).getLeads({ fresh: true })
-  // A deal assigned to the founder reaches him at his own address.
-  db.docs.set("crm_clients/deal-older", { ...stored("deal-older"), assigned_to: "Invented founder" })
-  db.docs.set("team_members/founder", { name: "Invented founder", email: FOUNDER.email, isActive: true })
-  const run = await cron("lead-followup-digest")
-  assert.equal(run.status, 200, run.raw)
-  const got = Object.fromEntries(sent.map((m) => [m.to, dealsIn(JSON.stringify(m))]))
-  assert.deepEqual(got, { [ASSIGNEE.email]: ["deal-open"], [FULL.email]: [], [FOUNDER.email]: ["deal-older"] })
-  assert.ok(sent.some((m) => m.to === FULL.email && m.html.includes("Kim Example")), "their leads still reach them")
-  assert.deepEqual(figuresIn(JSON.stringify(sent)), [])
-  assert.match(run.raw, /"dealsLeftOut":3/, "the run says how many it left out")
-
-  sent.length = 0
-  put({ ...members, "Invented assignee": INTERN.email })
-  await cron("lead-followup-digest")
-  assert.ok(!sent.some((m) => m.to === INTERN.email), "an address that is not the deal's gets nothing")
-}))
-
-test("the stale-deal email carries every deal to the founder, their own to anyone else, and no amount", () => quietly(async () => {
-  const configured = process.env.STALE_OPP_ALERT_RECIPIENT
-  try {
-    for (const [to, deals] of [[FOUNDER.email, OPEN_DEALS], [CREATOR.email, ["deal-open", "deal-second"]], [ASSIGNEE.email, ["deal-open"]], ["team@example.test", []]] as const) {
-      process.env.STALE_OPP_ALERT_RECIPIENT = to
-      sent.length = 0
-      const { status, raw } = await cron("stale-opportunity-alert")
-      assert.equal(status, 200, raw)
-      assert.deepEqual([sent.length, dealsIn(JSON.stringify(sent))], [deals.length ? 1 : 0, deals], to)
-      assert.deepEqual(figuresIn(raw + JSON.stringify(sent)), [], to)
-      for (const mail of sent) assert.doesNotMatch(`${mail.subject} ${mail.html} ${mail.text}`, /\$/)
-    }
-  } finally {
-    process.env.STALE_OPP_ALERT_RECIPIENT = configured
-  }
-}))
 
 test("the stored weekly digest and the run records name no deal and carry no amount", () => quietly(async () => {
   const { status, raw } = await cron("weekly-digest")
@@ -748,6 +703,39 @@ test("Ask and the 434 connector find a person's own deals, without their amounts
       }
     }
   }
+}))
+
+test("the connector lists the founder every open deal that is due, whoever it is assigned to, with no amount, and nobody else any", () => quietly(async () => {
+  const { liveAskData } = load("../ask/server") as typeof import("../ask/server")
+  db.docs.set("crm_clients/client-2", { ...stored("client-2"), next_followup_date: daysFromNow(-2).slice(0, 10) })
+  // As prospecting stores one: the owner is an address.
+  db.docs.set("leads/lead-1", { name: "Kim Example", email: "kim@example.test", status: "contacted", assigned_to: FULL.email, next_followup_date: daysFromNow(-2).slice(0, 10), created_at: AT, updated_at: AT })
+  await (load("../firestore-leads") as typeof import("../firestore-leads")).getLeads({ fresh: true })
+  for (const [who, session] of Object.entries(EVERYONE)) {
+    const raw = JSON.stringify(await liveAskData(session, { founder: session === FOUNDER } as never).dueFollowups!())
+    assert.deepEqual([dealsIn(raw), figuresIn(raw)], [session === FOUNDER ? OPEN_DEALS : [], []], who)
+    for (const text of ["Sample Museum", "Kim Example", FULL.email, "Invented assignee"]) assert.equal(raw.includes(text), session === FOUNDER, `${who}: ${text}`)
+  }
+}))
+
+test("the due follow-ups are refused, never shortened, while who is personal cannot be told", () => quietly(async () => {
+  const { liveAskData } = load("../ask/server") as typeof import("../ask/server")
+  const read = load("../core-model/read") as typeof import("../core-model/read")
+  const list = () => liveAskData(FOUNDER, { founder: true } as never).dueFollowups!()
+  // The leads cannot be read while the CRM view is built, and can be a moment later, with that view still cached.
+  // (A write drops the cached list of leads.)
+  await (load("../firestore-leads") as typeof import("../firestore-leads")).deleteLead("no-such-lead")
+  read.invalidateCoreView()
+  const collection = db.collection
+  db.collection = ((name: string) => {
+    if (name === "leads") throw new Error("not now")
+    return collection.call(db, name)
+  }) as typeof db.collection
+  assert.deepEqual((await read.getCoreView()).warnings, ["Leads could not be read"])
+  db.collection = collection
+  await assert.rejects(list(), /the CRM view is incomplete/)
+  read.invalidateCoreView()
+  assert.deepEqual(dealsIn(JSON.stringify(await list())), OPEN_DEALS)
 }))
 
 // ── A new reader cannot be forgotten ──────────────────────────────────────────────────────────────────────────────

@@ -92,6 +92,8 @@ export interface AskData {
   waitingDraft?(id: string): Promise<{ id: string; status: string; to: string[]; subject: string; text: string; hash: string } | null>
   /** The owner's: the Finance page's QuickBooks snapshot (read only). */
   finance?(): Promise<unknown>
+  /** The owner's: every open deal, client and lead whose follow-up is due (lib/ask/due-followups.ts). The connector's `find` reads it. */
+  dueFollowups?(): Promise<unknown>
 }
 
 export const FIND_KINDS = ["people", "organizations", "opportunities", "tasks"] as const

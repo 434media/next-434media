@@ -1021,7 +1021,7 @@ test("old lists: the Clients tab leaves out rows in the Lookup, never an opportu
 })
 
 test("old lists: every list that reads client rows leaves the Lookup's out, and a failed read hides nothing", () => {
-  for (const f of ["app/api/admin/crm/clients/route.ts", "app/api/admin/followups/route.ts", "app/api/cron/lead-followup-digest/route.ts"]) {
+  for (const f of ["app/api/admin/crm/clients/route.ts", "app/api/admin/followups/route.ts", "lib/ask/server.ts"]) {
     assert.match(read(f), /withoutLookupRows/, f)
   }
   assert.match(read("lib/core-model/client-rows.ts"), /catch \(err\) \{[\s\S]*return clients\n/)

@@ -8,7 +8,7 @@ import { Resend } from "resend"
 export const RESEND_DOMAIN = "send.434media.com"
 
 /**
- * Default sender for transactional CRM emails (cron alerts, follow-up digests).
+ * Default sender for transactional CRM emails (cron alerts).
  * Override per-call by passing a custom `from` ending in `@send.434media.com`.
  */
 export const DEFAULT_FROM = `434media CRM <crm@${RESEND_DOMAIN}>`
