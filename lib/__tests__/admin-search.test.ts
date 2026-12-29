@@ -34,6 +34,7 @@ test("a company is found with or without its space", () => {
 test("accents don't count either way, and an empty field is skipped", () => {
   assert.ok(finds("nunez", "Pim Núñez"))
   assert.ok(finds("Núñez", "Pim Nunez"))
+  assert.ok(finds("nunez pim", "Pim Núñez"), "in any order")
   assert.ok(finds("pim", undefined, null, 7, "Pim"))
   assert.ok(finds("  ", "anything"))
 })
