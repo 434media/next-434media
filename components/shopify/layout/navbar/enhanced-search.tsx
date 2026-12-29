@@ -13,8 +13,7 @@ import { Search as SearchIcon, X, Clock, Flame } from "lucide-react"
 // Types for search suggestions
 type SearchSuggestion = {
   text: string
-  type: "trending" | "recent" | "collection"
-  image?: string
+  type: "trending" | "recent"
 }
 
 export default function EnhancedSearch() {
@@ -33,33 +32,15 @@ export default function EnhancedSearch() {
   // Trending searches - could be fetched from an API in a real implementation
   const trendingSearches: SearchSuggestion[] = [
     { text: "TXMX Boxing", type: "trending" },
-    { text: "Vemos Vamos", type: "trending" },
-    { text: "MilCity USA", type: "trending" },
+    { text: "MilCityUSA", type: "trending" },
     { text: "DEVSA", type: "trending" },
   ]
 
-  // Collections - could be fetched from Shopify in a real implementation
-  const collections: SearchSuggestion[] = [
-    {
-      text: "TXMX Boxing",
-      type: "collection",
-      image: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/TXMX%20Hero%20Banner.jpg",
-    },
-    {
-      text: "Vemos Vamos",
-      type: "collection",
-      image: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/VV%20Web%20Banner%202.jpg",
-    },
-    {
-      text: "MilCity USA",
-      type: "collection",
-      image: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/MilCity.jpg",
-    },
-    {
-      text: "DEVSA",
-      type: "collection",
-      image: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/DEVSA%20Web%20Banner.jpg",
-    },
+  // Collections, by their Shopify handle (the address of the collection page)
+  const collections = [
+    { text: "TXMX Boxing", handle: "txmx-boxing" },
+    { text: "MilCityUSA", handle: "milcityusa" },
+    { text: "DEVSA", handle: "devsa" },
   ]
 
   // Load recent searches from localStorage on mount
@@ -461,7 +442,7 @@ export default function EnhancedSearch() {
                     {/* Collections */}
                     <div>
                       <h3 className="t-heading-xs text-[var(--color-on-dark-text)] mb-3">Collections</h3>
-                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                         {collections.map((collection, index) => (
                           <motion.div
                             key={`collection-${index}`}
@@ -471,18 +452,10 @@ export default function EnhancedSearch() {
                             whileHover={{ y: -5 }}
                           >
                             <Link
-                              href={`/search/${collection.text.toLowerCase().replace(/\s+/g, "-")}`}
+                              href={`/search/${collection.handle}`}
                               className="group block rounded-md overflow-hidden border border-neutral-800 hover:border-neutral-600 transition-all duration-300"
                             >
                               <div className="relative h-24 w-full overflow-hidden bg-neutral-900">
-                                {collection.image && (
-                                  <Image
-                                    src={collection.image || "/placeholder.svg"}
-                                    alt={collection.text}
-                                    fill
-                                    className="object-cover transition-transform duration-300 group-hover:scale-105"
-                                  />
-                                )}
                                 <div className="absolute inset-0 bg-linear-to-t from-black/80 to-transparent flex items-end p-3">
                                   <span className="text-white font-medium">{collection.text}</span>
                                 </div>

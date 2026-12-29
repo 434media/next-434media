@@ -6,6 +6,7 @@ import Image from "next/image"
 import type { Dictionary } from "../../types/dictionary"
 import { useLanguage } from "../../context/language-context"
 import { VideoModal } from "./VideoModal"
+import { RECORD_MEDIA } from "@/lib/work-media"
 
 interface AcceleratorDictionary {
   title: string
@@ -147,7 +148,7 @@ export default function SDOHHealthAccelerator({ locale, dict }: SDOHHealthAccele
       <VideoModal
         isOpen={isVideoModalOpen}
         onClose={closeVideoModal}
-        videoSrc="https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/SDOH%20ACCELERATOR%20PROGRAM%20RECAP_2025.mp4"
+        videoSrc={RECORD_MEDIA["que-es-sdoh"].detail?.mp4 ?? ""}
         title={locale === "es" ? "Resumen del Programa Acelerador SDOH" : "SDOH Accelerator Program Recap"}
         description={locale === "es" ? "Mira los momentos destacados del programa acelerador de salud comunitaria." : "Watch the highlights from the community health accelerator program."}
       />

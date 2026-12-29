@@ -54,6 +54,8 @@ const domain = process.env.SHOPIFY_STORE_DOMAIN ? ensureStartsWith(process.env.S
 const endpoint = `${domain}${SHOPIFY_GRAPHQL_API_ENDPOINT}`
 const key = process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN!
 const HIDDEN_PRODUCT_TAG = "nextjs-frontend-hidden"
+// Collections of a retired brand that still exist in Shopify. The site never lists one, and its page is "not found".
+const RETIRED_COLLECTIONS = ["vemosvamos"]
 
 interface Connection<T> {
   edges: Array<{ node: T }>
@@ -157,7 +159,7 @@ const reshapeCart = (shopifyCart: any): Cart => {
 const reshapeCollection = (
   shopifyCollection: any
 ): Collection | undefined => {
-  if (!shopifyCollection) {
+  if (!shopifyCollection || RETIRED_COLLECTIONS.includes(shopifyCollection.handle)) {
     return undefined;
   }
 

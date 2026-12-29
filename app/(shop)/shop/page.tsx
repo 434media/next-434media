@@ -1,4 +1,5 @@
 import type { Metadata } from "next"
+import { RECORD_MEDIA } from "@/lib/work-media"
 import ShopClient from "./ShopClient"
 
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"
@@ -48,6 +49,9 @@ export const metadata: Metadata = {
   },
 }
 
+// The film is the one the Work page publishes for TXMX Boxing, so the two pages cannot drift to a file that is gone.
+const { detail, tile } = RECORD_MEDIA["txmx-boxing"]
+
 export default function ShopPage() {
-  return <ShopClient />
+  return <ShopClient film={detail?.mp4} still={tile?.wide} />
 }
