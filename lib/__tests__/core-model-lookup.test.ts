@@ -837,6 +837,7 @@ test("phone intake: a company opened by the contact's work email is private agai
   for (const [who, make] of [
     ["someone new", async () => {}],
     ["someone held as personal", async (s: MemoryStore) => void (await s.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "manual", consent: consentFromSource("manual", AT), relationship: "personal", visibility: "private", legacy_refs: [] }))],
+    ["someone already a business contact", async (s: MemoryStore) => void (await s.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] }))],
   ] as Array<[string, (s: MemoryStore) => Promise<void>]>) {
     for (const [decision, relationship] of [["save", "business"], ["promote", undefined]] as const) {
       const h = intake()
@@ -868,6 +869,27 @@ test("phone intake: a company opened by the contact's work email is private agai
       assert.equal(p.store.orgs.get(co.id)!.visibility, "private", `${label}, after Personal, undone`)
     }
   }
+})
+
+test("phone intake: after an Undo, a staff member's decision on a contact the CRM already had opens no company and records none", async () => {
+  const h = intake()
+  await h.store.createPerson({ name: "Lee Sample", emails: ["lee@quiet.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const quiet = await h.store.createOrganization({ name: "Quiet Example Co", domain: "quiet.test", roles: [], visibility: "private", legacy_refs: [] })
+  const first = await h.decide(waitingContact({ name: "Lee", email: "lee@quiet.test" }, "business"), "save", "business")
+  const again = await h.undo(first.activityId!)
+  await triageActivity(h.store, h.leads, { activity: again, decision: "save", actor: "staff@434media.com", relationship: "business" }, [])
+  assert.equal(h.store.orgs.get(quiet.id)!.visibility, "private")
+  assert.equal(h.store.triage.get(again.id)?.undo?.companies_opened, undefined)
+})
+
+test("phone intake: a company that was already open stays open through Undo, a second decision and a second Undo", async () => {
+  const h = intake()
+  await h.store.createPerson({ name: "Lee Sample", emails: ["lee@open.test"], phones: [], lifecycle_stage: "contact", roles: [], source: "web", consent: consentFromSource("web", AT), relationship: "business", visibility: "business", legacy_refs: [] })
+  const open = await h.store.createOrganization({ name: "Open Example Co", domain: "open.test", roles: [], visibility: "business", legacy_refs: [] })
+  const first = await h.decide(waitingContact({ name: "Lee", email: "lee@open.test" }, "business"), "save", "business")
+  const second = await h.decide(await h.undo(first.activityId!), "save", "business")
+  await h.undo(second.activityId!)
+  assert.equal(h.store.orgs.get(open.id)!.visibility, "business")
 })
 
 test("undo: a company an old inquiry opened by its website is private again; one that was open before stays open", async () => {

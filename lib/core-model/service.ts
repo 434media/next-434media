@@ -771,6 +771,11 @@ export async function triageActivity(
     if (phone && relationship === "business" && person.relationship === "personal") {
       person = await makeBusiness(person)
       company = await companyForPhoneContact(store, person, activity.contact, cohorts, onOpened)
+    } else if (phone && founder && relationship === "business" && activity.organization_id) {
+      // Someone the CRM already had as business, decided again after an undo: the undo closed the company this arrival had
+      // opened, so this decision opens that one again.
+      const org = await store.getOrganization(activity.organization_id)
+      if (org?.visibility === "private" && !isInLookup(org)) toOpen = [org.id]
     }
   }
   // A stored activity already links its Organization; one read from an old collection gets it matched or
