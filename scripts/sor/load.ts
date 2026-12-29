@@ -36,6 +36,7 @@ import { readFileSync, readdirSync, existsSync } from "node:fs"
 import { join, resolve, basename } from "node:path"
 import Ajv2020 from "ajv/dist/2020"
 import addFormats from "ajv-formats"
+import { unknownEnumCollections } from "./enum-collections"
 
 /** Seed file -> collection and schema. Order is the load order. */
 const TABLES = [
@@ -258,6 +259,9 @@ async function main() {
 
   // Enumerations: one collection each, document id from the value.
   const enums: Record<string, unknown[]> = read(join(SEED, "enums.json"))
+  for (const name of unknownEnumCollections(Object.keys(enums))) {
+    failures.push(`enums.json/${name}: not one of the lists in scripts/sor/enum-collections.ts`)
+  }
   for (const [name, values] of Object.entries(enums)) {
     const rows: Row[] = values.map((value, i) => ({
       key: enumKey(value),

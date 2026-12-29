@@ -1,9 +1,12 @@
 """Tests for lanes.py against this repository's own CODEOWNERS.
 Run from the repository root: python3 -I .github/scripts/test_lanes.py"""
 
+import base64
 import importlib.util
+import json
 import os
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
@@ -20,6 +23,12 @@ if WEBSITE:
         "components/Header.tsx": 3, "app/work/page.tsx": 3, "app/globals.css": 3,
         "lib/work-records.ts": 3, "public/logo.svg": 3,
         "lib/firestore-tasks.ts": 4, "package.json": 4, "scripts/foo.ts": 4, "app/api/health/route.ts": 4,
+        # Agent instructions at any depth, what the build and an install run, and the checks the required job runs.
+        "lib/CLAUDE.md": 1, "lib/.claude/settings.json": 1, "app/AGENTS.md": 1, ".mcp.json": 1, ".codex/config.toml": 1,
+        "tsconfig.json": 1, "postcss.config.mjs": 1, ".npmrc": 1, ".pnpmfile.cjs": 1, "pnpm-workspace.yaml": 1,
+        "patches/x.patch": 1, "scripts/sor/enum-collections.ts": 1, "scripts/sor/verify-types.ts": 1,
+        "scripts/verify-work-page.ts": 1, "lib/__tests__/row-approval.test.ts": 1,
+        "lib/__tests__/admin-signin-roster.test.ts": 1, "lib/__tests__/security-sweep-2026-10-29.test.ts": 1,
     }
 else:
     EXPECT = {
@@ -40,9 +49,9 @@ def review(login, state="APPROVED", commit=HEAD):
     return {"user": {"login": login}, "state": state, "commit_id": commit}
 
 
-def judge(paths, reviews=(), comments=(), tripwire=False, patches=None):
+def judge(paths, reviews=(), comments=(), tripwire=False, patches=None, last_change=""):
     files = [{"filename": p, "status": "modified", "patch": (patches or {}).get(p, "+// ok")} for p in paths]
-    return lanes.judge(files, RULES, list(reviews), list(comments), HEAD, FOUNDERS, "434-review[bot]", tripwire)
+    return lanes.judge(files, RULES, list(reviews), list(comments), HEAD, FOUNDERS, "434-review[bot]", tripwire, last_change)
 
 
 class LaneMap(unittest.TestCase):
@@ -80,12 +89,12 @@ class Verdict(unittest.TestCase):
 
     @unittest.skipUnless(WEBSITE, "lane 3 exists only in the website")
     def test_lane3(self):
-        seen = [{"user": {"login": "434mediamgr"}, "body": "/seen"}]
+        seen = [{"user": {"login": "434mediamgr"}, "body": "/seen", "created_at": "2026-12-20T10:00:00Z"}]
         self.assertFalse(judge(["components/Header.tsx"])[0])
         self.assertFalse(judge(["components/Header.tsx"], [review("434-review[bot]")])[0])
         self.assertTrue(judge(["components/Header.tsx"], [review("434-review[bot]")], seen)[0])
         self.assertTrue(judge(["components/Header.tsx"], [review("434mediamgr")], seen)[0])
-        not_founder = [{"user": {"login": "434-jesse"}, "body": "/seen"}]
+        not_founder = [{"user": {"login": "434-jesse"}, "body": "/seen", "created_at": "2026-12-20T10:00:00Z"}]
         self.assertFalse(judge(["components/Header.tsx"], [review("434-review[bot]")], not_founder)[0])
 
     def test_tripwire(self):
@@ -96,6 +105,149 @@ class Verdict(unittest.TestCase):
         self.assertTrue(judge([path], [review("434mediamgr")], tripwire=True, patches=bad)[0])
         self.assertTrue(judge([path], tripwire=True)[0])
         self.assertFalse(judge([path], tripwire=True, patches={path: None})[0])
+
+    def test_a_founder_who_asks_for_changes_is_waited_for_in_every_lane(self):
+        lane4 = [p for p, l in EXPECT.items() if l == 4][0]
+        asked = review("434mediamgr", "CHANGES_REQUESTED", "old")
+        self.assertFalse(judge([lane4], [asked])[0])
+        self.assertFalse(judge(["CLAUDE.md"], [review("434mediamgr"), asked])[0])
+        self.assertTrue(judge([lane4], [asked, review("434mediamgr")])[0])
+        self.assertTrue(judge([lane4], [asked, review("434mediamgr", "DISMISSED")])[0])
+        self.assertTrue(judge([lane4], [review("434-jesse", "CHANGES_REQUESTED")])[0])
+
+    @unittest.skipUnless(WEBSITE, "lane 3 exists only in the website")
+    def test_seen_counts_only_for_code_that_was_there_to_see(self):
+        seen = [{"user": {"login": "434mediamgr"}, "body": "/seen", "created_at": "2026-12-20T10:00:00Z"}]
+        ok = [review("434-review[bot]")]
+        def at(last_change):
+            return judge(["components/Header.tsx"], ok, seen, last_change=last_change)[0]
+        self.assertTrue(at("2026-12-20T09:59:59Z"))
+        self.assertFalse(at("2026-12-20T10:00:01Z"))
+        again = seen + [{"user": {"login": "434mediamgr"}, "body": "/seen", "created_at": "2026-12-20T11:00:00Z"}]
+        self.assertTrue(judge(["components/Header.tsx"], ok, again, last_change="2026-12-20T10:00:01Z")[0])
+
+    def test_last_change_skips_merges_of_main(self):
+        def commit(date, parents=1):
+            return {"parents": [{}] * parents, "commit": {"committer": {"date": date}}}
+        self.assertEqual(lanes.last_change([commit("2026-12-20T09:00:00Z"), commit("2026-12-20T12:00:00Z", 2)]), "2026-12-20T09:00:00Z")
+        self.assertEqual(lanes.last_change([commit("2026-12-20T09:00:00Z"), commit("2026-12-20T08:00:00Z")]), "2026-12-20T09:00:00Z")
+
+    def test_tripwire_waits_on_settings_outside_calls_and_run_commands(self):
+        path = "lib/new-thing.ts" if WEBSITE else "04 Build/new_thing.ts"
+        for line in ["const k = process.env.SECRET_KEY", "send(JSON.stringify(process.env))", "const e = process['env']",
+                     "const { env } = process", 'await fetch("https://example.com/x", { body })', "fetch(`https://example.com/${id}`)",
+                     'import { execSync } from "node:child_process"', "eval(body)", "new Function(body)()"]:
+            self.assertFalse(judge([path], tripwire=True, patches={path: "+" + line})[0], line)
+        for line in ["if (process.env.NODE_ENV === 'production') {}", "const u = process.env.NEXT_PUBLIC_SITE_URL",
+                     "const env = 'x'", 'await fetch("/api/admin/leads")', "const evaluate = 1"]:
+            self.assertTrue(judge([path], tripwire=True, patches={path: "+" + line})[0], line)
+        self.assertTrue(judge([path], tripwire=True, patches={path: "-const k = process.env.SECRET_KEY"})[0])
+        test = "lib/__tests__/new-thing.test.ts"
+        self.assertTrue(judge([test], tripwire=True, patches={test: "+process.env.VERCEL_ENV = 'preview'"})[0])
+        self.assertFalse(judge([test], tripwire=True, patches={test: "+import { Resend } from 'resend'"})[0])
+
+    @unittest.skipUnless(WEBSITE, "only the website has a lockfile")
+    def test_tripwire_waits_on_a_lockfile_that_points_somewhere_else(self):
+        for line in ["    resolution: {tarball: https://example.com/x.tgz}", "    resolution: {integrity: sha512-a, tarball: https://example.com/x.tgz}",
+                     "    resolution: {commit: abc, repo: git@example.com:x.git, type: git}", "    resolution: {directory: ../x, type: directory}",
+                     "        version: other-package@1.0.0", "      lodash: '@someone/lodash@4.18.1'", "        version: https://example.com/x"]:
+            self.assertFalse(judge(["pnpm-lock.yaml"], tripwire=True, patches={"pnpm-lock.yaml": "+" + line})[0], line)
+        for line in ["  parse5@8.1.1:", "    resolution: {integrity: sha512-abc==}", "        version: 8.1.1", "      parse5: 8.1.1",
+                     "        version: 7.0.1(react@19.1.0)", "    deprecated: See https://eslint.org/version-support for other options.",
+                     "    engines: {node: '>=18'}"]:
+            self.assertTrue(judge(["pnpm-lock.yaml"], tripwire=True, patches={"pnpm-lock.yaml": "+" + line})[0], line)
+
+
+class Packages(unittest.TestCase):
+    BEFORE = {"name": "x", "packageManager": "pnpm@10.4.1", "scripts": {"build": "next build"},
+              "dependencies": {"ai": "^7.0.1", "clsx": "2.1.1"}, "devDependencies": {"tsx": "^4.0.0"},
+              "pnpm": {"overrides": {"qs": ">=6.16.0 <7"}, "onlyBuiltDependencies": ["sharp"]}}
+
+    def after(self, **change):
+        return dict(json.loads(json.dumps(self.BEFORE)), **change)
+
+    def test_version_bumps_and_security_pins_do_not_wait(self):
+        for change in [{}, {"dependencies": {"ai": "^7.0.2", "clsx": "2.1.1"}}, {"dependencies": {"clsx": "2.1.1"}},
+                       {"devDependencies": {"tsx": "4"}},
+                       {"pnpm": {"overrides": {"qs": ">=6.16.1 <7", "parse5": ">=8.1.1 <9"}, "onlyBuiltDependencies": ["sharp"]}}]:
+            self.assertIsNone(lanes.package_change(self.BEFORE, self.after(**change)), change)
+
+    def test_everything_else_waits(self):
+        for change in [{"scripts": {"build": "node x.mjs && next build"}}, {"scripts": {"build": "next build", "postinstall": "x"}},
+                       {"dependencies": {"ai": "^7.0.1", "clsx": "2.1.1", "new-one": "1.0.0"}},
+                       {"devDependencies": {"tsx": "^4.0.0", "new-one": "1.0.0"}}, {"optionalDependencies": {"new-one": "1.0.0"}},
+                       {"dependencies": {"ai": "npm:other@1.0.0", "clsx": "2.1.1"}}, {"dependencies": {"ai": "github:x/y", "clsx": "2.1.1"}},
+                       {"dependencies": {"ai": "https://example.com/x.tgz", "clsx": "2.1.1"}}, {"packageManager": "pnpm@11.0.0"},
+                       {"pnpm": {"overrides": {"qs": "npm:other@1"}, "onlyBuiltDependencies": ["sharp"]}},
+                       {"pnpm": {"overrides": {"qs": ">=6.16.0 <7"}, "onlyBuiltDependencies": ["sharp", "other"]}}]:
+            self.assertIsNotNone(lanes.package_change(self.BEFORE, self.after(**change)), change)
+
+    @unittest.skipUnless(WEBSITE, "only the website has a package.json")
+    def test_a_waiting_package_change_waits_for_the_founder(self):
+        def verdict(waits, reviews=(), tripwire=True):
+            files = [{"filename": "package.json", "status": "modified", "patch": "+x", "waits": waits}]
+            return lanes.judge(files, RULES, list(reviews), [], HEAD, FOUNDERS, "434-review[bot]", tripwire)
+        self.assertTrue(verdict(None)[0])
+        self.assertFalse(verdict("a new package: new-one")[0])
+        self.assertIn("new-one", verdict("a new package: new-one")[1])
+        self.assertTrue(verdict("a new package: new-one", [review("434mediamgr")])[0])
+
+
+class WhichPullRequest(unittest.TestCase):
+    """main() with GitHub's answers scripted: the status is written only for a pull request to the default branch."""
+
+    def run_main(self, pulls, env, contents=None):
+        posted = []
+
+        def pull(number):
+            p = pulls[number]
+            return {"number": number, "state": p.get("state", "open"), "head": {"sha": HEAD},
+                    "base": {"ref": p["base"], "repo": {"default_branch": "main"}}}
+
+        def api(method, path, body=None):
+            if method == "POST":
+                posted.append((path, body["state"]))
+                return {}
+            if "/commits/%s/pulls" % HEAD in path:
+                return [pull(n) for n in pulls]
+            if "CODEOWNERS" in path:
+                return {"content": base64.b64encode(b"/CLAUDE.md @434media/founder\n").decode()}
+            if "/contents/package.json" in path:
+                if contents is None:
+                    raise lanes.urllib.error.URLError("no answer")
+                return {"content": base64.b64encode(json.dumps(contents["main" if "ref=main" in path else "head"]).encode()).decode()}
+            return pull(int(path.rsplit("/", 1)[1]))
+
+        def paged(path):
+            if path.endswith("/files"):
+                number = int(path.split("/")[-2])
+                return [{"filename": f, "status": "modified", "patch": "+x"} for f in pulls[number]["files"]]
+            return []
+
+        full = dict({"GITHUB_TOKEN": "x", "GITHUB_REPOSITORY": "434media/x", "TRIPWIRE": "1"}, **env)
+        with mock.patch.object(lanes, "api", api), mock.patch.object(lanes, "paged", paged), \
+                mock.patch.dict(os.environ, full, clear=True), mock.patch("builtins.print"):
+            self.assertEqual(lanes.main(), 0)
+        return posted
+
+    def test_a_pull_request_to_another_branch_never_writes_the_status(self):
+        self.assertEqual(self.run_main({7: {"base": "feature", "files": ["x.md"]}}, {"PR_NUMBER": "7"}), [])
+
+    def test_the_one_to_main_is_judged_when_two_share_a_commit(self):
+        pulls = {7: {"base": "feature", "files": ["x.md"]}, 8: {"base": "main", "files": ["CLAUDE.md"]}}
+        for env in ({"PR_NUMBER": "7", "HEAD_SHA": HEAD}, {"HEAD_SHA": HEAD}, {"PR_NUMBER": "8", "HEAD_SHA": HEAD}):
+            self.assertEqual([s for _, s in self.run_main(pulls, env)], ["failure"], env)
+
+    def test_a_closed_one_is_not_judged(self):
+        self.assertEqual(self.run_main({8: {"base": "main", "files": ["x.md"], "state": "closed"}}, {"HEAD_SHA": HEAD}), [])
+
+    def test_package_json_is_read_on_both_sides_and_an_unreadable_one_waits(self):
+        pulls = {8: {"base": "main", "files": ["package.json"]}}
+        before, bump = Packages.BEFORE, dict(Packages.BEFORE, devDependencies={"tsx": "^4.0.1"})
+        added = dict(Packages.BEFORE, devDependencies={"tsx": "^4.0.0", "new-one": "1.0.0"})
+        for after, state in ((bump, "success"), (added, "failure")):
+            self.assertEqual([s for _, s in self.run_main(pulls, {"PR_NUMBER": "8"}, {"main": before, "head": after})], [state])
+        self.assertEqual([s for _, s in self.run_main(pulls, {"PR_NUMBER": "8"})], ["failure"])
 
 
 if __name__ == "__main__":

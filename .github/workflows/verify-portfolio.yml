@@ -89,6 +89,8 @@ jobs:
       # repo is actually exposed to, someone editing a generated file by hand.
       # "Are the types current with the schemas" is checked where the schemas are.
       - run: tsx scripts/sor/verify-types.ts
+      # The record loader writes only the six dropdown lists it knows.
+      - run: tsx --test lib/__tests__/sor-enum-collections.test.ts
 
       # The visual system's source — logo artwork, the spec, the palette with
       # its provenance — is canonical in the private context repository, so CI
