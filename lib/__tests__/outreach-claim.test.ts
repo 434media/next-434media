@@ -16,6 +16,8 @@ import { join } from "node:path"
 import { createElement } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { OutreachSequencePanel } from "@/components/crm/OutreachSequencePanel"
+import { advanceSequence } from "@/lib/outreach-sequence"
+import type { Lead, OutreachSequence } from "@/types/crm-types"
 import {
   CLAIM_STALE_MS,
   decideClaim,
@@ -32,9 +34,7 @@ import {
   unansweredStep,
 } from "../outreach-claim"
 import { SendRefused, sendError } from "../send-refusal"
-import { advanceSequence } from "../outreach-sequence"
 import { stepGapMinutes } from "../outreach-step-gap"
-import type { Lead, OutreachSequence } from "@/types/crm-types"
 
 interface Seq extends ClaimableSequence {
   sent: number[]
