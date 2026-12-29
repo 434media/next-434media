@@ -121,6 +121,8 @@ jobs:
       # Stop all is read immediately before every outbound send; a failed consent read holds an unattended step;
       # Resend complaints and permanent bounces suppress; a partner list promotes only as cold (review 2026-12-09, H4/H5/H8/H9).
       - run: tsx --test lib/__tests__/sending-gates.test.ts
+      # Replies, bounces, complaints and unsaved enquiries.
+      - run: tsx --test lib/__tests__/reply-and-opt-out.test.ts
       # CHK-15, the send-path contract (review 2026-12-09): every Resend send site is classified; cold, marketing and
       # external senders read Stop all, consent fails closed, a broadcast records per batch, every result is inspected.
       - run: tsx --test lib/__tests__/send-path-contract.test.ts

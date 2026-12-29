@@ -387,6 +387,12 @@ test("outreach wall: a Lookup person is refused, an unreadable answer holds, any
     code: "in_lookup",
     why: "this person is in the Lookup; restore them to the CRM before writing to them",
   })
+  assert.deepEqual(await lookupWall("pat@home-example.test", reader({ id: "p4", relationship: "personal" })), {
+    kind: "refuse",
+    code: "personal_contact",
+    why: "this address is kept out of outreach; ask the founder",
+  })
+  assert.deepEqual(await lookupWall("jordan@northwind-example.test", reader({ id: "p2", relationship: "business" })), { kind: "send" })
   assert.deepEqual(await lookupWall("jordan@northwind-example.test", reader({ id: "p2" })), { kind: "send" })
   assert.deepEqual(await lookupWall("new@example.test", reader(null)), { kind: "send" })
   assert.deepEqual(await lookupWall("half@example.test", reader({ id: "p3", archived: { at: AT } })), { kind: "send" })
@@ -417,7 +423,7 @@ test("outreach wall: checked before every 1:1 send, at enrolment and before ever
   const stepWall = run.indexOf("await lookupWall(lead.email, wall)")
   assert.ok(stepWall > run.indexOf("jurisdictionStop(lead)"))
   assert.ok(stepWall < run.indexOf("await consentDecision(lead.email"), "before consent and before the send")
-  assert.match(run, /if \(lookup\.kind === "refuse"\) return stopSequence\(lead, seq, "in_lookup"\)/)
+  assert.match(run, /if \(lookup\.kind === "refuse"\) return stopSequence\(lead, seq, lookup\.code\)/)
   assert.match(run, /skipReason: "lookup_unreadable"/)
 })
 

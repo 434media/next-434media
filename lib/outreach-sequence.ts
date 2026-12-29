@@ -2,6 +2,7 @@ import crypto from "crypto"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
 import { isSuppressed } from "@/lib/firestore-suppression"
 import { assertSendsRunning, consentDecision, isSendsStopped, lookupWall, type LookupWallReaders } from "@/lib/outbound-gates"
+import { sequenceReplyAddress } from "@/lib/sequence-reply-address"
 import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
@@ -74,7 +75,7 @@ export function sequenceReplyTo(leadId: string, repEmail: string): string {
       "[outreach-sequence] SEQUENCE_INBOUND_DOMAIN is unset — reply-to falls back to the rep. Inbound replies will not reach /api/webhooks/resend-inbound and sequences will not auto-stop.",
     )
   }
-  return domain ? `reply+${leadId}@${domain}` : repEmail
+  return domain ? sequenceReplyAddress(leadId, domain) : repEmail
 }
 
 // Status-based stop — the rep moved the lead out of the active funnel. In
@@ -156,7 +157,7 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
   if (stop) return stopSequence(lead, seq, stop)
   // The Lookup wall (TSK-117): a person in the Lookup gets no step. An unreadable answer holds the step.
   const lookup = await lookupWall(lead.email, wall)
-  if (lookup.kind === "refuse") return stopSequence(lead, seq, "in_lookup")
+  if (lookup.kind === "refuse") return stopSequence(lead, seq, lookup.code)
   if (lookup.kind === "hold") {
     console.error(`[outreach-sequence] holding lead ${lead.id} step ${seq.next_step}: ${lookup.why}`)
     return { action: "skipped", step: seq.next_step, skipReason: "lookup_unreadable" }

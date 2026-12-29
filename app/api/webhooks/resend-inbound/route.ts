@@ -1,8 +1,9 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { Webhook } from "svix"
 import sanitizeHtml from "sanitize-html"
-import { getLeadById } from "@/lib/firestore-leads"
+import { getActiveSequenceLeads, getLeadById } from "@/lib/firestore-leads"
 import { markSequenceReplied } from "@/lib/outreach-sequence"
+import { leadIdFromRecipients, matchReplyLead } from "@/lib/sequence-reply-address"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { sequenceReplyMessage, type ReceivedEmail } from "@/lib/core-model/message-paths"
@@ -44,48 +45,6 @@ function recipientEmails(to: InboundTo): string[] {
   if (!to) return []
   const arr = Array.isArray(to) ? to : [to]
   return arr.map((r) => (typeof r === "string" ? r : r?.email || "")).filter(Boolean)
-}
-
-// Pull the leadId out of our own plus-address, or return null.
-//
-// Deliberately not a pattern match. The question is not "does this string
-// contain something shaped like reply+X@" — it is "is this recipient OUR
-// address, and if so what is the leadId". Both checks that decide it are
-// string equality: the local part must begin with exactly `reply+`, and the
-// domain must be exactly SEQUENCE_INBOUND_DOMAIN. Substring search is what
-// let `noreply+xyz@vendor.com` yield "xyz", and anchoring on a delimiter only
-// closed that one class — `reply+<id>@attacker.com` still matched, because
-// the domain was never checked at all, and a quoted bare address stopped
-// matching because `"` was not in the delimiter set.
-//
-// That mattered: mail reaching the receiving domain whose `to` also carried
-// `reply+<someLeadId>@anywhere.com` would stop that lead's sequence, mark it
-// engaged and forward content to the rep. The svix signature does not help —
-// the webhook is genuine, the header content is not ours.
-//
-// The one regex left is unwrapping a display name, which is a real pattern.
-function leadIdFromRecipients(rcpts: string[]): string | null {
-  const domain = process.env.SEQUENCE_INBOUND_DOMAIN?.trim().toLowerCase()
-  // No configured domain means nothing can be verified as ours. Matching on
-  // the prefix alone here would accept any sender's reply+ address.
-  if (!domain) return null
-
-  for (const r of rcpts) {
-    const angle = r.match(/<([^>]*)>/)
-    // A bare value may still be a comma/semicolon-separated list.
-    const candidates = angle ? [angle[1]] : r.split(/[,;]/)
-    for (const candidate of candidates) {
-      const addr = candidate.trim().replace(/^["']|["']$/g, "").toLowerCase()
-      const at = addr.lastIndexOf("@")
-      if (at < 0) continue
-      if (addr.slice(at + 1) !== domain) continue
-      const local = addr.slice(0, at)
-      if (!local.startsWith("reply+")) continue
-      const leadId = local.slice("reply+".length)
-      if (leadId) return leadId
-    }
-  }
-  return null
 }
 
 // HTML→text for replies that arrive HTML-only (no plain-text part). Uses
@@ -196,7 +155,7 @@ export async function POST(req: NextRequest) {
   }
 
   const rcpts = recipientEmails(event.data?.to)
-  const leadId = leadIdFromRecipients(rcpts)
+  const leadId = leadIdFromRecipients(rcpts, process.env.SEQUENCE_INBOUND_DOMAIN)
   if (!leadId) {
     console.warn(
       `[webhooks/resend-inbound] unmatched mail — no reply+<leadId> recipient. type=${event.type} recipients=${JSON.stringify(rcpts)}`,
@@ -205,7 +164,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const lead = await getLeadById(leadId)
+    const lead = await matchReplyLead(leadId, { byId: getLeadById, active: async () => (await getActiveSequenceLeads()).leads })
     if (!lead) {
       console.warn(
         `[webhooks/resend-inbound] unmatched mail — no lead for parsed id. leadId=${leadId} recipients=${JSON.stringify(rcpts)}`,

@@ -1049,6 +1049,8 @@ export type OutreachSequenceStopReason =
   | "jurisdiction"
   // The person was moved to the Lookup (TSK-117; lib/outbound-gates.ts lookupWall). Restore them to send again.
   | "in_lookup"
+  // The address belongs to a personal contact, who is never written to from here (lib/core-model/consent.ts canEmail).
+  | "personal_contact"
   | "manual"
   | "completed"
 
