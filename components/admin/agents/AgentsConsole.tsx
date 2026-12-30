@@ -304,7 +304,7 @@ export function AgentsConsole({ skills }: { skills?: React.ReactNode } = {}) {
       </main>
 
       {exam && (
-        <DetailDrawer open onClose={() => setExam(null)} title="Exam" subtitle={`${exam.model}: ${exam.pass} of ${exam.cases} cases pass${exam.state && exam.state !== "done" ? ` · ${EXAM_STATE[exam.state]}` : ""}`} width="xl">
+        <DetailDrawer inset open onClose={() => setExam(null)} title="Exam" subtitle={`${exam.model}: ${exam.pass} of ${exam.cases} cases pass${exam.state && exam.state !== "done" ? ` · ${EXAM_STATE[exam.state]}` : ""}`} width="xl">
           {exam.error && <p className="mb-3 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-800">{exam.error}</p>}
           <pre className="whitespace-pre-wrap font-mono text-[11px] leading-relaxed text-neutral-700">{exam.markdown || "No case finished yet."}</pre>
           {exam.outputs?.map((o) => (
