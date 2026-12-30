@@ -1,11 +1,13 @@
 "use client"
 
 import { AddToCart } from "../cart/add-to-cart"
+import Price from "../price"
 import { PolicyLinks } from "@/components/shop/PolicyLinks"
 import Prose from "../prose"
 import type { Product } from "../../../lib/shopify/types"
 import { VariantSelector } from "./variant-selector"
 import { motion } from "motion/react"
+import { displayPrice } from "./display-price"
 import { useProduct } from "./product-context"
 import { useEffect, useState } from "react"
 import { AlertCircle, ChevronDown, ChevronUp } from "lucide-react"
@@ -39,6 +41,17 @@ function QuantitySelector({ quantity, onQuantityChange }: QuantitySelectorProps)
           +
         </button>
       </div>
+    </div>
+  )
+}
+
+function ProductPrice({ product, className }: { product: Product; className: string }) {
+  const { state } = useProduct()
+  const { price, from } = displayPrice(product, state)
+  return (
+    <div className={`flex items-baseline gap-2 font-black tracking-wider text-white ${className}`}>
+      {from && <span className="text-sm uppercase">From</span>}
+      <Price amount={price.amount} currencyCode={price.currencyCode} />
     </div>
   )
 }
@@ -114,7 +127,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.4 }}
       >
-        {/* Product Title - Fixed at top */}
+        {/* Product title and price - fixed at top */}
         <div className="flex-shrink-0 mb-4 pb-3 border-b-2 border-white">
           <motion.h1
             className="text-xl lg:text-2xl xl:text-3xl font-black tracking-wider text-white uppercase leading-tight"
@@ -124,6 +137,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
           >
             {product.title}
           </motion.h1>
+          <ProductPrice product={product} className="mt-2 text-lg xl:text-xl" />
         </div>
 
         {/* Scrollable content area - takes remaining space */}
@@ -263,7 +277,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
       animate={{ opacity: 1, y: 0 }}
       transition={{ duration: 0.4 }}
     >
-      {/* Product Title Only - TXMX Style (Price Removed) */}
+      {/* Product title and price - TXMX style */}
       <div className="mb-6 pb-4 border-b-2 border-white">
         <motion.h1
           className="text-2xl type:text-3xl lg:text-4xl font-black tracking-wider text-white uppercase leading-tight"
@@ -273,6 +287,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
         >
           {product.title}
         </motion.h1>
+        <ProductPrice product={product} className="mt-2 text-xl" />
       </div>
 
       {/* Product Description - Mobile with Dropdown - MOVED UP */}
