@@ -6,6 +6,9 @@
  */
 import { afterEach, beforeEach, mock, test } from "node:test"
 import assert from "node:assert/strict"
+import { readFileSync } from "node:fs"
+import { join } from "node:path"
+import { displayPrice } from "../../components/shopify/product/display-price"
 
 // lib/shopify reads these when it loads, so they are set before the dynamic import below. Placeholders only.
 process.env.SHOPIFY_STORE_DOMAIN = "test-store.example"
@@ -91,4 +94,50 @@ test("an error status without product data is not taken for a missing product", 
   assert.equal(await getProduct("txmx-boxing-founders-tee"), undefined)
   assert.equal(errors.mock.callCount(), 1)
   assert.equal(errors.mock.calls[0].arguments[0], "Unexpected Shopify product response:")
+})
+
+// The price on the product page, before and after a size is chosen (TSK-95). Invented products only.
+const usd = (amount: string) => ({ amount, currencyCode: "USD" })
+
+function pricedProduct(sizes: Record<string, string>) {
+  const amounts = Object.values(sizes)
+  const sorted = [...amounts].sort((a, b) => Number(a) - Number(b))
+  return {
+    variants: Object.entries(sizes).map(([size, amount]) => ({
+      id: size,
+      title: size,
+      availableForSale: true,
+      selectedOptions: [
+        { name: "Color", value: "Black" },
+        { name: "Size", value: size },
+      ],
+      price: usd(amount),
+    })),
+    priceRange: { minVariantPrice: usd(sorted[0] ?? "7.0"), maxVariantPrice: usd(sorted[sorted.length - 1] ?? "7.0") },
+  }
+}
+
+test("one price for every size shows before a size is chosen, with no From", () => {
+  assert.deepEqual(displayPrice(pricedProduct({ S: "10.0", M: "10.0" }), {}), { price: usd("10.0"), from: false })
+})
+
+test("sizes with different prices show the lowest, marked From, until one is chosen", () => {
+  const tee = pricedProduct({ S: "10.0", M: "9.5", "2XL": "12.0" })
+  assert.deepEqual(displayPrice(tee, {}), { price: usd("9.5"), from: true })
+  assert.deepEqual(displayPrice(tee, { size: "2XL" }), { price: usd("12.0"), from: false })
+})
+
+test("other values in the address, and a size that does not exist, still give a price", () => {
+  const tee = pricedProduct({ S: "10.0", M: "10.0" })
+  assert.deepEqual(displayPrice(tee, { image: "2", variant: "123" }), { price: usd("10.0"), from: false })
+  assert.deepEqual(displayPrice(tee, { size: "9XL" }), { price: usd("10.0"), from: false })
+})
+
+test("a product with no variants falls back to its price range", () => {
+  assert.deepEqual(displayPrice(pricedProduct({}), {}), { price: usd("7.0"), from: false })
+})
+
+test("both layouts of the product page, desktop and phone, show the price", () => {
+  const page = readFileSync(join(process.cwd(), "components/shopify/product/product-description.tsx"), "utf8")
+  assert.equal(page.match(/<ProductPrice /g)?.length, 2)
 })
