@@ -49,9 +49,13 @@ function ProductPrice({ product, className }: { product: Product; className: str
   const { state } = useProduct()
   const { price, from } = displayPrice(product, state)
   return (
-    <div className={`flex items-baseline gap-2 font-black tracking-wider text-white ${className}`}>
-      {from && <span className="text-sm uppercase">From</span>}
-      <Price amount={price.amount} currencyCode={price.currencyCode} />
+    <div className="mt-2 flex items-baseline gap-2">
+      {from && <span className="text-sm font-black tracking-wider uppercase text-white">From</span>}
+      <Price
+        className={`font-black tracking-wider text-white ${className}`}
+        amount={price.amount}
+        currencyCode={price.currencyCode}
+      />
     </div>
   )
 }
@@ -137,7 +141,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
           >
             {product.title}
           </motion.h1>
-          <ProductPrice product={product} className="mt-2 text-lg xl:text-xl" />
+          <ProductPrice product={product} className="text-lg xl:text-xl" />
         </div>
 
         {/* Scrollable content area - takes remaining space */}
@@ -287,7 +291,7 @@ export function ProductDescription({ product, isDesktop = false }: ProductDescri
         >
           {product.title}
         </motion.h1>
-        <ProductPrice product={product} className="mt-2 text-xl" />
+        <ProductPrice product={product} className="text-xl" />
       </div>
 
       {/* Product Description - Mobile with Dropdown - MOVED UP */}
