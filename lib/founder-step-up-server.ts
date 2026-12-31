@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto"
 import { cookies } from "next/headers"
 import { CRM_COLLECTIONS } from "../types/crm-types"
-import { FOUNDER_EMAIL_ENV, founderDecision, founderEmails, founderSettingShape } from "./founder-guard"
+import { FOUNDER_EMAIL_ENV, founderDecision, founderEmails, founderSettingHasBadEntry, founderSettingShape } from "./founder-guard"
 import {
   STEP_UP_COOKIE,
   STEP_UP_REQUIRED,
@@ -175,6 +175,7 @@ export async function requireStepUpIfFounder(action: StepUpAction, where: string
   const who = ifFounder(session, founderEmails())
   if (who.kind === "pass") {
     if (who.why === "not_configured") console.error(`[founder-step-up] ${where}: ${FOUNDER_EMAIL_ENV} holds no address (${founderSettingShape()}); ${action} went ahead without asking anyone for Touch ID`)
+    else if (founderSettingHasBadEntry()) console.error(`[founder-step-up] ${where}: ${FOUNDER_EMAIL_ENV} holds an entry that is not an address (${founderSettingShape()}); if it is meant as the founder's, he is not asked for Touch ID`)
     return { ok: true }
   }
   if (who.kind === "refuse") {

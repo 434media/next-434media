@@ -175,7 +175,7 @@ stubModule(require.resolve("../firestore-team-members"), { activeMemberEmail: as
 
 const EXPIRES = new Date(Date.now() + 12 * 3600_000)
 /** A fresh start: the roster, the row and an empty log, with this person signed in (null: nobody). */
-function as(person: Person | null, o: { verified?: boolean; steppedUp?: boolean } = {}) {
+function as(person: Person | null, o: { verified?: boolean; steppedUp?: boolean | "expired" | "another session" } = {}) {
   tables.clear()
   jar.clear()
   stepUpStoreDown = false
@@ -191,7 +191,8 @@ function as(person: Person | null, o: { verified?: boolean; steppedUp?: boolean 
     if (o.steppedUp) {
       const token = newSecret()
       jar.set(STEP_UP_COOKIE, token)
-      table("founder_step_ups").set(stepUpRecordId(token), { email, session_key: sessionKey(email, EXPIRES), expires_at: new Date(Date.now() + 60_000).toISOString() })
+      const session = o.steppedUp === "another session" ? new Date(EXPIRES.getTime() - 3600_000) : EXPIRES
+      table("founder_step_ups").set(stepUpRecordId(token), { email, session_key: sessionKey(email, session), expires_at: new Date(Date.now() + (o.steppedUp === "expired" ? -1000 : 60_000)).toISOString() })
     }
   }
   log = []
@@ -314,6 +315,16 @@ test("with a live step-up the founder's action goes through", async () => {
   }
 })
 
+test("a step-up that has run out, or was made in another session, does not count: the founder is asked again and nothing is done", async () => {
+  for (const [name, c] of Object.entries(COVERED))
+    for (const steppedUp of ["expired", "another session"] as const) {
+      as("founder", { steppedUp })
+      const { out } = await quietly(async () => answer(await c.run()))
+      assert.deepEqual(out, { status: 403, body: { error: "Confirm with Touch ID first", stepUp: "required" } }, `${name}: ${steppedUp}`)
+      assert.deepEqual(log, [], `${name}: ${steppedUp}`)
+    }
+})
+
 test("a step-up store that cannot be read refuses the founder with 503, and nothing is done", async () => {
   for (const [name, c] of Object.entries(COVERED)) {
     as("founder", { steppedUp: true })
@@ -352,6 +363,24 @@ test("with no founder configured everyone passes, and the log names the setting 
           assert.doesNotMatch(errors[0], /@|not-an-address/)
         }
     }
+  } finally {
+    process.env.ADMIN_FOUNDER_EMAIL = saved
+  }
+})
+
+test("a setting that is partly wrong still asks the address it names, and logs the bad entry without its text", async () => {
+  const saved = process.env.ADMIN_FOUNDER_EMAIL
+  try {
+    process.env.ADMIN_FOUNDER_EMAIL = `${PEOPLE.founder.email}, second@broken`
+    const { run } = COVERED["send outreach"]
+    as("founder")
+    assert.equal((await quietly(async () => answer(await run()))).out.body.stepUp, "required")
+    as("owner")
+    const { out, errors } = await quietly(async () => answer(await run()))
+    assert.ok(out.status < 300, `${out.status} ${out.body.error}`)
+    assert.equal(errors.length, 1)
+    assert.match(errors[0], /ADMIN_FOUNDER_EMAIL holds an entry that is not an address \(2 entries, 1 valid\)/)
+    assert.doesNotMatch(errors[0], /@|broken/)
   } finally {
     process.env.ADMIN_FOUNDER_EMAIL = saved
   }

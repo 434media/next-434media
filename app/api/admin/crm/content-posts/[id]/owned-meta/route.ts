@@ -71,7 +71,8 @@ export async function POST(req:NextRequest,ctx:{params:Promise<{id:string}>}) {
   // Facebook recovery is the owners' alone (ADMIN_OWNER_EMAILS, lib/auth.ts), not every super admin.
   if(body.action==="recover-facebook" && !isOwnerEmail(auth.session.email)) return NextResponse.json({error:"Founder recovery required"},{status:403})
   // These two post to Instagram or Facebook, so the founder's own session confirms with Touch ID first; no one else is
-  // asked. The rest prepare, check or record and never wait.
+  // asked. The rest prepare, check, record, or clear a run that stopped, and never wait. Clearing one lets the cron finish
+  // a batch that was already approved and started.
   if(body.action==="execute" || body.action==="recover-facebook") {
     const step=await requireStepUpIfFounder("publish","POST /api/admin/crm/content-posts/[id]/owned-meta",auth.session)
     if("error" in step) return NextResponse.json({error:step.error,stepUp:step.stepUp},{status:step.status})

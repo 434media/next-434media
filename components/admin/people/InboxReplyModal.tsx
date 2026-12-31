@@ -104,7 +104,9 @@ export function InboxReplyModal({
   const [error, setError] = useState<string | null>(null)
   const bodyRef = useRef<HTMLTextAreaElement>(null)
 
-  // Reset form whenever the modal opens for a new submission.
+  // Reset form whenever the modal opens for a new submission. The parent passes a new object each time it draws, so this
+  // watches the id: a reply being typed, or waiting for Touch ID, is never replaced by the starter text.
+  const submissionId = submission?.id
   useEffect(() => {
     if (!open || !submission) return
     setSubject(defaultSubject(submission))
@@ -119,7 +121,8 @@ export function InboxReplyModal({
       el.setSelectionRange(el.value.length, el.value.length)
     })
     return () => cancelAnimationFrame(raf)
-  }, [open, submission])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- by id, as above
+  }, [open, submissionId])
 
   // Esc to close (when not sending — don't lose draft mid-send)
   useEffect(() => {
