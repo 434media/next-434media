@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { getContactFormById } from "@/lib/firestore-contact-forms"
 import { suppressionReason } from "@/lib/firestore-suppression"
 import { HARD_SUPPRESSIONS } from "@/lib/outbound-gates"
@@ -10,11 +11,12 @@ import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
 // POST /api/admin/contact-forms/[id]/reply
 // Body: { to, subject, body }
 //
-// A hand-written answer to a website inquiry, from "Write reply" on an arrival in the People Inbox (used when there is
-// no agent draft: the agent is off or stopped, or the founder answers himself). Resend sends from OUTREACH_FROM with
-// the sender's name; reply-to is the sender, so the answer comes back to them. The reply is recorded as a message,
-// then the arrival leaves the People Inbox exactly as after an approved draft (closeArrivalLive: saved as a contact).
-// The close never fails the request: the email has gone, and `closed: false` tells the page to say so.
+// A hand-written answer to a website inquiry, from "Write reply" on an arrival in the People Inbox. One inquiry gets one
+// reply: the agent's draft for it is set aside before this one goes (setAsideDraft), and this one is refused when the
+// agent's has gone, is going or may have gone. Resend sends from OUTREACH_FROM with the sender's name; reply-to is the
+// sender, so the answer comes back to them. The reply is recorded as a message, then the arrival leaves the People Inbox
+// exactly as after an approved draft (closeArrivalLive: saved as a contact). The close never fails the request: the
+// email has gone, and `closed: false` tells the page to say so.
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -34,6 +36,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  // The founder's own session confirms with Touch ID before a reply goes out; no one else is asked.
+  const step = await requireStepUpIfFounder("send", "POST /api/admin/contact-forms/[id]/reply", auth.session)
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const { id } = await ctx.params
 
   let body: Partial<ReplyBody>
@@ -86,6 +91,22 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   assertVerifiedSender(from)
   const replyTo = auth.session.email
 
+  // Set aside first, send second, so the agent's draft can never go in between. Only the founder sees drafts: these
+  // answers go to anyone who may send, so they never say whether there is one.
+  const { closeArrivalLive, setAsideDraft } = await import("@/lib/agent/review-server")
+  try {
+    const { askPersonOf } = await import("@/lib/ask/server")
+    if (!(await setAsideDraft(id, (await askPersonOf(auth.session)).person.actor ?? "system"))) {
+      return NextResponse.json(
+        { error: "Not sent: a reply to this inquiry has already gone, or may have. Reload the inbox; if the inquiry is still there, that reply needs checking first." },
+        { status: 409 },
+      )
+    }
+  } catch (err) {
+    console.error(`[POST /api/admin/contact-forms/${id}/reply] set aside failed:`, err)
+    return NextResponse.json({ error: "Not sent: the inquiry could not be checked. Try again shortly." }, { status: 503 })
+  }
+
   let emailId: string
   try {
     const { data, error } = await getResend().emails.send({
@@ -104,8 +125,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     emailId = data.id
   } catch (err) {
     console.error(`[POST /api/admin/contact-forms/${id}/reply] Resend error:`, err)
+    // The inquiry stays in the inbox and can be answered again; any draft stays set aside.
+    const why = err instanceof Error ? err.message : "the email service did not answer"
     return NextResponse.json(
-      { error: err instanceof Error ? err.message : "Failed to send reply" },
+      { error: `Your reply is not confirmed as sent (${why}). The inquiry is still in the inbox, so you can try again. Any agent draft for it will not be sent.` },
       { status: 502 },
     )
   }
@@ -115,7 +138,6 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     contactFormReplyMessage({ from, to, replyTo, subject, text: emailBody, messageId: emailId, at: new Date().toISOString(), sentBy: auth.session.email }),
   )
 
-  const { closeArrivalLive } = await import("@/lib/agent/review-server")
   const { viewerOf } = await import("@/lib/core-model/route-helpers")
   const closed = await closeArrivalLive({ arrival: { formId: id } }, auth.session.email, await viewerOf(auth.session))
 

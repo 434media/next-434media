@@ -78,7 +78,7 @@ What a person does here: Find people and organizations; Triage website arrivals;
 |---|---|---|
 | Find, create and edit people and organizations; triage website arrivals; Lookup and restore | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
 | Merge two people | delete | requireFullAdmin: full admins and super admins |
-| Reply to a contact form | send | requireSendCapable: full admins and super admins |
+| Reply to a contact form | send | requireSendCapable: full admins and super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder) |
 | The founder's personal contacts and the Google Contacts sync | founder | requireContactsOwner: the founder |
 | The Cleanup screen: plan, move and undo a run | founder | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 
@@ -92,7 +92,7 @@ What a person does here: Work the scored queue; Research a lead; Draft outreach;
 | Delete a lead | delete | ownsRecord (lib/admin-roles.ts): crm_only and interns only their own; full admins any |
 | Promote a partner-list member to a lead | create | hasFullAdmin, in the route |
 | Research a lead; generate a draft (model credits) | paid | requireFullAdmin: full admins and super admins |
-| Send outreach; start a sequence | send | requireSendCapable: full admins and super admins |
+| Send outreach; start or resume a sequence | send | requireSendCapable: full admins and super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder) |
 
 ### Opportunities
 
@@ -168,7 +168,7 @@ What a person does here: Approve, then schedule, then mark posts as posted.
 |---|---|---|
 | Read the calendar; create and edit posts | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
 | Approve, schedule, send back and mark posted | publish | requireContentRunner / canRunContent: the content permission |
-| Publish to an owned Meta page; connect Canva | publish | canSend and the content permission; Canva: super admin, production only |
+| Publish to an owned Meta page; connect Canva | publish | canSend and the content permission; the founder's own session also confirms with Touch ID (requireStepUpIfFounder); Canva: super admin, production only |
 | Generate and run the content pipeline | paid | requireSuperAdmin: super admins |
 
 ### Brands
@@ -178,7 +178,7 @@ What a person does here: Read a brand; Edit a draft profile; Share the brand boo
 | Action | Kind | Decided by |
 |---|---|---|
 | Read a brand and its shares | read | requireStaff: full admins and crm_only |
-| Share the brand book with a vendor | send | requireSendCapable: full admins and super admins |
+| Share the brand book with a vendor | send | requireSendCapable: full admins and super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder) |
 | Edit a draft profile; publish or restore a version | publish | requireSuperAdmin: super admins |
 
 ### Feed
@@ -240,7 +240,7 @@ What a person does here: Manage team members and roles; Set brand goals.
 | Action | Kind | Decided by |
 |---|---|---|
 | Read the team | read | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
-| Manage team members and roles | edit | requireSuperAdmin: super admins |
+| Manage team members and roles | edit | requireSuperAdmin: super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder), except to deactivate, sign out everywhere or edit a profile |
 | Read and set the brand goals | edit | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 
 ### Agents

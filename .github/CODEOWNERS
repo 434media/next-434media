@@ -79,6 +79,7 @@ AGENTS.md                                    @434media/founder
 /lib/__tests__/firebase-signin.test.ts       @434media/founder
 /lib/__tests__/founder-guard.test.ts         @434media/founder
 /lib/__tests__/founder-step-up.test.ts       @434media/founder
+/lib/__tests__/founder-touch-id-actions.test.ts @434media/founder
 /lib/__tests__/finance-routes-guarded.test.ts @434media/founder
 /lib/brand-share-open.ts                     @434media/founder
 /lib/brand-asset-store.ts                    @434media/founder
@@ -230,6 +231,14 @@ AGENTS.md                                    @434media/founder
 /lib/__tests__/core-model-cleanup.test.ts    @434media/founder
 /lib/__tests__/core-model-cleanup-add.test.ts @434media/founder
 /lib/__tests__/core-model-cleanup-batch.test.ts @434media/founder
+
+# Permanent deletes: code whose whole job is to delete records for good, or to decide when that may run. The lanes check
+# reads the diff for any other (.github/scripts/lanes.py).
+/app/api/admin/crm/tasks/delete-team/        @434media/founder
+/lib/team-tasks-delete.ts                    @434media/founder
+/lib/client-delete.ts                        @434media/founder
+/app/api/admin/email-signups/rollback-aimsatx-migration/ @434media/founder
+/scripts/remove-dc-program-sops.ts           @434media/founder
 
 # Money
 /lib/shopify/                                @434media/founder

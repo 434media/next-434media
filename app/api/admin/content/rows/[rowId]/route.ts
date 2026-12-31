@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 import { z } from "zod4"
 import { requireContentRunner } from "../../../content-pipeline/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { getContentPostsByCreateRow, updateContentPost, ownedMetaStore, decideOwnedMeta, approveHandPost, recordHandPost } from "@/lib/firestore-crm"
 import { MetaBlocked } from "@/lib/owned-meta-publisher"
 import { exportFileBase, isHandPosted, FORMAT_LABEL, type CreateFormat } from "@/lib/content-pipeline/create-table"
@@ -145,6 +146,13 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ rowId: str
   if (!ROW_ID.test(rowId) || !parsed.success) return refuse("Invalid request", 400)
   const body = parsed.data, email = auth.session.email.toLowerCase(), name = auth.session.name?.trim() || auth.session.email
   if (!production()) return refuse("Approving, publishing and changing designs happen on the live site only", 423)
+  // Publishing posts at once, so the founder's own session confirms with Touch ID first; no one else is asked. Approving
+  // posts nothing today. When scheduled publishing arrives (plan Step 5), approving will publish: "approve" joins this
+  // line then, and so does the other approval, crm/content-posts/[id]/decision.
+  if (body.action === "publish") {
+    const step = await requireStepUpIfFounder("publish", "POST /api/admin/content/rows/[rowId]", auth.session)
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
+  }
   try {
     const posts = await getContentPostsByCreateRow(rowId)
     if (!posts.length) return refuse("No posts for this row", 404)

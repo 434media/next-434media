@@ -379,7 +379,7 @@ export function DraftDrawer({ item, onClose, onDone, onEdited }: { item: DraftIt
             {when(item.sent.at)} · <span className="font-mono text-xs">{item.sent.messageId}</span>
           </Field>
         )}
-        {item.taskCancelled && <p className="text-xs text-red-700">This task was cancelled by a stop. It cannot be decided or sent.</p>}
+        {item.taskCancelled && <p className="text-xs text-red-700">This task was cancelled. It cannot be decided or sent.</p>}
       </div>
     </DetailDrawer>
   )

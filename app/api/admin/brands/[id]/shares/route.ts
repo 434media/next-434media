@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 import { z } from "zod4"
 import { requireSendCapable } from "@/lib/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { requireStaff } from "../../../content-pipeline/auth"
 import { BRAND_ID } from "@/lib/content-pipeline/profile-store"
 import { DAILY_SHARE_CAP, DEFAULT_SHARE_DAYS, MAX_SHARE_DAYS, chicagoDay, shareState } from "@/lib/brand-share"
@@ -49,11 +50,14 @@ const body = z.object({
  * POST /api/admin/brands/[id]/shares — share the brand's book with a vendor: the one send path for the button and the
  * send command (Step 4 items 4–5). 434 staff only. lib/brand-share-send.ts runs the checks (book, jurisdiction,
  * suppression, the daily cap, a repeat), records the share with the token's hash only, and mails the link through
- * Resend. A refusal says why and sends nothing. The token is never returned: it exists only in the email.
+ * Resend. A refusal says why and sends nothing. The token is never returned: it exists only in the email. The founder's
+ * own session confirms with Touch ID first; no one else is asked. Revoking a share never waits.
  */
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireSendCapable()
   if ("error" in auth) return NextResponse.json({ error: auth.error }, { status: auth.status })
+  const step = await requireStepUpIfFounder("send", "POST /api/admin/brands/[id]/shares", auth.session)
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const { id } = await ctx.params
   if (!BRAND_ID.test(id)) return NextResponse.json({ error: "Unknown brand" }, { status: 404 })
   const parsed = body.safeParse(await req.json().catch(() => null))

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { CheckCircle2, ChevronDown, ChevronRight, ExternalLink, ImageUp, Link2, Loader2, Maximize2, RefreshCw, Download, Send, Undo2, Upload } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { HelpTip } from "@/components/admin/HelpTip"
+import { withStepUp } from "@/components/admin/agents/step-up"
 import { DesignPreview } from "./DesignPreview"
 import { CanvaChoice } from "./CreateTable"
 import { isCanvaLink, mediaFromCanva, mediaFromFile, type MediaResult } from "./row-media"
@@ -94,7 +95,8 @@ export function RowApprovalDrawer({ rowId, open, onClose, onChanged, onOpenDetai
     if (!rowId || busy) return
     setBusy(label); setError(""); setProblems([])
     try {
-      const r = await fetch(`/api/admin/content/rows/${encodeURIComponent(rowId)}`, { method, credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+      // Only the founder's own session is asked for Touch ID, and only to publish (lib/founder-step-up.ts); the server decides.
+      const r = await withStepUp(() => fetch(`/api/admin/content/rows/${encodeURIComponent(rowId)}`, { method, credentials: "include", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }))
       const data = await r.json()
       if (data.variations) take(data)
       if (!r.ok) { setProblems(Array.isArray(data.problems) ? data.problems : []); throw new Error(data.error || "That didn't work") }
