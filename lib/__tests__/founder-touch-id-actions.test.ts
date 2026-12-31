@@ -106,7 +106,7 @@ stubModule(require.resolve("../outbound-gates"), {
 stubModule(require.resolve("../firestore-suppression"), { suppressionReason: async () => null })
 stubModule(require.resolve("../mailchimp-analytics"), { getMailchimpMemberProfile: async () => ({ audiences: [], lookupFailed: false }) })
 stubModule(require.resolve("../core-model/messages-server"), { recordMessage: async () => ({ recorded: true }) })
-stubModule(require.resolve("../agent/review-server"), es({ closeArrivalLive: async () => ({ closed: true }) }))
+stubModule(require.resolve("../agent/review-server"), es({ closeArrivalLive: async () => ({ closed: true }), setAsideDraft: async () => true }))
 stubModule(require.resolve("../core-model/route-helpers"), es({ viewerOf: async () => ({}) }))
 
 // A lead, with a sequence when a test gives it one.
