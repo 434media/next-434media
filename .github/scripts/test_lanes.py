@@ -158,6 +158,128 @@ class Verdict(unittest.TestCase):
             self.assertTrue(judge(["pnpm-lock.yaml"], tripwire=True, patches={"pnpm-lock.yaml": "+" + line})[0], line)
 
 
+class PermanentDeletes(unittest.TestCase):
+    """Contributor Standard section 10: code that deletes a record, a file or an account for good, or empties a store.
+    Each kind sits beside the lines that look like it and are not one."""
+    TS = "lib/new-thing.ts" if WEBSITE else "04 Build/new_thing.ts"
+    PY = "scripts/new_thing.py" if WEBSITE else "04 Build/new_thing.py"
+    SH = "scripts/new-thing.sh" if WEBSITE else "04 Build/new_thing.sh"
+
+    def verdict(self, path, patch):
+        return judge([path], tripwire=True, patches={path: patch})
+
+    def waits(self, path, *lines):
+        for line in lines:
+            passed, why = self.verdict(path, "@@ -1 +1 @@\n+" + line)
+            self.assertFalse(passed, line)
+            self.assertIn(path + ", a permanent delete", why)
+
+    def merges(self, path, *lines):
+        for line in lines:
+            self.assertTrue(self.verdict(path, "@@ -1 +1 @@\n+" + line)[0], line)
+
+    def test_a_record(self):
+        self.waits(self.TS, "await db.collection(COLLECTION).doc(id).delete()", "await ref.delete().catch(() => {})", "    .delete()",
+                   "await ref.delete({ lastUpdateTime: snap.updateTime })", "await db.doc(path).delete(precondition)")
+        self.merges(self.TS, "patch.published_at = FieldValue.delete()", "x = { y: admin.firestore.FieldValue.delete() }")
+
+    def test_records_in_a_batch_or_a_transaction(self):
+        self.waits(self.TS, "for (const doc of doomed) batch.delete(doc.ref)", "batch.delete(db.collection(COLLECTION).doc(id))",
+                   "tx.delete(oldClaim)", "transaction.delete(claim)", "t.delete(ref)", "bulkWriter.delete(", "w.delete(keyRef)",
+                   "await db.recursiveDelete(db.collection(COLLECTION))")
+        self.merges(self.TS, "next.delete(id)", "if (next.has(personId)) next.delete(personId)", "cache.delete(key)",
+                    "return () => { listeners.delete(l) }", "cache.delete(cache.keys().next().value as string)")
+
+    def test_a_function_or_a_method_named_for_it(self):
+        self.waits(self.TS, "await deleteLead(id)", "return deleteDocument(COLLECTION, id)", 'const n = await deleteAllTasksFromOwner("teams")',
+                   "await purgeSignups()", "await wipeCollection(name)")
+        self.merges(self.TS, "export async function deleteLead(id: string): Promise<void> {", "async function deleteOldEvents() {", "  deleteLead(id: string): Promise<void>",
+                    'throw new Error(await deleteErrorMessage(response, "Failed"))', "range.deleteContents()", "onDelete(id)",
+                    "setDeleteConfirmId(null)", "handleDelete(id)", "delete kept[k]", "  deleteLead,")
+
+    def test_an_account(self):
+        self.waits(self.TS, "await admin.auth().deleteUser(uid)", "await getAuth(app).deleteUsers(uids)", "await user.delete()")
+
+    def test_a_stored_file(self):
+        self.waits(self.TS, "await bucket.file(name).delete()", "await bucket.file(name).delete({ ignoreNotFound: true })",
+                   'await bucket.deleteFiles({ prefix: "x/" })', 'import { del } from "@vercel/blob"', "await del(url)",
+                   'const { del: drop } = await import("@vercel/blob")', "await drive.files.delete({ fileId })")
+        # Local scratch files are not a deletion (section 5).
+        self.merges(self.TS, 'import { put } from "@vercel/blob"', "await rm(dir, { recursive: true, force: true })", "unlinkSync(out)")
+
+    def test_search_params_headers_and_cookies_are_not_records(self):
+        self.waits(self.TS, "await cookieRef.delete()")
+        self.merges(self.TS, 'params.delete("search")', 'url.searchParams.delete("ref")', "newParams.delete(key)", 'headers.delete("cookie")',
+                    'request.headers.delete("x-user")', "cookieStore.delete(SESSION_COOKIE)", 'response.cookies.delete("oauth_state")',
+                    "(await cookies()).delete({ name: TOKEN_COOKIE, path: COOKIE_PATH })")
+
+    def test_an_outside_service(self):
+        self.waits(self.TS, 'await fetch(url, { method: "DELETE" })', "await fetch(`${API}/x`, { headers, method: 'DELETE' })",
+                   'await call(`/lists/${LIST}/segments/${id}`, { method: "DELETE" })', "await axios.delete(url)", "await stripeClient.files.delete(id)",
+                   "await post(`/lists/${LIST}/members/${hash}/actions/delete-permanent`)", 'await call("DELETE", path)',
+                   'fetch(url, { method: remove ? "DELETE" : "POST" })')
+        self.merges(self.TS, 'if (method === "DELETE") return', 'const WRITES = new Set(["POST", "DELETE"])', 'method: "POST",',
+                    'await call("GET", path)', 'call(method: "GET" | "DELETE", path: string)')
+
+    def test_a_call_to_this_sites_own_route_is_judged_at_the_route(self):
+        own = "@@ -1,3 +1,5 @@\n const id = row.id\n+const res = await fetch(\n+  `/api/admin/things?id=${id}`,\n+  { headers: h(x), method: \"DELETE\" })"
+        self.assertTrue(self.verdict(self.TS, own)[0])
+        self.assertFalse(self.verdict(self.TS, own.replace("`/api/", "`//example.com/"))[0])
+        self.assertFalse(self.verdict(self.TS, own.replace("fetch(", "outside("))[0])
+        # An own call before it does not cover the next one, and a call whose address is not in view counts.
+        self.assertFalse(self.verdict(self.TS, '@@ -1 +1,2 @@\n+await fetch("/api/x")\n+await fetch(url, { method: "DELETE" })')[0])
+        self.assertFalse(self.verdict(self.TS, '@@ -1,2 +1,2 @@\n+  method: "DELETE",')[0])
+
+    def test_a_delete_route_is_judged_by_what_it_calls(self):
+        archive = "@@ -1 +1,3 @@\n+export async function DELETE(request: Request) {\n+  await ref.update({ archived: true })\n+}"
+        self.assertTrue(self.verdict(self.TS, archive)[0])
+        self.assertFalse(self.verdict(self.TS, archive.replace("ref.update({ archived: true })", "ref.delete()"))[0])
+
+    def test_python(self):
+        self.waits(self.PY, "    doc_ref.delete()", "    store.delete(doc_id)", "    bucket.delete_blobs(blobs)", "    auth.delete_user(uid)",
+                   "    requests.delete(url)", "    req = Request(url, method='DELETE')", '    return self._call("DELETE", path)',
+                   "    db.recursive_delete(ref)")
+        self.merges(self.PY, "def delete_row(row_id):", "    del rec[name]", "    path.unlink()", "    shutil.rmtree(tmp)", "    # then fs.delete(did)",
+                    '    "delete_branch_on_merge": True,', "    a = np.delete(a, 0)")
+
+    def test_a_command_line_or_a_table(self):
+        self.waits(self.SH, "gcloud firestore databases delete --database=x", "gsutil -m rm -r gs://bucket/x", "curl -X DELETE \"$URL\"",
+                   "npx firebase firestore:delete --all-collections", 'psql -c "drop table leads"')
+        self.waits(self.PY, '    subprocess.run(["gcloud", "secrets", "delete", name])', '    cur.execute("DELETE FROM leads")')
+        self.waits(self.SH.replace(".sh", ".sql"), "TRUNCATE TABLE leads;", "delete from leads where id = 1;")
+        self.merges(self.SH, 'rm -rf "$TMP"', "gcloud firestore databases list | xargs rm", "# gcloud secrets delete x", "gcloud run deploy x")
+        self.merges(self.TS, 'throw new Error("Failed to delete from collection: " + name)')
+
+    def test_comments_tests_documents_and_removed_lines_do_not_count(self):
+        real = "await ref.delete()"
+        self.waits(self.TS, real, "/* gone */ " + real, "*/ " + real)
+        self.merges(self.TS, "// " + real, " * " + real, "/** " + real + " */", "  {/* " + real + " */}")
+        self.assertTrue(self.verdict(self.TS, "@@ -1 +1 @@\n-" + real)[0])
+        self.assertTrue(self.verdict(self.TS, "@@ -1,2 +1,2 @@\n " + real + "\n+const kept = 1")[0])
+        for path in ("lib/__tests__/new-thing.test.ts", "scripts/test_new_thing.py" if WEBSITE else "04 Build/tests/test_new_thing.py",
+                     "docs/new-thing.md" if WEBSITE else "05 Run Logs/new-thing.md"):
+            self.merges(path, real)
+        # A helper beside the tests can be imported by the site, so it is read like any other code.
+        self.waits("lib/__tests__/helpers/new-thing.ts", real)
+
+    def test_a_script_whose_change_github_leaves_out_waits(self):
+        self.assertFalse(judge([self.SH], tripwire=True, patches={self.SH: None})[0])
+        self.assertTrue(judge([self.SH], tripwire=True, patches={self.SH: "+echo ok"})[0])
+
+    def test_the_founders_approval_clears_it_and_the_switch_turns_it_off(self):
+        bad = {self.TS: "+await ref.delete()"}
+        self.assertFalse(judge([self.TS], tripwire=True, patches=bad)[0])
+        self.assertTrue(judge([self.TS], [review("434mediamgr")], tripwire=True, patches=bad)[0])
+        self.assertTrue(judge([self.TS], tripwire=False, patches=bad)[0])
+
+    @unittest.skipUnless(WEBSITE, "the website holds the code these paths name")
+    def test_code_whose_whole_job_is_a_permanent_delete_is_the_founders(self):
+        for path in ("app/api/admin/crm/tasks/delete-team/route.ts", "app/api/admin/email-signups/rollback-aimsatx-migration/route.ts",
+                     "lib/client-delete.ts", "lib/team-tasks-delete.ts", "scripts/remove-dc-program-sops.ts"):
+            self.assertTrue(os.path.exists(os.path.join(ROOT, path)), path)
+            self.assertEqual(lanes.lane_of(path, RULES)[0], 1, path)
+
+
 class Packages(unittest.TestCase):
     BEFORE = {"name": "x", "packageManager": "pnpm@10.4.1", "scripts": {"build": "next build"},
               "dependencies": {"ai": "^7.0.1", "clsx": "2.1.1"}, "devDependencies": {"tsx": "^4.0.0"},

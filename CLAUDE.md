@@ -33,8 +33,8 @@ register IMP-31, IMP-59). Every pull request merges by one of four lanes (master
 merge"; 434-context Contributor Standard §10), and takes the strictest lane of any file it changes:
 1. **Rule changes** (`CLAUDE.md`, `AGENTS.md`, `.claude/`, `docs/standards/`, `CODEOWNERS`): the
    founder approves.
-2. **Sensitive code**: sign-in and permissions, money, secrets, and anything that sends email or
-   posts. The founder approves, even when nobody sees it.
+2. **Sensitive code**: sign-in and permissions, money, permanent deletes, secrets, and anything that
+   sends email or posts. The founder approves, even when nobody sees it.
 3. **Code people see**: post the preview link; the founder sees it (`/seen`); the review agent and
    the checks approve.
 4. **Everything else**: merges once the checks pass.
