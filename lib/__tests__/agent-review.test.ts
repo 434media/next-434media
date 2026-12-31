@@ -453,7 +453,7 @@ stubModule(require.resolve("../auth"), {
   isCrmSuperAdmin: async () => false,
   canAccessSection: () => true,
 })
-stubModule(require.resolve("../founder-step-up-server"), { __esModule: true, requireFounderStepUp: async () => ({ ok: true }) })
+stubModule(require.resolve("../founder-step-up-server"), { __esModule: true, requireFounderStepUp: async () => ({ ok: true }), requireStepUpIfFounder: async () => ({ ok: true }) })
 stubModule(require.resolve("../resend"), {
   __esModule: true,
   RESEND_DOMAIN: "send.example.test",
