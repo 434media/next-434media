@@ -3,23 +3,26 @@
  *
  *  - `decideApproval`: the founder's approve or reject, on the hash he was shown, with a reason. In one transaction:
  *    the decision on the approval, a decision-memory record about the contact (`crm_decisions`), and the ledger entry.
+ *  - `setAsideDraft`: before a hand-written reply goes, so one inquiry never gets two replies.
  *  - `sendApproval`: the send, through lib/agent/send-email.ts (approval, expiry, consumed and hash checked; the kill
  *    switch read immediately before Resend; the sent text kept in full on the CRM).
  *  - `setControls`, `stopAgents`: the kill switch. A stop also cancels open tasks and sends in-flight ones to a person.
  *  - `readConsole`: everything the queue page shows, and To do's Today card (lib/agent/today.ts).
  *
- * Every caller is a founder-only route. Nothing here decides who may act: the route's guard does.
+ * Every caller is a founder-only route, except `setAsideDraft` and `closeArrivalLive`, which "Write reply" also calls.
+ * Nothing here decides who may act: the route's guard does.
  */
 import { savedDraftOf, type SavedDraftView } from "../connector-434/draft-view"
 import { randomUUID } from "node:crypto"
 import { CRM_COLLECTIONS } from "../../types/crm-types"
-import { decide, reviseDraft, ApprovalBlocked } from "../send-approval"
+import { approvalStatus, decide, reviseDraft, ApprovalBlocked } from "../send-approval"
+import { safeDocId } from "../core-model/firestore-util"
 import { buildDecision } from "../core-model/decisions"
 import { AGENT_CONTROLS_DOC, SKILL_MODES, parseControls, readAgentControls, type AgentControls, type SkillMode } from "./controls"
 import { AGENT_LEDGER_COLLECTION, AGENT_TASKS_COLLECTION, OPEN_STATES, planStop, type AgentTask, type LedgerEntry } from "./ledger"
-import { applyStop, firestoreAgentDb, step, type AgentDb } from "./ledger-server"
+import { applyStop, firestoreAgentDb, step, type AgentDb, type AgentTx } from "./ledger-server"
 import { SEND_APPROVALS_COLLECTION, sendApprovedEmail, type SendResult } from "./send-email"
-import { INTAKE_HOLDS_COLLECTION, INTAKE_SKILL, type IntakeHold } from "./intake"
+import { INTAKE_HOLDS_COLLECTION, INTAKE_SKILL, approvalIdFor, taskIdFor, type IntakeHold } from "./intake"
 import { DISMISSED_SENDERS_COLLECTION, senderDomain } from "./solicitation"
 import { DISMISS_REASON_CODE, REASON_CODES, WEEK_MS, arrivalActivityId, costSummary, groupReasons, handoffWaits, reviewItem, runSummary, sortQueue, type ReviewItem, type StoredApproval } from "./review"
 import { costSince, todayBrief } from "./today"
@@ -40,7 +43,23 @@ export interface DecideInput {
   reason: string
 }
 
-/** The decision, the decision-memory record and the ledger entry, together. */
+/**
+ * Whether the inquiry has left the inbox (answered, saved, made a lead or dismissed): the same three marks the inbox
+ * reads (lib/core-model/read.ts), read inside the decision's own transaction.
+ */
+async function inquiryClosed(tx: AgentTx, formId: string): Promise<boolean> {
+  const id = `contact_forms:${formId}`
+  if (await tx.getDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, safeDocId(id))) return true
+  const mark = await tx.getDoc<{ state?: string }>("submission_states", id)
+  if (mark?.state && mark.state !== "new") return true
+  return !!(await tx.getDoc<{ promotedLeadId?: string }>("contact_forms", formId))?.promotedLeadId
+}
+
+/**
+ * The decision, the decision-memory record and the ledger entry, together. An approval is refused once the website
+ * inquiry it answers was answered or closed; a draft with no website inquiry behind it skips that check. A rejection is
+ * never refused for it, so a leftover draft can always be cleared.
+ */
 export async function decideApproval(input: DecideInput, now = new Date().toISOString(), store: AgentDb = db()): Promise<StoredApproval> {
   const codes = (input.decision === "approved" ? REASON_CODES.approve : REASON_CODES.reject).map((r) => r.code as string)
   if (!codes.includes(input.reasonCode)) throw new ApprovalBlocked("Pick a reason from the list")
@@ -51,14 +70,19 @@ export async function decideApproval(input: DecideInput, now = new Date().toISOS
   const contactId = emailClaimId(normalizeEmail(first.payload.to[0] ?? ""))
   const decisionId = `dec-${input.approvalId}`
   let next!: StoredApproval
+  const formId = first.arrival?.formId
   await step(store, {
     taskId: first.taskId,
     at: now,
-    read: async (tx) => tx.getDoc<StoredApproval>(SEND_APPROVALS_COLLECTION, input.approvalId),
-    decide: (task, a) => {
+    read: async (tx) => ({
+      a: await tx.getDoc<StoredApproval>(SEND_APPROVALS_COLLECTION, input.approvalId),
+      closed: input.decision === "approved" && !!formId && (await inquiryClosed(tx, formId)),
+    }),
+    decide: (task, { a, closed }) => {
       if (!a) throw new ApprovalBlocked("No such draft")
       if (task.cancelled) throw new ApprovalBlocked("This task was cancelled; nothing can be decided on it")
       next = { ...a, ...decide(a, { decision: input.decision, by: "founder", at: now, shownHash: input.shownHash, reasonCode: input.reasonCode, reason: input.reason }) }
+      if (closed) throw new ApprovalBlocked("Not sent: this inquiry was already answered or closed. Reject the draft to clear it.")
       const memory = buildDecision({
         id: decisionId,
         subject: { kind: "contact", id: contactId },
@@ -110,6 +134,40 @@ export async function editDraft(input: { approvalId: string; shownHash: string; 
     },
   })
   return next
+}
+
+/**
+ * One inquiry, one reply: called before a hand-written reply is sent ("Write reply"). In one transaction, whatever the
+ * agent has for the same inquiry can no longer be approved or sent, and the ledger says why ("handle-myself") and who:
+ *  - a waiting draft is rejected;
+ *  - a draft approved but never sent, an expired one, or one still being written has its task cancelled.
+ * True: the hand-written reply may go (there was nothing, or it is set aside, and stays so if that reply then fails).
+ * False: the agent's reply has gone, is going, or may have gone, so nothing else may. Throws, with nothing changed, when
+ * the draft moved at the same moment; trying again reads it as it then is.
+ */
+export async function setAsideDraft(formId: string, actor: string, now = new Date().toISOString(), store: AgentDb = db()): Promise<boolean> {
+  const taskId = taskIdFor(formId)
+  const found = await store.run((tx) => tx.getTask(taskId))
+  const free = (t: AgentTask) => OPEN_STATES.includes(t.state) && t.state !== "sending"
+  if (!found) return true
+  if (!free(found)) return !["sending", "sent", "needs_reconciliation"].includes(found.state)
+  await step(store, {
+    taskId,
+    at: now,
+    read: (tx) => tx.getDoc<StoredApproval>(SEND_APPROVALS_COLLECTION, approvalIdFor(taskId)),
+    decide: (task, a) => {
+      if (!free(task)) throw new ApprovalBlocked("The draft moved while it was being set aside")
+      const reasonCode = "handle-myself"
+      if (!a || approvalStatus(a, now) !== "pending") return { fields: { kind: "cancelled", actor, ...(a ? { refs: { approval: a.id } } : {}), reasonCode }, to: "cancelled" }
+      const next = { ...a, ...decide(a, { decision: "rejected", by: actor, at: now, shownHash: a.hash, reasonCode, reason: "Set aside for a reply written by hand (Write reply)" }) }
+      return {
+        fields: { kind: "rejected", actor, refs: { approval: a.id }, hashes: { approval: a.hash }, reasonCode },
+        to: "rejected",
+        write: (tx) => tx.setDoc(SEND_APPROVALS_COLLECTION, a.id, next),
+      }
+    },
+  })
+  return true
 }
 
 /** What closing an arrival needs: its Activity as the inbox has it, and the triage. */

@@ -117,6 +117,8 @@ export interface SkillPin {
 export const AGENT_SKILLS_COLLECTION = "agent_skills"
 
 export const taskIdFor = (formId: string) => `intake-${formId.replace(/[^A-Za-z0-9_-]/g, "_")}`
+/** The one draft an intake task makes. */
+export const approvalIdFor = (taskId: string) => `ap-${taskId}`
 
 /** Whether a new arrival gets an intake run: `off`, never; `proof`, only from the test sink; `draft`, every one. */
 export function intakeEligible(controls: AgentControls, email: string): boolean {
@@ -368,7 +370,7 @@ export async function runIntake(taskId: string, deps: IntakeDeps): Promise<Intak
   if (!DAY.test(r.due)) return refuse("no-output", "The hand-off has no due date")
 
   // Step 4: the draft into the founder-review queue, with its routing and record, and the ledger entry, together.
-  const approvalId = `ap-${taskId}`
+  const approvalId = approvalIdFor(taskId)
   const approval = draftApproval({
     id: approvalId,
     path: "intake_reply",
