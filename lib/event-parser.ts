@@ -1,4 +1,4 @@
-import * as cheerio from "cheerio"
+import { DomUtils, parseDocument } from "htmlparser2"
 import type { ParsedEventData } from "../types/event-types"
 
 interface ParseResult {
@@ -171,7 +171,7 @@ export async function parseEventUrl(url: string): Promise<ParseResult> {
     const html = await response.text()
     console.log(`✅ Successfully fetched HTML (${html.length} characters)`)
 
-    const $ = cheerio.load(html)
+    const $ = loadPage(html)
 
     let result: ParsedEventData
 
@@ -215,6 +215,61 @@ export async function parseEventUrl(url: string): Promise<ParseResult> {
       success: false,
       error: error instanceof Error ? error.message : "Failed to parse event URL",
     }
+  }
+}
+
+type PageElement = ReturnType<typeof DomUtils.findAll>[number]
+type Page = ReturnType<typeof loadPage>
+
+// One step of a selector: an optional tag, then any of .class and [name="value"]
+const STEP_RE = /^([a-z][a-z0-9]*)?((?:\.[\w-]+|\[[\w:-]+="[^"\]]*"\])*)$/
+const CONDITION_RE = /\.([\w-]+)|\[([\w:-]+)="([^"\]]*)"\]/g
+
+function readStep(step: string): (element: PageElement) => boolean {
+  const match = STEP_RE.exec(step)
+  // A selector this reader does not know would otherwise match nothing and leave a field blank without a word
+  if (!match || !step) throw new Error(`Unsupported selector: ${step}`)
+  const [, tag, rest] = match
+  const conditions = [...rest.matchAll(CONDITION_RE)].map(([, className, name, value]) => (element: PageElement) =>
+    className
+      ? (element.attribs.class ?? "").split(/\s+/).includes(className)
+      : element.attribs[name] === value,
+  )
+  return (element) => (!tag || element.name === tag) && conditions.every((holds) => holds(element))
+}
+
+/**
+ * The few page lookups the readers below need: a tag, a class, an attribute, "inside" (a space) and "or" (a comma).
+ * Written on htmlparser2, which sanitize-html already brings, instead of cheerio, whose newest version still needs an
+ * outdated copy of domutils.
+ */
+function loadPage(html: string) {
+  const { children } = parseDocument(html)
+
+  return (selector: string) => {
+    const paths = selector.split(",").map((path) => path.trim().split(/\s+/).map(readStep))
+    const found = DomUtils.findAll(
+      (element) =>
+        paths.some((path) => {
+          if (!path[path.length - 1](element)) return false
+          let above = element.parent
+          for (let step = path.length - 2; step >= 0; step--) {
+            while (above && !("attribs" in above && path[step](above))) above = above.parent
+            if (!above) return false
+            above = above.parent
+          }
+          return true
+        }),
+      children,
+    )
+    const result = (elements: PageElement[]) => ({
+      first: () => result(elements.slice(0, 1)),
+      /** The text of every match, joined. */
+      text: () => DomUtils.textContent(elements),
+      texts: () => elements.map((element) => DomUtils.textContent(element)),
+      attr: (name: string): string | undefined => elements[0]?.attribs[name],
+    })
+    return result(found)
   }
 }
 
@@ -279,11 +334,11 @@ function readLocation(value: unknown): string {
 }
 
 /** What the page's structured data says about its event, read the same way for every platform. */
-function readStructuredEvent($: cheerio.CheerioAPI) {
+function readStructuredEvent($: Page) {
   let event: JsonObject | null = null
-  for (const element of $('script[type="application/ld+json"]').toArray()) {
+  for (const block of $('script[type="application/ld+json"]').texts()) {
     try {
-      event = firstEvent(JSON.parse($(element).html() || "null"))
+      event = firstEvent(JSON.parse(block || "null"))
     } catch (e) {
       console.warn("Failed to parse event JSON-LD:", e)
     }
@@ -303,7 +358,7 @@ function readStructuredEvent($: cheerio.CheerioAPI) {
   }
 }
 
-async function parseLumaEvent($: cheerio.CheerioAPI, url: string): Promise<ParsedEventData> {
+async function parseLumaEvent($: Page, url: string): Promise<ParsedEventData> {
   console.log("🔍 Parsing Lu.ma event...")
 
   // Lu.ma has excellent structured data and clean selectors
@@ -391,7 +446,7 @@ async function parseLumaEvent($: cheerio.CheerioAPI, url: string): Promise<Parse
   }
 }
 
-async function parseMeetupEvent($: cheerio.CheerioAPI, url: string): Promise<ParsedEventData> {
+async function parseMeetupEvent($: Page, url: string): Promise<ParsedEventData> {
   console.log("🔍 Parsing Meetup event...")
 
   // Multiple selectors for title (Meetup changes their structure frequently)
@@ -472,7 +527,7 @@ async function parseMeetupEvent($: cheerio.CheerioAPI, url: string): Promise<Par
   }
 }
 
-async function parseEventbriteEvent($: cheerio.CheerioAPI, url: string): Promise<ParsedEventData> {
+async function parseEventbriteEvent($: Page, url: string): Promise<ParsedEventData> {
   console.log("🔍 Parsing Eventbrite event...")
 
   const title =
