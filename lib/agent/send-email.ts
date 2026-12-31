@@ -2,9 +2,10 @@
  * Sends one approved email, through every control (434 build sequence V1 item 4, the proof slice): only an approved,
  * unexpired, unconsumed, hash-matched draft sends, and the kill switch is read immediately before the provider is called.
  *
- *  1. The kill switch and the path's send flag, read now. Off: nothing happens beyond a `kill_blocked` entry.
- *  2. The recipients, against the allow-list. In the proof slice the list is the provider's test sink only, so no person
- *     can receive anything; real recipients wait for V1 item 6 (the intake suite passing and the founder's unlock).
+ *  1. The kill switch, read now, and for an unattended send the path's send flag. Off: nothing happens beyond a
+ *     `kill_blocked` entry.
+ *  2. The recipients. An unattended send reaches only the provider's test sink. The founder's own click (`instructed`)
+ *     goes to the person the approved draft answers. A suppressed address is refused either way.
  *  3. Claim (one run only), then intent (from here the approval can never send again), each with its ledger entry.
  *  4. The kill switch again, immediately before the provider call. Stopped: the approval is spent, nothing went out.
  *  5. The provider call, with the intent id as its idempotency key. A failure or a lost answer is `outcome unknown`: a
@@ -12,7 +13,8 @@
  *  6. The receipt, the approval marked consumed, the sent text kept in full on the CRM (#300's message record, one
  *     Activity in `crm_activities`) and the `sent` entry, in one transaction.
  *
- * Nothing calls this yet: the founder-review queue (PR 3 of the proof slice) is its first caller.
+ * Its one caller is lib/agent/review-server.ts `sendApproval`, from three founder-only routes: To do's Approve and send,
+ * the send of a draft already approved, and Ask's Send card. All three are his click. No unattended sender exists.
  */
 import { CRM_COLLECTIONS } from "../../types/crm-types"
 import { addressOf, buildMessageRecord } from "../core-model/messages"
@@ -35,10 +37,10 @@ import { step, type AgentDb, type AgentTx } from "./ledger-server"
 export const SEND_APPROVALS_COLLECTION = CRM_COLLECTIONS.SEND_APPROVALS
 
 /**
- * Who may receive a send in the proof slice: Resend's test address, which accepts and reports delivery and reaches no
- * one (resend.com/docs/dashboard/emails/send-test-emails). The labelled form is the same test address ("All test
- * email addresses support labeling"), so a proof run can reject a second draft without the 72-hour duplicate guard
- * refusing it (2026-11-17). Widening this list beyond Resend's test address is V1 item 6, on the founder's word.
+ * Who an unattended send may reach; the founder's own click is not limited by it. Resend's test address, which accepts
+ * and reports delivery and reaches no one (resend.com/docs/dashboard/emails/send-test-emails). The labelled form is the
+ * same test address ("All test email addresses support labeling"), so a proof run can reject a second draft without the
+ * 72-hour duplicate guard refusing it (2026-11-17). Widening this list is V1 item 6, on the founder's word.
  */
 export const TEST_SINK_RECIPIENTS: readonly string[] = ["delivered@resend.dev", "delivered+reject@resend.dev"]
 

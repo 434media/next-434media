@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { getResend, OUTREACH_FROM, assertVerifiedSender } from "@/lib/resend"
 import {
   getLeadById,
@@ -51,6 +52,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  // The founder's own session confirms with Touch ID before an email goes out; no one else is asked.
+  const step = await requireStepUpIfFounder("send", "POST /api/admin/leads/[id]/send-outreach", auth.session)
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const { id } = await ctx.params
 
   let body: Partial<SendBody>

@@ -352,8 +352,8 @@ function ControlsBar({ data, busy, onControls, onPin, onExam }: { data: Console;
             </button>
           ))}
         </div>
-        <button disabled={busy} onClick={() => onControls({ intakeSends: !sends }, sends ? "Intake sends are off." : "Intake sends are on. Each still needs your approval.")} className={`rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 ${sends ? "bg-neutral-900 text-white" : "border border-neutral-200 text-neutral-700 hover:bg-neutral-50"}`}>
-          Sends {sends ? "on" : "off"}
+        <button disabled={busy} title="Unattended sends only: your own Approve and send is not affected. Stop all stops both." onClick={() => onControls({ intakeSends: !sends }, sends ? "Unattended sends are off. Your own Approve and send still works." : "Unattended sends are on. Each still needs your approval.")} className={`rounded-md px-2.5 py-1.5 text-xs font-medium disabled:opacity-40 ${sends ? "bg-neutral-900 text-white" : "border border-neutral-200 text-neutral-700 hover:bg-neutral-50"}`}>
+          Unattended sends {sends ? "on" : "off"}
         </button>
         <span className="text-[10px] uppercase tracking-[0.16em] font-mono text-neutral-400 ml-1">Drafts</span>
         <MonthMeter month={data.intakeMonth} title="Intake drafts' model spend this calendar month (UTC). At the limit no draft is made until the 1st." />
@@ -408,7 +408,7 @@ function AskBar({ data, busy, onControls, onPin, onExam }: { data: Console; busy
         >
           Ask {on ? "on" : "off"}
         </button>
-        <span className="text-xs text-neutral-500">Reads, triage and task edits with Undo; stage changes by Confirm; never sends or touches money.</span>
+        <span className="text-xs text-neutral-500">Reads, triage and task edits with Undo; stage changes by Confirm; a waiting draft goes only on your click; never touches money.</span>
         {data.askMonth && (
           <span className={`text-xs tabular-nums ${data.askMonth.spentUsd !== null && data.askMonth.spentUsd >= data.askMonth.capUsd ? "font-medium text-red-700" : "text-neutral-700"}`} title="Ask's model spend this calendar month (UTC). At the limit the panel stops until the 1st.">
             This month: {data.askMonth.spentUsd === null ? "unavailable" : `$${data.askMonth.spentUsd.toFixed(2)}`} of {dollars(data.askMonth.capUsd)}

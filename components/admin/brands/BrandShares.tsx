@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Ban, Loader2, Send } from "lucide-react"
+import { withStepUp } from "@/components/admin/agents/step-up"
 import { commandPrefill, dayCount } from "@/lib/brand-share-link"
 
 /**
@@ -69,7 +70,8 @@ export function BrandShares({ brandId, brand, versionId }: { brandId: string; br
     if (!window.confirm(`Send the ${brand} brand book (${versionId}) to ${form.email}? The link works for ${dayCount(days ?? data?.defaultDays ?? 14)}.`)) return
     setBusy("send"); setResult(null)
     try {
-      const r = await fetch(`/api/admin/brands/${encodeURIComponent(brandId)}/shares`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: form.name, email: form.email, country: form.country, ...(days ? { expiresDays: days } : {}), via }) })
+      // Only the founder's own session is asked for Touch ID (lib/founder-step-up.ts); the server decides.
+      const r = await withStepUp(() => fetch(`/api/admin/brands/${encodeURIComponent(brandId)}/shares`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: form.name, email: form.email, country: form.country, ...(days ? { expiresDays: days } : {}), via }) }))
       const d = await r.json()
       if (!r.ok) { setResult({ ok: false, message: d.error || "The share was not sent" }); return }
       setResult({ ok: true, message: `Sent to ${d.share.recipientEmail}. The link works until ${day(d.share.expiresAt)}.` })

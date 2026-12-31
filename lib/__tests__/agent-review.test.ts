@@ -1,7 +1,8 @@
 /**
  * Offline. The proof slice's PR 3: the founder-review queue and the console (lib/agent/review.ts), the decision with
  * its decision memory and ledger entry (lib/agent/review-server.ts decideApproval), and the founder guard on every new
- * route. The store is in memory; nothing is sent.
+ * route. One inquiry, one reply: "Write reply" sets the agent's draft aside before it sends (setAsideDraft), checked on
+ * the real route handler too. The store is in memory; nothing is sent.
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
@@ -9,15 +10,18 @@ import { readFileSync } from "node:fs"
 import { join } from "node:path"
 import { CRM_COLLECTIONS } from "../../types/crm-types"
 import { FLAG_SHORT, REVIEW_WAIT_LIMIT_MS, shortFlag, costSummary, groupReasons, handoffWaits, reviewItem, runSummary, sortQueue, type StoredApproval } from "../agent/review"
-import { DISMISS_DEFAULT_REASON, decideApproval, dismissSolicitation, type DismissDeps, type DismissedSender } from "../agent/review-server"
+import { DISMISS_DEFAULT_REASON, decideApproval, dismissSolicitation, setAsideDraft, type DismissDeps, type DismissedSender } from "../agent/review-server"
+import { approvalIdFor, taskIdFor } from "../agent/intake"
 import type { Activity } from "../../types/core-model"
 import { SEND_APPROVALS_COLLECTION, TEST_SINK_RECIPIENTS, sendApprovedEmail } from "../agent/send-email"
-import { createTask, step } from "../agent/ledger-server"
-import { buildEntry, newTask, verifyChain, type AgentTask, type LedgerEntry } from "../agent/ledger"
+import { applyStop, createTask, firestoreAgentDb, step, type AgentDb } from "../agent/ledger-server"
+import { buildEntry, newTask, planStop, verifyChain, type AgentTask, type LedgerEntry, type TaskState } from "../agent/ledger"
 import { parseControls } from "../agent/controls"
 import { decide, draftApproval, type SendApproval } from "../send-approval"
 import { QUEUES } from "../queue-age"
 import { MemoryAgentDb } from "./helpers/agent-db"
+import { installMemoryFirestore, type MemoryFirestore } from "./helpers/memory-firestore"
+import { stubModule } from "./helpers/stub-module"
 
 const NOW = "2026-11-14T12:00:00.000Z"
 const at = (ms = 0) => new Date(Date.parse(NOW) + ms).toISOString()
@@ -305,4 +309,279 @@ test("a dismissal is refused for another kind of arrival, a draft for a differen
   assert.equal(out.leftInbox, false)
   assert.equal(out.warnings.length, 2)
   assert.equal(calls.senders.length, 1, "the sender is still recorded")
+})
+
+// ── One inquiry, one reply ──────────────────────────────────────────────────────────────────────────────────────────
+const FORM = "form1"
+const TASK = taskIdFor(FORM)
+const DRAFT = approvalIdFor(TASK)
+const DRAFT_TEXT = "The agent's own words."
+const MEMBER = "member:tm-1"
+
+/** The intake task for FORM and, once it is written, its draft: made as lib/agent/intake.ts makes them, up to `state`. */
+async function intake(db: AgentDb, state: "queued" | "running" | "awaiting_review" | "approved", now = NOW) {
+  await createTask(db, newTask({ id: TASK, property: "434", objective: "intake-reply", workflow: "w", budgetUsd: 1, lineage: { event: `contact_forms:${FORM}` }, now }), "system", now)
+  if (state === "queued") return null
+  await step(db, { taskId: TASK, at: now, decide: () => ({ fields: { kind: "run_started", actor: "system" }, to: "running" }) })
+  if (state === "running") return null
+  const a: StoredApproval = {
+    ...draftApproval({ id: DRAFT, path: "intake_reply", taskId: TASK, payload: { from: "434 Media <hello@send.434media.com>", to: ["pat@example.com"], subject: "Re: your note", text: DRAFT_TEXT }, reviewReason: "First reply", now }),
+    routing: { outcome: "qualified" },
+    arrival: { formId: FORM, receivedAt: now },
+  }
+  await step(db, { taskId: TASK, at: now, decide: () => ({ fields: { kind: "draft_queued", actor: "system", refs: { approval: a.id }, hashes: { draft: a.hash } }, to: "awaiting_review", write: (tx) => tx.createDoc(SEND_APPROVALS_COLLECTION, a.id, a) }) })
+  if (state === "approved") await approve(db, a, now)
+  return a
+}
+const approve = (db: AgentDb, a: SendApproval, when = at(HOUR)) => decideApproval({ approvalId: a.id, decision: "approved", shownHash: a.hash, reasonCode: "as-drafted", reason: "Right as drafted" }, when, db)
+/** The founder's own click, with every control open: what would send if anything could. */
+function click(db: AgentDb, over: { dispatch?: () => Promise<{ messageId: string }>; runId?: string } = {}) {
+  const went: string[] = []
+  const run = () => sendApprovedEmail(DRAFT, { db, instructed: true, suppressed: async () => false, controls: async () => parseControls({ stopped: false }), dispatch: over.dispatch ?? (async (p) => (went.push(p.text), { messageId: "m1" })), now: () => at(2 * HOUR), runId: over.runId ?? "run-c", actor: "founder" })
+  return { went, run }
+}
+const stateOf = async (db: AgentDb) => (await db.run((tx) => tx.getTask(TASK)))!.state
+
+test("a hand-written reply sets a waiting draft aside: rejected, by whoever wrote it, and never approved or sent after", async () => {
+  const db = new MemoryAgentDb()
+  const a = (await intake(db, "awaiting_review"))!
+  assert.equal(await setAsideDraft(FORM, MEMBER, at(HOUR), db), true)
+  const stored = db.get<StoredApproval>(SEND_APPROVALS_COLLECTION, DRAFT)!
+  assert.deepEqual([stored.rejection?.by, stored.rejection?.reasonCode], [MEMBER, "handle-myself"])
+  // Not "pending" any more, so the founder's list shows the arrival again, with Write reply on it (waitingRows).
+  assert.equal(reviewItem(stored, at(HOUR), db.task(TASK)).status, "rejected")
+  const last = db.entries(TASK).at(-1)!
+  assert.deepEqual([last.kind, last.actor, last.reasonCode, last.refs?.approval, db.task(TASK)!.state], ["rejected", MEMBER, "handle-myself", DRAFT, "rejected"])
+  await assert.rejects(approve(db, a), /already has a decision/)
+  const c = click(db)
+  assert.equal((await c.run()).sent, false)
+  assert.deepEqual(c.went, [])
+  // Trying the reply again finds it already set aside and writes nothing more.
+  const entries = db.entries(TASK).length
+  assert.equal(await setAsideDraft(FORM, MEMBER, at(2 * HOUR), db), true)
+  assert.equal(db.entries(TASK).length, entries)
+  assert.deepEqual(verifyChain(db.entries(TASK)), { ok: true })
+})
+
+test("a draft approved but not sent, an expired one and one still being written are set aside too", async () => {
+  for (const state of ["approved", "awaiting_review", "running", "queued"] as const) {
+    const db = new MemoryAgentDb()
+    await intake(db, state)
+    // The waiting one is past its 72 hours here.
+    assert.equal(await setAsideDraft(FORM, "founder", at(state === "awaiting_review" ? 80 * HOUR : HOUR), db), true, state)
+    const last = db.entries(TASK).at(-1)!
+    assert.deepEqual([last.kind, last.actor, last.reasonCode, db.task(TASK)!.state, db.task(TASK)!.cancelled], ["cancelled", "founder", "handle-myself", "cancelled", true], state)
+    if (state === "approved") {
+      const c = click(db)
+      assert.equal((await c.run()).sent, false)
+      assert.deepEqual(c.went, [])
+    }
+    // The run that was writing it cannot put its draft in the queue afterwards.
+    if (state === "running") await assert.rejects(step(db, { taskId: TASK, at: at(2 * HOUR), decide: () => ({ fields: { kind: "draft_queued", actor: "system" }, to: "awaiting_review" }) }), /cannot move from cancelled/)
+  }
+})
+
+test("the hand-written reply is refused once the draft is being sent, was sent, or may have been; otherwise it may go", async () => {
+  const after = async (make: (db: MemoryAgentDb) => Promise<unknown>) => {
+    const db = new MemoryAgentDb()
+    await intake(db, "approved")
+    await make(db)
+    const before = db.entries(TASK).length
+    const answer = await setAsideDraft(FORM, MEMBER, at(3 * HOUR), db)
+    assert.equal(db.entries(TASK).length, before, "nothing is changed")
+    return [db.task(TASK)!.state, answer]
+  }
+  assert.deepEqual(await after((db) => click(db).run()), ["sent", false])
+  assert.deepEqual(await after((db) => click(db, { dispatch: async () => { throw new Error("timeout") } }).run()), ["needs_reconciliation", false])
+  // Claimed, with the provider not called yet.
+  assert.deepEqual(await after((db) => step(db, { taskId: TASK, at: at(2 * HOUR), decide: () => ({ fields: { kind: "send_claimed", actor: "founder" }, to: "sending" }) })), ["sending", false])
+  // A stop cancelled it, or stopped it before it went: nothing went, so the person can still be answered.
+  assert.deepEqual(await after((db) => applyStop(db, planStop([db.task(TASK)!]), "founder", () => at(2 * HOUR))), ["cancelled", true])
+  assert.deepEqual(await after((db) => step(db, { taskId: TASK, at: at(2 * HOUR), decide: () => ({ fields: { kind: "kill_blocked", actor: "founder" }, to: "failed" }) })), ["failed", true])
+  assert.equal(await setAsideDraft("no-draft", MEMBER, NOW, new MemoryAgentDb()), true, "an inquiry the agent never took up")
+})
+
+test("the draft's send and the hand-written reply at the same moment: only one of them may go", async () => {
+  for (const first of ["draft", "hand"] as const) {
+    const db = new MemoryAgentDb()
+    await intake(db, "approved")
+    const c = click(db)
+    const hand = () => setAsideDraft(FORM, MEMBER, at(2 * HOUR), db).catch(() => false)
+    const [sent, may] = first === "draft" ? await Promise.all([c.run(), hand()]) : await Promise.all([hand(), c.run()]).then(([h, s]) => [s, h] as const)
+    assert.notEqual(sent.sent, may, `${first} first: draft sent ${sent.sent}, hand-written allowed ${may}`)
+    assert.equal(c.went.length, sent.sent ? 1 : 0)
+  }
+})
+
+test("approving is refused once the inquiry was answered or closed; rejecting the leftover draft still works", async () => {
+  const marks: [string, string, object][] = [
+    [CRM_COLLECTIONS.ACTIVITY_TRIAGE, `contact_forms:${FORM}`, { decision: "save" }],
+    ["submission_states", `contact_forms:${FORM}`, { state: "replied" }],
+    ["contact_forms", FORM, { promotedLeadId: "lead-1" }],
+  ]
+  for (const [collection, id, data] of marks) {
+    const db = new MemoryAgentDb()
+    const a = (await intake(db, "awaiting_review"))!
+    db.col(collection).set(id, data)
+    await assert.rejects(approve(db, a), /already answered or closed/, collection)
+    assert.equal(db.task(TASK)!.state, "awaiting_review")
+    assert.equal(db.col(CRM_COLLECTIONS.DECISIONS).size, 0)
+    await decideApproval({ approvalId: DRAFT, decision: "rejected", shownHash: a.hash, reasonCode: "handle-myself", reason: "Answered already" }, at(HOUR), db)
+    assert.equal(db.task(TASK)!.state, "rejected")
+  }
+  const db = new MemoryAgentDb()
+  const a = (await intake(db, "awaiting_review"))!
+  db.col("submission_states").set(`contact_forms:${FORM}`, { state: "new" })
+  db.col("contact_forms").set(FORM, { email: "pat@example.com" })
+  assert.ok((await approve(db, a)).approval, "an open inquiry's draft is approved as before")
+})
+
+// The real "Write reply" and Ask Send card handlers, on an in-memory Firestore. Only the signed-in session, the founder's
+// Touch ID and Resend are stood in for.
+const firestore = installMemoryFirestore(require)
+const mail = { sent: [] as string[], fail: false }
+const MATE = { email: "mate@example.test", name: "Sam Mate", role: "full_admin", emailVerified: true }
+let session = MATE
+process.env.ADMIN_FOUNDER_EMAIL = "founder@example.test"
+// Stop all is read only in Production, and anywhere else is always on.
+process.env.VERCEL_ENV = "production"
+stubModule(require.resolve("../auth"), {
+  __esModule: true,
+  getSession: async () => session,
+  requireSendCapable: async () => ({ session }),
+  hasFullAdmin: async () => true,
+  isCrmSuperAdmin: async () => false,
+  canAccessSection: () => true,
+})
+stubModule(require.resolve("../founder-step-up-server"), { __esModule: true, requireFounderStepUp: async () => ({ ok: true }), requireStepUpIfFounder: async () => ({ ok: true }) })
+stubModule(require.resolve("../resend"), {
+  __esModule: true,
+  RESEND_DOMAIN: "send.example.test",
+  OUTREACH_FROM: "434 Media <hello@send.example.test>",
+  assertVerifiedSender: () => {},
+  getResend: () => ({ emails: { send: async (p: { text: string }) => (mail.fail ? { data: null, error: { message: "the service is down" } } : (mail.sent.push(p.text), { data: { id: `re_${mail.sent.length}` }, error: null })) } }),
+})
+
+/** An open inquiry from Pat and a teammate on the roster; `write` presses Send in Write reply. */
+async function inbox() {
+  const store = firestore.reset()
+  session = MATE
+  mail.sent = []
+  mail.fail = false
+  await store.collection("contact_forms").doc(FORM).set({ firstName: "Pat", lastName: "Doe", email: "pat@example.com", company: "", message: "Hello", source: "434Media", created_at: new Date().toISOString() })
+  await store.collection("crm_team_members").doc("tm-1").set({ email: MATE.email, isActive: true })
+  const { POST } = await import("../../app/api/admin/contact-forms/[id]/reply/route")
+  const write = async () => {
+    const res = await POST(new Request("https://admin.example.test/", { method: "POST", body: JSON.stringify({ to: "pat@example.com", subject: "Hello", body: "By hand." }) }) as never, { params: Promise.resolve({ id: FORM }) })
+    return { status: res.status, body: (await res.json()) as { error?: string; success?: boolean } }
+  }
+  return { store, db: firestoreAgentDb(), write }
+}
+const draftIn = (store: MemoryFirestore) => store.all(SEND_APPROVALS_COLLECTION).get(DRAFT) as unknown as StoredApproval
+/** What someone who cannot see drafts must never be shown. */
+const neutral = (body: object) => assert.ok(!JSON.stringify(body).includes(DRAFT_TEXT))
+
+test("Write reply sends once, and the agent's draft for the same inquiry can no longer be approved or sent", async () => {
+  const { store, db, write } = await inbox()
+  const a = (await intake(db, "awaiting_review", new Date().toISOString()))!
+  const r = await write()
+  assert.equal(r.status, 200, JSON.stringify(r.body))
+  neutral(r.body)
+  assert.equal(draftIn(store).rejection?.by, MEMBER)
+  await assert.rejects(approve(db, a, new Date().toISOString()), /ApprovalBlocked|already/)
+  const c = click(db)
+  assert.equal((await c.run()).sent, false)
+  assert.deepEqual([mail.sent, c.went], [["By hand."], []])
+})
+
+test("Write reply sends nothing when the agent's reply went, or may have, and does not say there was a draft", async () => {
+  for (const state of ["sending", "needs_reconciliation", "sent"] satisfies TaskState[]) {
+    const { db, write } = await inbox()
+    await intake(db, "approved", new Date().toISOString())
+    await step(db, { taskId: TASK, at: new Date().toISOString(), decide: () => ({ fields: { kind: "send_claimed", actor: "founder" }, to: "sending" }) })
+    if (state !== "sending") await step(db, { taskId: TASK, at: new Date().toISOString(), decide: () => ({ fields: { kind: "reconciled", actor: "founder" }, to: state }) })
+    const r = await write()
+    assert.equal(r.status, 409, state)
+    assert.match(r.body.error!, /^Not sent: a reply to this inquiry has already gone, or may have/)
+    assert.doesNotMatch(r.body.error!, /draft/i)
+    neutral(r.body)
+    assert.deepEqual(mail.sent, [])
+    assert.equal(await stateOf(db), state)
+  }
+})
+
+test("a hand-written reply that fails says so, leaves the draft unsendable, and can be tried again", async () => {
+  const { store, db, write } = await inbox()
+  await intake(db, "awaiting_review", new Date().toISOString())
+  mail.fail = true
+  const r = await write()
+  assert.equal(r.status, 502)
+  assert.match(r.body.error!, /not confirmed as sent \(the service is down\).*still in the inbox.*try again/)
+  neutral(r.body)
+  assert.equal(store.all(CRM_COLLECTIONS.ACTIVITY_TRIAGE).size, 0, "the inquiry is still open")
+  assert.equal((await click(db).run()).sent, false)
+  mail.fail = false
+  assert.equal((await write()).status, 200)
+  assert.deepEqual(mail.sent, ["By hand."])
+})
+
+test("Write reply sends nothing when the draft cannot be set aside", async () => {
+  const { store, db, write } = await inbox()
+  await intake(db, "awaiting_review", new Date().toISOString())
+  store.failAt = store.writes + 1
+  const r = await write()
+  assert.deepEqual([r.status, mail.sent], [503, []])
+  neutral(r.body)
+  assert.equal(await stateOf(db), "awaiting_review", "nothing half done")
+  assert.equal((await write()).status, 200, "and the next try works")
+})
+
+/** The founder's click on Ask's Send card for this draft, through the real route. */
+async function askSend(store: MemoryFirestore, db: AgentDb, a: SendApproval) {
+  session = { ...MATE, email: "founder@example.test", name: "The Founder" }
+  await store.collection("crm_meta").doc("agent_controls").set({ stopped: false, ask: true })
+  const now = new Date().toISOString()
+  await createTask(db, newTask({ id: "ask-t1", property: "434", objective: "ask", workflow: "w", budgetUsd: 1, lineage: { event: "ask:t1" }, requestedBy: "founder", now }), "founder", now)
+  const { POST } = await import("../../app/api/admin/ask/send/route")
+  const res = await POST(new Request("https://admin.example.test/", { method: "POST", body: JSON.stringify({ taskId: "ask-t1", approvalId: a.id, hash: a.hash }) }))
+  return { status: res.status, body: (await res.json()) as { error?: string; sent?: { sent: boolean } } }
+}
+
+test("Ask's Send card still sends as before: a draft with no website inquiry behind it, and one for an open inquiry", async () => {
+  // No website inquiry: the three marks that close one are never even looked at.
+  {
+    const { store, db } = await inbox()
+    const now = new Date().toISOString()
+    const a = draftApproval({ id: "ap-other", path: "intake_reply", taskId: "other", payload: { from: "434 Media <hello@send.example.test>", to: ["lee@example.com"], subject: "Hello", text: "Another draft." }, reviewReason: "First reply", now })
+    await createTask(db, newTask({ id: "other", property: "434", objective: "other", workflow: "w", budgetUsd: 1, lineage: { event: "other:1" }, now }), "system", now)
+    await step(db, { taskId: "other", at: now, decide: () => ({ fields: { kind: "run_started", actor: "system" }, to: "running" }) })
+    await step(db, { taskId: "other", at: now, decide: () => ({ fields: { kind: "draft_queued", actor: "system" }, to: "awaiting_review", write: (tx) => tx.createDoc(SEND_APPROVALS_COLLECTION, a.id, a) }) })
+    const looked: string[] = []
+    const collection = store.collection.bind(store)
+    store.collection = (path) => (looked.push(path), collection(path))
+    const r = await askSend(store, db, a)
+    assert.deepEqual([r.status, r.body.sent?.sent, mail.sent], [200, true, ["Another draft."]], JSON.stringify(r.body))
+    assert.deepEqual(looked.filter((c) => [CRM_COLLECTIONS.ACTIVITY_TRIAGE, "submission_states", "contact_forms"].includes(c)), [])
+  }
+  {
+    const { store, db } = await inbox()
+    const a = (await intake(db, "awaiting_review", new Date().toISOString()))!
+    const r = await askSend(store, db, a)
+    assert.deepEqual([r.status, r.body.sent?.sent, mail.sent, await stateOf(db)], [200, true, [DRAFT_TEXT], "sent"], JSON.stringify(r.body))
+  }
+})
+
+test("Ask's Send card sends nothing for a website inquiry already answered by hand", async () => {
+  const { store, db, write } = await inbox()
+  const a = (await intake(db, "awaiting_review", new Date().toISOString()))!
+  assert.equal((await write()).status, 200)
+  assert.equal((await askSend(store, db, a)).status, 409)
+  // And when the inquiry was closed some other way, with the draft still waiting.
+  const again = await inbox()
+  const b = (await intake(again.db, "awaiting_review", new Date().toISOString()))!
+  await again.store.collection("submission_states").doc(`contact_forms:${FORM}`).set({ state: "dismissed" })
+  const r = await askSend(again.store, again.db, b)
+  assert.equal(r.status, 409)
+  assert.match(r.body.error!, /already answered or closed/)
+  assert.deepEqual(mail.sent, [])
 })
