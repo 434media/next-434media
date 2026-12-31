@@ -326,6 +326,7 @@ AGENTS.md                                    @434media/founder
 /lib/team-member-email.ts                    @434media/founder
 /lib/firestore-team-members.ts               @434media/founder
 /lib/__tests__/roster-email.test.ts          @434media/founder
+/lib/__tests__/comment-notice.test.ts        @434media/founder
 /lib/promote-source.ts                       @434media/founder
 /lib/__tests__/sending-gates.test.ts         @434media/founder
 # Review 2026-12-09, Batch A: the send-path contract (CHK-15), the welcome claim and its pending-confirmation queue, the

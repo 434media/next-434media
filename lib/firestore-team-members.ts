@@ -1,7 +1,22 @@
 import { getDb } from "./firebase-admin"
 import type { RecordOwner } from "./admin-roles"
-import { memberEmailByName, membersNamed, rosterNameOf, type NamedMember } from "./team-member-email"
+import { memberEmailByName, membersNamed, normalizeTeamMemberEmail, rosterNameOf, type NamedMember } from "./team-member-email"
 import { CRM_COLLECTIONS } from "../types/crm-types"
+
+/** The active people on the live roster. Active unless switched off, as sign-in reads it (lib/auth.ts decideRosterSignIn). */
+async function activeMembers(): Promise<NamedMember[]> {
+  const snap = await getDb().collection(CRM_COLLECTIONS.TEAM_MEMBERS).get()
+  return snap.docs.map((d) => d.data() as NamedMember & { isActive?: unknown }).filter((m) => m.isActive !== false)
+}
+
+/**
+ * The addresses a staff notice may go to: one for each active person, on the workspace domain, in lower case. A record
+ * whose address is not exactly one address gives none. Throws when the roster cannot be read. Not cached.
+ */
+export async function activeMemberAddresses(): Promise<Set<string>> {
+  const addresses = (await activeMembers()).map((m) => normalizeTeamMemberEmail(m.email)).map((r) => ("email" in r ? r.email : ""))
+  return new Set(addresses.filter((a) => /^[^\s@,;<>"]+@[^\s@,;<>"]+$/.test(a)))
+}
 
 /**
  * The address of the active team member a display name means (a content post's `user`), from the live roster. Null when
@@ -11,9 +26,7 @@ import { CRM_COLLECTIONS } from "../types/crm-types"
 export async function activeMemberEmail(name: string | undefined): Promise<string | null> {
   if (!name?.trim()) return null
   try {
-    const snap = await getDb().collection(CRM_COLLECTIONS.TEAM_MEMBERS).get()
-    // Active unless switched off, as sign-in reads it (lib/auth.ts decideRosterSignIn).
-    const active = snap.docs.map((d) => d.data() as NamedMember & { isActive?: unknown }).filter((m) => m.isActive !== false)
+    const active = await activeMembers()
     const people = membersNamed(active, name).length
     // No name or address in the log.
     if (people > 1) console.warn(`[team-members] an assignee's name matches ${people} active people; no email used`)

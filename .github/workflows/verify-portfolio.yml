@@ -278,6 +278,9 @@ jobs:
       # name or an unreadable roster gives no address; no list of staff names and addresses is left in the code.
       # Reading the team list writes nothing; the owners' records are put back after a roster change instead.
       - run: tsx --test lib/__tests__/roster-email.test.ts
+      # The comment notice: each recipient is one active person on the roster, the author comes from the session, and the
+      # button opens the stored task or post.
+      - run: tsx --test lib/__tests__/comment-notice.test.ts
       # Facebook Page videos verify once processed, and a completed post keeps its publish time (2026-11-17).
       - run: tsx --test lib/__tests__/owned-meta-page-video.test.ts
       # A post marked late keeps the day it went out (2026-11-17).

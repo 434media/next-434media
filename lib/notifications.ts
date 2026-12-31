@@ -1,4 +1,5 @@
 import { getResend, DEFAULT_FROM } from './resend'
+import { activeMemberAddresses } from './firestore-team-members'
 import type { TaskComment } from '../types/crm-types'
 
 interface NotificationData {
@@ -6,6 +7,7 @@ interface NotificationData {
   taskTitle: string
   comment: TaskComment
   mentionedEmails: string[]
+  /** Built by the server from the stored record. Left out, the email has no button. */
   taskUrl?: string
   isContentPost?: boolean
 }
@@ -52,24 +54,31 @@ function sanitizeUrl(url: string): string {
 
 /**
  * Send email notification to mentioned users through Resend, from the same
- * verified sender as the site's other CRM mail (DEFAULT_FROM). Any recipient
+ * verified sender as the site's other CRM mail (DEFAULT_FROM). Recipients are
+ * active people on the team roster, each at their one address. Any recipient
  * whose send fails is logged as an error and gets the Firestore in-app
  * notification instead.
  */
 export async function sendCommentNotification(data: NotificationData): Promise<{ success: boolean; error?: string }> {
-  const { taskId, taskTitle, comment, mentionedEmails, taskUrl } = data
+  const { taskTitle, comment, mentionedEmails, taskUrl } = data
 
   if (!mentionedEmails.length) {
     return { success: true } // No one to notify
   }
 
-  // Filter to only 434media.com emails
-  const validRecipients = mentionedEmails.filter(email => 
-    email.endsWith('@434media.com')
-  )
+  // Keep only entries that are exactly an active team member's address. If the roster cannot be read, nothing is sent.
+  const requested = new Set(mentionedEmails.map(email => typeof email === 'string' ? email.trim().toLowerCase() : ''))
+  let validRecipients: string[]
+  try {
+    const active = await activeMemberAddresses()
+    validRecipients = [...requested].filter(email => active.has(email))
+  } catch (error) {
+    console.error('[Notifications] The team roster could not be read; nothing sent:', error)
+    return { success: false, error: 'The team roster could not be read' }
+  }
 
   if (!validRecipients.length) {
-    console.log('[Notifications] No valid 434media.com recipients to notify')
+    console.log('[Notifications] No active team members to notify')
     return { success: true }
   }
 
@@ -77,11 +86,9 @@ export async function sendCommentNotification(data: NotificationData): Promise<{
     const resend = getResend()
 
     // Create the email content
-    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || 'https://434media.com'
-    // Sanitize taskUrl to prevent SSRF/injection; fall back to safe constructed URL. The fallback opens the task's
-    // drawer on the Tasks page (?openTask=, app/admin/tasks/page.tsx); `/admin/opportunities?task=` was read by nothing.
-    const taskLink = taskUrl ? sanitizeUrl(taskUrl) : `${baseUrl}/admin/tasks?openTask=${encodeURIComponent(taskId)}`
-    
+    // Sanitize taskUrl to prevent SSRF/injection
+    const taskLink = taskUrl ? sanitizeUrl(taskUrl) : null
+
     // Escape user-controlled content to prevent HTML injection in email
     const safeTaskTitle = escapeHtml(taskTitle)
     const safeAuthorName = escapeHtml(comment.author_name)
@@ -111,12 +118,12 @@ export async function sendCommentNotification(data: NotificationData): Promise<{
       </p>
     </div>
     
-    <div style="margin-top: 20px;">
+    ${taskLink ? `<div style="margin-top: 20px;">
       <a href="${taskLink}" 
          style="display: inline-block; background-color: #1a1a1a; color: white; padding: 12px 24px; text-decoration: none; border-radius: 6px; font-weight: 500;">
         View Task
       </a>
-    </div>
+    </div>` : ''}
     
     <hr style="border: none; border-top: 1px solid #eee; margin: 30px 0;">
     
@@ -167,7 +174,7 @@ export async function sendCommentNotification(data: NotificationData): Promise<{
     
     // If Resend is unavailable, fall back to storing notification in Firestore
     // This allows the admin panel to show a notification badge
-    await storeNotificationInFirestore(data)
+    await storeNotificationInFirestore({ ...data, mentionedEmails: validRecipients })
     
     return { 
       success: false, 

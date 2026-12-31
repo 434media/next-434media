@@ -6,6 +6,11 @@ import {
   getUnreadNotifications, 
   markNotificationsAsRead 
 } from "@/lib/notifications"
+import { getContentPostById, getUnifiedTaskById } from "@/lib/firestore-crm"
+import { recordOwnerOf } from "@/lib/firestore-team-members"
+import { maySeeTask } from "@/lib/founder-rows"
+import { taskViewerOf } from "@/lib/founder-rows-server"
+import type { User } from "@/lib/session-cookie"
 
 // Check admin access
 async function requireAdmin() {
@@ -20,6 +25,27 @@ async function requireAdmin() {
   }
 
   return { session }
+}
+
+/**
+ * The link that opens the stored record a comment is on: a task's drawer (?openTask=, app/admin/tasks/page.tsx) or a
+ * content post's (?openContent=, app/admin/content/page.tsx). Undefined when there is no such record, or it is a task
+ * this person may not see (lib/founder-rows.ts).
+ */
+async function recordLink(id: unknown, isContentPost: boolean, session: User): Promise<string | undefined> {
+  try {
+    const baseUrl = process.env.NEXT_PUBLIC_BASE_URL || "https://434media.com"
+    if (isContentPost) {
+      const post = await getContentPostById(String(id))
+      return post ? `${baseUrl}/admin/content?openContent=${encodeURIComponent(post.id)}` : undefined
+    }
+    const task = await getUnifiedTaskById(String(id))
+    if (!task || !maySeeTask(task as unknown as Record<string, unknown>, await taskViewerOf(session))) return undefined
+    return `${baseUrl}/admin/tasks?openTask=${encodeURIComponent(task.id)}`
+  } catch (error) {
+    console.error("[POST /api/admin/crm/notifications] the record could not be read; no link:", error)
+    return undefined
+  }
 }
 
 // GET - Fetch unread notifications for the current user
@@ -90,13 +116,19 @@ export async function POST(request: NextRequest) {
       )
     }
 
+    // The author comes from the session: the name the roster gives the signed-in address, else the address itself.
+    // The link comes from the stored record. Neither is read from the request.
+    const { session } = authResult
+    const { rosterName } = await recordOwnerOf(session)
+    const isContentPost = Boolean(body.isContentPost)
+
     const result = await sendCommentNotification({
       taskId: body.taskId,
       taskTitle: body.taskTitle,
-      comment: body.comment,
+      comment: { ...body.comment, author_name: rosterName ?? session.email, author_email: session.email },
       mentionedEmails: body.mentionedEmails,
-      taskUrl: body.taskUrl,
-      isContentPost: body.isContentPost || false,
+      taskUrl: await recordLink(body.taskId, isContentPost, session),
+      isContentPost,
     })
 
     return NextResponse.json(result)
