@@ -14,15 +14,15 @@
  *
  * TSK-75(b), how each Resend sender stands against Stop all (V1 item 4):
  * - Cold 1:1 outreach, the outreach sequence, and broadcasts: refused while Stop all is on.
- * - External, 1:1 to someone outside 434: the brand-book share (review 2026-12-09) and the hand-written contact-form
- *   reply follow Stop all.
+ * - External, 1:1 to someone outside 434: the brand-book share follows Stop all (review 2026-12-09).
  * - Staff notices and cron alerts go only to 434's own team (task mentions, approvals, cron and watchdog alerts, digests,
  *   a lead's reply forwarded to its rep). They are allowed while Stop all is on: Stop all halts mail to the outside
  *   world, and these are how the team learns what is happening, the stop included. Still, each inspects its result.
  * - Operator: a command-line test send from a laptop, to the operator's own address.
- * - Exceptions, each with its own gate (named below and required to stay): the agent's approved sends
- *   (lib/agent/send-email.ts `sendAllowed`), the sign-up welcome (WELCOME_EMAIL_ENABLED, and only after a confirmed
- *   double opt-in), and the Lead with Ops call request (production only).
+ * - Exceptions, each with its own gate (named below and required to stay): the contact-form reply (approved for use
+ *   while Stop all is on, lib/outbound-gates.ts), the agent's approved sends (lib/agent/send-email.ts `sendAllowed`),
+ *   the sign-up welcome (WELCOME_EMAIL_ENABLED, and only after a confirmed double opt-in), and the Lead with Ops call
+ *   request (production only).
  *
  * Run: tsx --test lib/__tests__/send-path-contract.test.ts
  */
@@ -58,7 +58,6 @@ const SENDERS: Record<string, Sender> = {
     record: /await record\(/,
   },
   "lib/brand-share-deps.ts": { class: "external", why: "a brand-book share to a vendor outside 434" },
-  "app/api/admin/contact-forms/[id]/reply/route.ts": { class: "external", why: "the contact-form reply: a send-capable user answers someone who wrote in" },
   "app/api/webhooks/resend-inbound/route.ts": { class: "staff", why: "a lead's reply forwarded to the rep who sent the sequence" },
   "app/api/cron/outreach-sequence/route.ts": { class: "staff", why: "the outreach cron's run summary to the team" },
   "app/api/cron/content-exceptions/route.ts": { class: "staff", why: "content exceptions to their owners on the team" },
@@ -74,6 +73,10 @@ const SENDERS: Record<string, Sender> = {
 
 /** Outside the classes above on purpose, each with the call that must stay in place as its own gate. */
 const EXCEPTIONS: Record<string, { why: string; required: Array<[file: string, call: string]> }> = {
+  "app/api/admin/contact-forms/[id]/reply/route.ts": {
+    why: "the contact-form reply: approved for use while Stop all is on (lib/outbound-gates.ts); a send-capable user answers someone who wrote in",
+    required: [["app/api/admin/contact-forms/[id]/reply/route.ts", "requireSendCapable()"]],
+  },
   "lib/agent/review-server.ts": {
     why: "the agent's approved sends: Stop all, suppression and the per-path send flag through lib/agent/send-email.ts",
     required: [["lib/agent/review-server.ts", "sendApprovedEmail("], ["lib/agent/send-email.ts", "sendAllowed("]],

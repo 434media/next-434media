@@ -462,8 +462,6 @@ stubModule(require.resolve("../resend"), {
   getResend: () => ({ emails: { send: async (p: { text: string }) => (mail.fail ? { data: null, error: { message: "the service is down" } } : (mail.sent.push(p.text), { data: { id: `re_${mail.sent.length}` }, error: null })) } }),
 })
 
-const stopAll = (store: MemoryFirestore, stopped: unknown) => store.collection("crm_meta").doc("agent_controls").set({ stopped })
-
 /** An open inquiry from Pat and a teammate on the roster; `write` presses Send in Write reply. */
 async function inbox() {
   const store = firestore.reset()
@@ -472,7 +470,6 @@ async function inbox() {
   mail.fail = false
   await store.collection("contact_forms").doc(FORM).set({ firstName: "Pat", lastName: "Doe", email: "pat@example.com", company: "", message: "Hello", source: "434Media", created_at: new Date().toISOString() })
   await store.collection("crm_team_members").doc("tm-1").set({ email: MATE.email, isActive: true })
-  await stopAll(store, false)
   const { POST } = await import("../../app/api/admin/contact-forms/[id]/reply/route")
   const write = async () => {
     const res = await POST(new Request("https://admin.example.test/", { method: "POST", body: JSON.stringify({ to: "pat@example.com", subject: "Hello", body: "By hand." }) }) as never, { params: Promise.resolve({ id: FORM }) })
@@ -587,43 +584,4 @@ test("Ask's Send card sends nothing for a website inquiry already answered by ha
   assert.equal(r.status, 409)
   assert.match(r.body.error!, /already answered or closed/)
   assert.deepEqual(mail.sent, [])
-})
-
-test("Write reply sends nothing while Stop all is on or its switch cannot be read, and leaves the draft waiting", async () => {
-  const { store, db, write } = await inbox()
-  await intake(db, "awaiting_review", new Date().toISOString())
-  const refused = async (why: string) => {
-    const r = await write()
-    assert.deepEqual([r.status, mail.sent, await stateOf(db)], [409, [], "awaiting_review"], why)
-    assert.match(r.body.error!, /^Not sent: Stop all is on/)
-  }
-  await stopAll(store, true)
-  await refused("Stop all on")
-  await stopAll(store, "off")
-  await refused("a value that is not the switch")
-  await stopAll(store, false)
-  const collection = store.collection.bind(store)
-  store.collection = (path) => {
-    if (path === "crm_meta") throw new Error("the read failed")
-    return collection(path)
-  }
-  await refused("a failed read")
-  store.collection = collection
-  assert.equal((await write()).status, 200, "and it sends once Stop all is off")
-})
-
-test("Stop all pressed after the draft was set aside still stops the hand-written reply", async () => {
-  const { store, db, write } = await inbox()
-  await intake(db, "awaiting_review", new Date().toISOString())
-  // The stop lands with the write that sets the draft aside: after the first read of the switch, before the send.
-  const commit = store.commit.bind(store)
-  store.commit = (writes) => {
-    store.commit = commit
-    commit(writes)
-    commit([{ kind: "set", path: "crm_meta/agent_controls", data: { stopped: true } }])
-  }
-  const r = await write()
-  assert.deepEqual([r.status, mail.sent, await stateOf(db)], [409, [], "rejected"])
-  await stopAll(store, false)
-  assert.equal((await write()).status, 200, "the inquiry can still be answered")
 })
