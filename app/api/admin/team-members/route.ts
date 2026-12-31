@@ -10,6 +10,8 @@ import {
 } from "@/lib/auth"
 import type { SquadKey } from "@/components/crm/types"
 import { normalizeTeamMemberEmail } from "@/lib/team-member-email"
+import { teamEditNeedsStepUp } from "@/lib/founder-step-up"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 
 const TEAM_MEMBERS_COLLECTION = "crm_team_members"
 const VALID_ROLES = ["crm_super_admin", "full_admin", "crm_only", "intern"]
@@ -135,6 +137,10 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status })
     }
 
+    // The founder's own session confirms with Touch ID before admin access changes; another super admin is asked nothing.
+    const step = await requireStepUpIfFounder("team-access", "POST /api/admin/team-members", authResult.session)
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
+
     const body = await request.json()
     const { name, email, role } = body as { name?: string; email?: string; role?: AdminRole }
 
@@ -200,6 +206,9 @@ export async function DELETE(request: Request) {
       return NextResponse.json({ error: authResult.error }, { status: authResult.status })
     }
 
+    const step = await requireStepUpIfFounder("team-access", "DELETE /api/admin/team-members", authResult.session)
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
+
     const { searchParams } = new URL(request.url)
     const id = searchParams.get("id")
     if (!id) {
@@ -244,6 +253,7 @@ export async function DELETE(request: Request) {
 // `{ id, signOutEverywhere: true }` ends every session the member has open now, on every device (security log ADM-3):
 // it stamps `sessions_valid_after`, which getSession checks on its roster re-check. The member stays on the roster
 // and can sign in again. Applies on this server instance at once and on the others within a minute.
+// It returns before any other field is read into the update, so a role sent with it is never applied.
 export async function PATCH(request: Request) {
   try {
     const authResult = await requireSuperAdmin()
@@ -270,6 +280,13 @@ export async function PATCH(request: Request) {
         { success: false, error: "Member ID is required" },
         { status: 400 },
       )
+    }
+
+    // A role, an address or a reactivation: the founder's own session confirms with Touch ID. Sign out everywhere, a
+    // deactivation and a profile edit never wait (teamEditNeedsStepUp).
+    if (teamEditNeedsStepUp({ signOutEverywhere, role, email, isActive })) {
+      const step = await requireStepUpIfFounder("team-access", "PATCH /api/admin/team-members", authResult.session)
+      if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
     }
 
     const db = getDb()

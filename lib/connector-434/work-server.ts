@@ -4,7 +4,8 @@
  * Each write is one transaction (lib/agent/ledger-server.ts `AgentDb.run`): the CRM write, its ledger task and the
  * task's entries commit together, or nothing does.
  *  - create_task: `task_created`, `run_started`, `edit_applied` (refs.record = the CRM task, reason `task-created`),
- *    then `done`. The task's short reference is taken from its counter in the same transaction.
+ *    then `done`. The task's short reference is taken from its counter in the same transaction, which also counts the
+ *    hour's writes and looks for an open task with the same source_key, so two calls at once cannot both pass (TSK-83).
  *  - save_draft: `task_created`, `run_started`, `draft_queued` (refs.record = the CRM task, hashes.draft), then `done`.
  *  - log_sent_email: the message is stored in full first (lib/core-model/messages-server.ts, one record linked to the
  *    Person, write-once by its Gmail id), then the task is completed with `task_created`, `run_started`, `sent`
@@ -195,6 +196,22 @@ export async function gate(deps: WorkDeps, caller: WorkCaller, skillVersion: str
 /** One document every counted write touches in its counting transaction, so two at once are counted one after the other. */
 const COUNT_GUARD = "connector_contact_writes"
 
+/**
+ * This hour's ledger tasks, read inside a transaction and refused at the hourly limit. Every transaction that counts
+ * reads COUNT_GUARD here and writes it with its own writes (`markCounted`), so one that commits in between makes this
+ * one count again.
+ */
+async function countHour(deps: WorkDeps, caller: WorkCaller, tx: AgentTx, now: string): Promise<RecentTask[]> {
+  await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
+  const recent = await deps.recentTasks(hourBefore(now))
+  if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
+  return recent
+}
+
+/** The other half of `countHour`: the guard's write, made with the transaction's other writes. */
+const markCounted = (tx: AgentTx, taskId: string, now: string) =>
+  tx.mergeDoc(REF_COUNTER_COLLECTION, COUNT_GUARD, { last: taskId, updated_at: now })
+
 export interface CountedWrite<T> {
   /** Names the ledger task's id and the log lines: "contact" or "deal". */
   noun: string
@@ -214,9 +231,8 @@ export interface CountedWrite<T> {
 
 /**
  * One write through a CRM service, with its ledger: the contact tools and the deal tools. The task is recorded first,
- * `running`, in a transaction that counts this hour's ledger tasks: every such transaction reads and writes COUNT_GUARD,
- * so one that commits in between makes this one count again. It is then closed as `done` or `failed`. `closed` false: the
- * write is made, and its closing entry, with any `history`, is not.
+ * `running`, in a transaction that counts this hour's ledger tasks (`countHour`). It is then closed as `done` or
+ * `failed`. `closed` false: the write is made, and its closing entry, with any `history`, is not.
  */
 export async function countedWrite<T extends { id: string }>(deps: WorkDeps, caller: WorkCaller, w: CountedWrite<T>): Promise<{ out: T; closed: boolean }> {
   const now = deps.now()
@@ -226,16 +242,14 @@ export async function countedWrite<T extends { id: string }>(deps: WorkDeps, cal
     // The switch once more: the reads before this took seconds, and a task that does not exist yet cannot be cancelled.
     const off = workAllowed(await deps.controls())
     if (off) throw off
-    await tx.getDoc(REF_COUNTER_COLLECTION, COUNT_GUARD)
-    const recent = await deps.recentTasks(hourBefore(now))
-    if (writesInLastHour(recent, caller.actor, now) >= WRITES_PER_HOUR) throw writeLimit()
+    const recent = await countHour(deps, caller, tx, now)
     const refused = w.refuse?.(recent, now)
     if (refused) throw refused
     let task = newTask({ id: taskId, property: "434", objective: w.objective, workflow: `${WORK_SKILL}/${w.objective.replace(/^connector-/, "")}`, budgetUsd: 0, lineage: { event }, requestedBy: caller.actor, now })
     const created = buildEntry(task, { kind: "task_created", actor: caller.actor, refs: { event } }, now)
     task = advance(task, created)
     const started = buildEntry(task, { kind: "run_started", actor: caller.actor }, now)
-    tx.mergeDoc(REF_COUNTER_COLLECTION, COUNT_GUARD, { last: taskId, updated_at: now })
+    markCounted(tx, taskId, now)
     tx.appendEntry(created)
     tx.appendEntry(started)
     tx.putTask(advance(task, started, "running"))
@@ -360,22 +374,26 @@ export async function createConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const c = checkCreate(input, caller.actor, caller.via)
   const now = await gate(deps, caller, c.skillVersion, { floor: usesTaskToolInputs(input, CREATE_TASK_TOOL_INPUTS) })
   const nextOwner = c.nextOwner !== undefined ? await nextOwnerOf(deps, caller, c.nextOwner, now, c.assistant) : null
-  if (c.sourceKeyHash) {
-    const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, TASK_READ_CAP)).filter(({ data }) => isOpenTask(data.status))
-    if (open.length) {
-      const ref = typeof open[0].data.ref === "string" ? open[0].data.ref : open[0].id
-      throw new WorkRefused(`An open task already covers this item: ${ref}. Nothing was written.`, "duplicate")
-    }
-  }
   const id = deps.newId()
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
+    // Counted once more, and the item looked for, inside the transaction that writes: of two calls at once, the second
+    // finds the first's ledger task and its row. A read that fails here fails the transaction, so nothing is written.
+    await countHour(deps, caller, tx, now)
+    if (c.sourceKeyHash) {
+      const open = (await deps.tasksWhere("connector.source_key", c.sourceKeyHash, TASK_READ_CAP)).filter(({ data }) => isOpenTask(data.status))
+      if (open.length) {
+        const ref = typeof open[0].data.ref === "string" ? open[0].data.ref : open[0].id
+        throw new WorkRefused(`An open task already covers this item: ${ref}. Nothing was written.`, "duplicate")
+      }
+    }
     const counter = await tx.getDoc(REF_COUNTER_COLLECTION, refCounterDocId("TSK"))
     const n = nextNumberFrom("TSK", counter)
     const ref = formatRef("TSK", n)
     const { task, entries } = ledgerTask(`connector-${id}`, CREATE_OBJECTIVE, "create-task", record, caller, now, { kind: "edit_applied", actor: caller.actor, refs: { record }, reasonCode: "task-created" })
     tx.createDoc(CRM_TASKS, id, connectorTaskRecord(c, caller, ref, now, nextOwner))
     tx.mergeDoc(REF_COUNTER_COLLECTION, refCounterDocId("TSK"), { next: n + 1, updated_at: now })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref, id }

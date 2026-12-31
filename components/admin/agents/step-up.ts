@@ -27,14 +27,15 @@ async function post(body: Record<string, unknown>): Promise<{ ok: boolean; statu
 
 /**
  * What to tell him when the browser's passkey call fails, with the browser's own reason, so a failure can be told
- * apart: cancelled, timed out, the page not in focus, or a browser that cannot use passkeys here.
+ * apart: cancelled, timed out, the page not in focus, or a browser that cannot use passkeys here. It names the Agents
+ * page, the only one with a Touch ID row: he may be on Settings, Leads, the Inbox, a brand or the calendar.
  */
 export function passkeyError(e: unknown): string {
   const name = e instanceof Error || e instanceof DOMException ? e.name : ""
   const why = e instanceof Error || e instanceof DOMException ? e.message.trim().replace(/\.$/, "") : ""
   const detail = why ? ` (${why})` : name ? ` (${name})` : ""
   if (name === "NotAllowedError" || name === "AbortError")
-    return `Touch ID did not finish${detail}. Click Confirm now in the Touch ID row, then try again.`
+    return `Touch ID did not finish${detail}. Click Confirm now in the Touch ID row on the Agents page, then try again.`
   if (name === "InvalidStateError") return `This device already has a passkey for this page${detail}.`
   return `This browser could not use a passkey here${detail}. Try Chrome or Safari.`
 }
@@ -135,7 +136,8 @@ export async function registerPasskey(name: string): Promise<StepUpResult> {
 
 /**
  * Runs a request; when the server answers that Touch ID is needed (403 with `stepUp: "required"`), asks for it once
- * and runs the request again. Any other answer comes back as it was.
+ * and runs the request again. Any other answer comes back as it was, so for anyone who is not the founder the request
+ * goes out once and nothing changes: the server never asks them (requireStepUpIfFounder).
  */
 export async function withStepUp(run: () => Promise<Response>): Promise<Response> {
   const res = await run()

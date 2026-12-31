@@ -18,8 +18,10 @@ import {
   controlsChangeLoosens,
   finishAssertion,
   finishRegistration,
+  ifFounder,
   registrationNeedsStepUp,
   sessionKey,
+  teamEditNeedsStepUp,
   type Challenge,
   type ControlsView,
   type FounderContext,
@@ -318,11 +320,34 @@ test("loosening needs a step-up: resume, a mode up, sends on, Ask on; and any lo
 })
 
 test("STEP_UP holds every action, and sends sit on one line of their own (Q2: taking them out is a one-line change)", () => {
-  assert.deepEqual([...STEP_UP].sort(), ["agents-loosen", "exam-spend", "quickbooks-connect", "send", "skill-pin"])
+  assert.deepEqual([...STEP_UP].sort(), ["agents-loosen", "exam-spend", "publish", "quickbooks-connect", "send", "skill-pin", "team-access"])
   const src = readFileSync(join(__dirname, "..", "founder-step-up.ts"), "utf8")
   const lines = src.split("\n").filter((l) => /^\s*"send",/.test(l))
   assert.equal(lines.length, 1)
-  assert.doesNotMatch(lines[0], /"(agents-loosen|skill-pin|exam-spend|quickbooks-connect)"/)
+  assert.doesNotMatch(lines[0], /"(agents-loosen|skill-pin|exam-spend|quickbooks-connect|team-access|publish)"/)
+})
+
+test("ifFounder: the founder confirms, his unverified address and no session are refused, and everyone else passes", () => {
+  const session = (email: string, emailVerified: boolean | undefined = true) => ({ email, name: "x", emailVerified })
+  const founders = [FOUNDER, "second@example.test"]
+  for (const email of [FOUNDER, "Founder@Example.Test", "second@example.test"]) assert.deepEqual(ifFounder(session(email), founders), { kind: "step-up" }, email)
+  for (const verified of [false, undefined]) {
+    const r = ifFounder({ ...session(FOUNDER), emailVerified: verified }, founders)
+    assert.equal(r.kind === "refuse" && r.why, "unverified", "never taken for someone else")
+    assert.equal(r.kind === "refuse" && r.status, 403)
+  }
+  const none = ifFounder(null, founders)
+  assert.equal(none.kind === "refuse" && none.status, 401)
+  // Someone else, verified or not: whether their address is verified is not this gate's business.
+  for (const verified of [true, false, undefined]) assert.deepEqual(ifFounder({ ...session("editor@example.test"), emailVerified: verified }, founders), { kind: "pass", why: "someone_else" })
+  for (const email of [FOUNDER, "editor@example.test"]) assert.deepEqual(ifFounder(session(email), []), { kind: "pass", why: "not_configured" })
+})
+
+test("teamEditNeedsStepUp: a role, an address or a reactivation; never a sign out everywhere, a deactivation or a profile edit", () => {
+  for (const edit of [{ role: "crm_only" }, { email: "x" }, { isActive: true }, { isActive: null }, { isActive: "false" }, { role: "intern", isActive: false }, { signOutEverywhere: "true", role: "intern" }])
+    assert.equal(teamEditNeedsStepUp(edit), true, JSON.stringify(edit))
+  for (const edit of [{}, { isActive: false }, { signOutEverywhere: true }, { signOutEverywhere: true, role: "crm_super_admin" }, { signOutEverywhere: false }])
+    assert.equal(teamEditNeedsStepUp(edit), false, JSON.stringify(edit))
 })
 
 // ── The browser half (components/admin/agents/step-up.ts), with the browser's globals stood in for ──────────────────
@@ -377,6 +402,43 @@ test("withStepUp: asks once, announces the window to the Touch ID row, and retri
   }
 })
 
+test("withStepUp: for anyone the server does not ask, the request goes out once and its own answer comes back, unread", async () => {
+  const b = fakeBrowser()
+  try {
+    for (const own of [
+      Response.json({ success: true }),
+      Response.json({ error: "Forbidden: your role cannot send" }, { status: 403 }),
+      new Response("<h1>Forbidden</h1>", { status: 403 }),
+      Response.json({ code: "opted_out", canOverride: true }, { status: 409 }),
+      Response.json({ error: "Publisher disabled" }, { status: 423 }),
+      Response.json({ error: "Failed" }, { status: 500 }),
+    ]) {
+      let sent = 0
+      const res = await withStepUp(async () => (sent++, own))
+      assert.equal(res, own, `${own.status}: the same answer, not a copy`)
+      assert.equal(res.bodyUsed, false, "the page can still read it")
+      assert.equal(sent, 1, `${own.status}: sent once`)
+    }
+    assert.deepEqual(b.steps, [], "Touch ID is never asked for")
+  } finally {
+    b.restore()
+  }
+})
+
+test("every page that calls a route asking the founder does it through withStepUp", () => {
+  const root = join(__dirname, "..", "..")
+  for (const [file, calls] of Object.entries({
+    // Add, role, active, delete. Signing out everywhere and the profile edit are plain: the server never asks for them.
+    "components/crm/settings/TeamMembersTab.tsx": [/withStepUp\(\(\) => fetch\((?:"\/api\/admin\/team-members"|`\/api\/admin\/team-members\?id=)/g, 4],
+    "hooks/useLeadHandlers.ts": [/withStepUp\(\(\) => fetch\(`\/api\/admin\/leads\/\$\{id\}\/(?:send-outreach|sequence)`/g, 2],
+    "components/admin/people/InboxReplyModal.tsx": [/withStepUp\(\(\) => fetch\(`\/api\/admin\/contact-forms\/[^`]+\/reply`/g, 1],
+    "components/admin/brands/BrandShares.tsx": [/withStepUp\(\(\) => fetch\(`\/api\/admin\/brands\/[^`]+\/shares`, \{ method: "POST"/g, 1],
+    "components/crm/RowApprovalDrawer.tsx": [/withStepUp\(\(\) => fetch\(`\/api\/admin\/content\/rows\/[^`]+`, \{ method,/g, 1],
+    "components/crm/ContentDetailDrawer.tsx": [/withStepUp\(\(\)=>fetch\(endpoint,\{method:"POST"/g, 1],
+  } satisfies Record<string, [RegExp, number]>))
+    assert.equal(readFileSync(join(root, file), "utf8").match(calls[0])?.length, calls[1], file)
+})
+
 test("withStepUp: Touch ID accepted but the retry still unconfirmed says so, instead of asking again", async () => {
   const b = fakeBrowser()
   try {
@@ -395,7 +457,7 @@ test("withStepUp: a Touch ID the browser does not finish stops before the verify
     const res = await withStepUp(answers(needed))
     assert.equal(res.status, 403)
     const { error } = (await res.json()) as { error: string }
-    assert.equal(error, "Touch ID did not finish (The document is not focused). Click Confirm now in the Touch ID row, then try again.")
+    assert.equal(error, "Touch ID did not finish (The document is not focused). Click Confirm now in the Touch ID row on the Agents page, then try again.")
     assert.deepEqual(b.steps, ["begin"], "no verify request, as the preview logs showed")
     assert.deepEqual(b.announced, [])
   } finally {
@@ -404,7 +466,7 @@ test("withStepUp: a Touch ID the browser does not finish stops before the verify
 })
 
 test("passkeyError names the browser's reason for each kind of failure", () => {
-  assert.equal(passkeyError(new DOMException("", "AbortError")), "Touch ID did not finish (AbortError). Click Confirm now in the Touch ID row, then try again.")
+  assert.equal(passkeyError(new DOMException("", "AbortError")), "Touch ID did not finish (AbortError). Click Confirm now in the Touch ID row on the Agents page, then try again.")
   assert.equal(passkeyError(new DOMException("The authenticator was previously registered.", "InvalidStateError")), "This device already has a passkey for this page (The authenticator was previously registered).")
   assert.equal(passkeyError(new TypeError("PublicKeyCredential is not a constructor")), "This browser could not use a passkey here (PublicKeyCredential is not a constructor). Try Chrome or Safari.")
   assert.equal(passkeyError("odd"), "This browser could not use a passkey here. Try Chrome or Safari.")

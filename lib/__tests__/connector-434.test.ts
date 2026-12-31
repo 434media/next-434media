@@ -17,7 +17,7 @@ import { BRAND_RECORDS } from "../brand-records"
 import { WORK_TOOLS, connectorToolsFor } from "../connector-434/tools"
 import { catalogSkills, servableSkills, skillToolName } from "../connector-434/skills"
 import { LATEST_NOTE_MAX, NOTE_MAX, OPEN_TASKS_PAGE_CHARS, OPEN_TASKS_PAGE_ROWS, TASK_READ_CAP, WRITES_PER_HOUR, WorkRefused, checkCreate, draftHash, openTaskRows, workAllowed, writesInLastHour, type ReplyDraft } from "../connector-434/work"
-import { addTaskNote, closeConnectorTask, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
+import { addTaskNote, closeConnectorTask, countedWrite, createConnectorTask, listMyOpenTasks, logEmail, logSentEmail, saveConnectorDraft, type WorkDeps } from "../connector-434/work-server"
 import { buildMessageRecord } from "../core-model/messages"
 import { savedDraftOf, sentOf } from "../connector-434/draft-view"
 import { AGENT_TASKS_COLLECTION, verifyChain, type AgentTask } from "../agent/ledger"
@@ -563,6 +563,85 @@ test("create_task: an open task for the same item is found however many closed o
   for (let i = 0; i < 30; i++) db.col("crm_tasks").set(`old${i}`, { ...made, ref: `TSK-${500 + i}`, status: "completed" })
   db.col("crm_tasks").set("open", { ...made, ref: "TSK-900" })
   await assert.rejects(createConnectorTask(workDeps(db), ME, input), (e: unknown) => e instanceof WorkRefused && e.code === "duplicate" && /TSK-900/.test(e.message))
+})
+
+/** `n` ledger tasks of the founder's connector writes, half an hour old, as the hourly limit counts them. */
+function writesMade(db: MemoryAgentDb, n: number): void {
+  for (let i = 0; i < n; i++) db.col(AGENT_TASKS_COLLECTION).set(`made${i}`, { requestedBy: "founder", objective: "connector-create-task", createdAt: "2026-11-30T17:30:00.000Z" })
+}
+
+test("create_task: two at once with one write left in the hour, and only one is written (TSK-83)", async () => {
+  const db = new MemoryAgentDb(), d = workDeps(db)
+  writesMade(db, WRITES_PER_HOUR - 1)
+  const input = { title: "A follow-up", due_date: "2026-12-02", skill_version: PUBLISHED }
+  const tried = await Promise.allSettled([createConnectorTask(d, ME, input), createConnectorTask(d, ME, { ...input, title: "Another follow-up" })])
+  const refused = tried.filter((r) => r.status === "rejected")
+  assert.equal(refused.length, 1)
+  // Word for word what a caller already at the limit is told.
+  const atLimit = await createConnectorTask(d, ME, input).then(() => null, (e: unknown) => e)
+  assert.ok(atLimit instanceof WorkRefused && atLimit.code === "rate-limited")
+  assert.deepEqual([refused[0].reason.code, refused[0].reason.message], [atLimit.code, atLimit.message])
+  assert.equal(db.col("crm_tasks").size, 1)
+  assert.equal(writesInLastHour([...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[], "founder", NOW), WRITES_PER_HOUR)
+  assert.equal(db.get<Record<string, unknown>>("crm_meta", "ref_counter_TSK")!.next, 2, "the refused call took no reference")
+})
+
+test("create_task: a contact or deal write that lands between the count and the task is counted too (TSK-83)", async () => {
+  const db = new MemoryAgentDb(), d = workDeps(db)
+  writesMade(db, WRITES_PER_HOUR - 1)
+  const contactWrite = () => countedWrite(d, ME, { noun: "contact", objective: UPDATE_CONTACT_OBJECTIVE, collection: "people", reasonCode: "contact-edited", write: async () => ({ id: "p1" }), asRefusal: () => new WorkRefused("It failed.", "failed") })
+  // The task's own count reads the hour with one write left, and the contact write takes it before the task commits.
+  let reads = 0
+  const recentTasks = async (since: string) => {
+    const hour = await d.recentTasks(since)
+    if (++reads === 2) await contactWrite()
+    return hour
+  }
+  await assert.rejects(createConnectorTask(workDeps(db, { recentTasks }), ME, { title: "A follow-up", due_date: "2026-12-02", skill_version: PUBLISHED }), refusedWith("rate-limited"))
+  assert.deepEqual([reads, db.retries, db.col("crm_tasks").size], [3, 1, 0])
+})
+
+test("create_task: two at once for the same item make one task, and the second is told which (TSK-83)", async () => {
+  const db = new MemoryAgentDb(), d = workDeps(db)
+  const input = { title: "Reply to the venue", due_date: "2026-12-02", skill_version: PUBLISHED, source_key: "thread-abc" }
+  const tried = await Promise.allSettled([createConnectorTask(d, ME, input), createConnectorTask(d, ME, input)])
+  const made = tried.flatMap((r) => (r.status === "fulfilled" ? [r.value] : [])), refused = tried.filter((r) => r.status === "rejected")
+  assert.deepEqual([made.length, refused.length, db.col("crm_tasks").size], [1, 1, 1])
+  assert.ok(refused[0].reason instanceof WorkRefused)
+  assert.deepEqual([refused[0].reason.code, refused[0].reason.message], ["duplicate", `An open task already covers this item: ${made[0].ref}. Nothing was written.`])
+  // Two different items at once are two tasks, each with its own reference.
+  const both = await Promise.all(["thread-1", "thread-2"].map((source_key) => createConnectorTask(d, ME, { ...input, source_key })))
+  assert.equal(new Set(both.map((r) => r.ref)).size, 2)
+  assert.equal(db.col("crm_tasks").size, 3)
+})
+
+test("create_task: one caller alone gets the same answers and writes the same records as before (TSK-83)", async () => {
+  const db = new MemoryAgentDb(), d = workDeps(db)
+  writesMade(db, WRITES_PER_HOUR - 2)
+  const input = { title: "Reply to the venue", due_date: "2026-12-02", skill_version: PUBLISHED, source_key: "thread-abc" }
+  // Written on the first try, and answered with the reference and the id alone.
+  assert.deepEqual(await createConnectorTask(d, ME, input), { ref: "TSK-1", id: "task1" })
+  assert.deepEqual([db.commits, db.retries], [1, 0])
+  assert.deepEqual(db.get("crm_meta", "ref_counter_TSK"), { next: 2, updated_at: NOW })
+  assert.equal(db.task("connector-task1")!.state, "done")
+  assert.deepEqual(db.entries("connector-task1").map((e) => e.kind), ["task_created", "run_started", "edit_applied"])
+  // The same item again; then, at the limit, the limit is what is said, the same item or not.
+  await assert.rejects(createConnectorTask(d, ME, input), refusedWith("duplicate", /^An open task already covers this item: TSK-1\. Nothing was written\.$/))
+  const last = await createConnectorTask(d, ME, { title: "The last of the hour", due_date: "2026-12-02", skill_version: PUBLISHED })
+  assert.deepEqual([last.ref, Object.keys(last)], ["TSK-2", ["ref", "id"]])
+  await assert.rejects(createConnectorTask(d, ME, input), refusedWith("rate-limited", /^You have made 60 writes in the last hour, the limit\. Try again later\.$/))
+  assert.deepEqual([db.commits, db.col("crm_tasks").size], [2, 2])
+})
+
+test("create_task: a limit or a list that cannot be read as the task is written leaves nothing written (TSK-83)", async () => {
+  const db = new MemoryAgentDb(), d = workDeps(db)
+  const input = { title: "Reply to the venue", due_date: "2026-12-02", skill_version: PUBLISHED, source_key: "thread-abc" }
+  const down = async () => { throw new Error("unavailable") }
+  let reads = 0
+  // The hourly count unreadable at the first check, then at the count beside the write; then the list for the item.
+  const cases: Partial<WorkDeps>[] = [{ recentTasks: down }, { recentTasks: (since) => (++reads > 1 ? down() : d.recentTasks(since)) }, { tasksWhere: down }]
+  for (const over of cases) await assert.rejects(createConnectorTask(workDeps(db, over), ME, input), /unavailable/)
+  assert.deepEqual([db.commits, db.col("crm_tasks").size, db.col(AGENT_TASKS_COLLECTION).size], [0, 0, 0])
 })
 
 test("my_open_tasks: a CRM read that did not get every open task says so instead of dropping rows silently", async () => {

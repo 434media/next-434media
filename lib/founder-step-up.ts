@@ -1,5 +1,7 @@
 import { createHash, createPublicKey, randomBytes, verify as verifySignature, type KeyObject } from "node:crypto"
 import type { SkillMode } from "./agent/controls"
+import { founderDecision } from "./founder-guard"
+import type { User } from "./session-cookie"
 
 /**
  * The founder step-up (TSK-114, H8; C54's decisions Q1 and Q2, 2026-12-14). A founder session alone no longer loosens
@@ -8,7 +10,11 @@ import type { SkillMode } from "./agent/controls"
  * browser, or anyone holding a copy of his session cookie, cannot do these things alone.
  *
  * - A confirmation opens a 10-minute window, so a batch of sends needs one Touch ID.
- * - Tightening never waits: Stop all, a mode down, sends off and Ask off stay one click.
+ * - Tightening never waits: Stop all, a mode down, sends off and Ask off stay one click. On the team's admin access,
+ *   sign out everywhere and a deactivation do not wait either.
+ * - Two gates (lib/founder-step-up-server.ts). requireFounderStepUp is for the founder's own routes and refuses everyone
+ *   else. requireStepUpIfFounder is for routes other people also use (admin access, email, publishing; founder,
+ *   2026-12-30: "only mine"): it asks only his session, and everyone else keeps the gate the route already has.
  * - No new secret. The window is a server-side record (`founder_step_ups`) keyed to the session and holding its expiry;
  *   the cookie carries only an opaque random id, and the store keeps only that id's SHA-256. A cookie from another
  *   session, an expired record or an unknown id is refused.
@@ -27,7 +33,7 @@ import type { SkillMode } from "./agent/controls"
 
 // ── What needs a step-up ────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StepUpAction = "agents-loosen" | "skill-pin" | "exam-spend" | "quickbooks-connect" | "send"
+export type StepUpAction = "agents-loosen" | "skill-pin" | "exam-spend" | "quickbooks-connect" | "send" | "team-access" | "publish"
 
 /** The actions that need a step-up. Each guarded route names its action; one not listed here passes. */
 export const STEP_UP: ReadonlySet<StepUpAction> = new Set<StepUpAction>([
@@ -35,7 +41,9 @@ export const STEP_UP: ReadonlySet<StepUpAction> = new Set<StepUpAction>([
   "skill-pin", // a skill pinned to a new version, or a pin removed (the skill then runs main live)
   "exam-spend", // a live exam run, which spends Gateway credit; an estimate does not
   "quickbooks-connect", // connecting money data
-  "send", // Q2 (C54, 2026-12-14): approving or sending a draft (To do, Ask). Delete this line to take sends out.
+  "send", // Q2 (C54, 2026-12-14): sending a draft (To do, Ask); since 2026-12-30 his other email too. Delete to take sends out.
+  "team-access", // his change to who has admin access: a member added or deleted, a role or address, a reactivation
+  "publish", // his publish of a post to Instagram or Facebook, and the Facebook recovery that posts again
 ])
 
 export const needsStepUp = (action: StepUpAction): boolean => STEP_UP.has(action)
@@ -78,6 +86,44 @@ export function controlsChangeLoosens(before: ControlsView | null, change: Contr
     (change.intakeSends === true && !before.intakeSends) ||
     (change.ask === true && !before.ask)
   )
+}
+
+/** What requireStepUpIfFounder does with the session a route's own gate has already admitted. */
+export type IfFounder =
+  | { kind: "pass"; why: "someone_else" | "not_configured" }
+  | { kind: "step-up" }
+  | { kind: "refuse"; status: 401 | 403; error: string; why: "no_session" | "unverified" }
+
+/**
+ * Whose session it is, on a route other people also use. Someone else passes untouched. The founder confirms. His address
+ * on a sign-in that did not verify it is refused, never taken for someone else. With no founder configured nobody can be
+ * recognised as him: everyone passes, since refusing would stop the whole team, and the caller logs it as an error.
+ */
+export function ifFounder(session: User | null, founders: string[]): IfFounder {
+  const d = founderDecision(session, founders)
+  if (d.allowed) return { kind: "step-up" }
+  switch (d.reason) {
+    case "not_founder":
+      return { kind: "pass", why: "someone_else" }
+    case "not_configured":
+      return { kind: "pass", why: "not_configured" }
+    case "no_session":
+      return { kind: "refuse", status: 401, error: d.error, why: "no_session" }
+    case "unverified":
+      return { kind: "refuse", status: 403, error: "This sign-in did not verify your address, so nothing was done. Sign in again, then retry.", why: "unverified" }
+  }
+}
+
+/**
+ * Whether an edit to a team member's record (PATCH /api/admin/team-members) changes who has admin access: a role, an
+ * address, or a reactivation. Read from the request alone, so a field sent back unchanged counts too. Any `isActive` but
+ * `false` lets the person sign in (decideRosterSignIn, lib/auth.ts), so only `false` is a deactivation. Sign out
+ * everywhere never waits: the route does that and nothing else, whatever else the body carries, so the exemption needs
+ * the same `=== true` the route tests.
+ */
+export function teamEditNeedsStepUp(edit: { signOutEverywhere?: unknown; role?: unknown; email?: unknown; isActive?: unknown }): boolean {
+  if (edit.signOutEverywhere === true) return false
+  return edit.role !== undefined || edit.email !== undefined || (edit.isActive !== undefined && edit.isActive !== false)
 }
 
 // ── Encoding ────────────────────────────────────────────────────────────────────────────────────────────────────────

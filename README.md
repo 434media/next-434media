@@ -331,7 +331,7 @@ CRON_SECRET=your-cron-secret                 # guards /api/cron/* (Vercel cron)
 TRAVEL_SESSION_SECRET=your-32-byte-secret    # optional; falls back to ADMIN_SESSION_SECRET
 BRAND_PROFILE_BACKUP_READ_TOKEN=random-48+   # read-only; gates GET /api/brand-profiles/backups (434-context pulls daily); unset = refused
 ADMIN_OWNER_EMAILS=owner@example.com          # owners: super admin on every check, roster or not (lib/auth.ts); unset = no owner, roles from crm_team_members only
-ADMIN_FOUNDER_EMAIL=founder@example.com      # the founder's own address(es), comma-separated; the founder-only guard (lib/founder-guard.ts): /admin/finance and /api/admin/finance; unset = everyone refused
+ADMIN_FOUNDER_EMAIL=founder@example.com      # the founder's own address(es), comma-separated; the founder-only guard (lib/founder-guard.ts): /admin/finance and /api/admin/finance; unset = everyone refused there, and nobody asked for Touch ID on access changes, emails and posts
 ADMIN_ALERT_EMAIL=alerts@example.com         # optional; where the cron watchdog's alerts and daily all-clear go, comma-separated; subjects start "[434 alert]"; unset or no valid address = ADMIN_FOUNDER_EMAIL. Not sign-in
 
 # PEOPLE: GOOGLE CONTACTS SYNC (the founder's personal Gmail; lib/google-contacts/; Production only)

@@ -71,7 +71,7 @@ export async function POST(req: Request) {
       const purpose = body.purpose === "register" ? "register" : body.purpose === "assert" ? "assert" : null
       if (!purpose) return refuse("purpose is assert or register")
       const existing = await store.listPasskeys(ctx.email)
-      if (purpose === "assert" && !existing.some((k) => k.rpId === rp.rpId)) return refuse("No passkey on this host yet: register one first", 409)
+      if (purpose === "assert" && !existing.some((k) => k.rpId === rp.rpId)) return refuse("No passkey on this host yet: add one in the Touch ID row on the Agents page first", 409)
       if (purpose === "register" && sup.registrationNeedsStepUp(existing, rp.rpId, preview)) {
         const live = await sup.checkStepUp(store, await server.readStepUpCookie(), ctx)
         // Passkeys on other hosts count: otherwise a copied session cookie could register a "first" passkey on another
