@@ -282,7 +282,6 @@ export function CollectionBanner({
                 loop
                 autoPlay
                 className="h-full w-full object-cover"
-                poster="https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/shop-poster.png"
               >
                 <source src={image} type="video/mp4" />
                 Your browser does not support the video tag.
