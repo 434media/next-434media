@@ -3,10 +3,10 @@
  * (lib/agent/send-email.ts), which read the kill switch through their path flags.
  *
  * - Stop all (V1 item 4: "The flag is checked immediately before every send"; "covers every send path: outreach,
- *   sequences, intake replies"). The 1:1 outreach, the sequence engine (enrolment's step 1 and the weekday cron) and
- *   broadcasts call `assertSendsRunning` immediately before handing a message to Resend. A stop refuses the send. These
- *   are signed-in or operator sends, so they follow the stop alone, not the agent's per-path `sends` flags. The
- *   contact-form reply is outside this gate on purpose: it is approved for use while Stop all is on.
+ *   sequences, intake replies"). The 1:1 outreach, the hand-written contact-form reply, the sequence engine (enrolment's
+ *   step 1 and the weekday cron) and broadcasts call `assertSendsRunning` immediately before handing a message to
+ *   Resend. A stop refuses the send. These are signed-in or operator sends, so they follow the stop alone, not the
+ *   agent's per-path `sends` flags.
  * - Consent for an unattended step (outbound-compliance §2): a suppression or Mailchimp read that fails holds the step
  *   until the next run. It never sends on an unread answer.
  * - Consent for a 1:1 outreach a rep sends now (review 2026-12-09, M1; outreachConsentDecision): a read that fails

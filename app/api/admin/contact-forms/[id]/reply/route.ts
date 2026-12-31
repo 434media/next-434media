@@ -2,7 +2,7 @@ import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
 import { getContactFormById } from "@/lib/firestore-contact-forms"
 import { suppressionReason } from "@/lib/firestore-suppression"
-import { HARD_SUPPRESSIONS } from "@/lib/outbound-gates"
+import { HARD_SUPPRESSIONS, assertSendsRunning, isSendsStopped } from "@/lib/outbound-gates"
 import { getResend, OUTREACH_FROM, RESEND_DOMAIN, assertVerifiedSender } from "@/lib/resend"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
@@ -12,10 +12,11 @@ import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
 //
 // A hand-written answer to a website inquiry, from "Write reply" on an arrival in the People Inbox. One inquiry gets one
 // reply: the agent's draft for it is set aside before this one goes (setAsideDraft), and this one is refused when the
-// agent's has gone, is going or may have gone. Resend sends from OUTREACH_FROM with the sender's name; reply-to is the
-// sender, so the answer comes back to them. The reply is recorded as a message, then the arrival leaves the People Inbox
-// exactly as after an approved draft (closeArrivalLive: saved as a contact). The close never fails the request: the
-// email has gone, and `closed: false` tells the page to say so.
+// agent's has gone, is going or may have gone. Nothing goes while Stop all is on or its switch cannot be read: it is read
+// before the draft is touched and again at the send. Resend sends from OUTREACH_FROM with the sender's name; reply-to is
+// the sender, so the answer comes back to them. The reply is recorded as a message, then the arrival leaves the People
+// Inbox exactly as after an approved draft (closeArrivalLive: saved as a contact). The close never fails the request:
+// the email has gone, and `closed: false` tells the page to say so.
 
 export const runtime = "nodejs"
 export const maxDuration = 30
@@ -87,6 +88,14 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   assertVerifiedSender(from)
   const replyTo = auth.session.email
 
+  // Stop all first, so a stop leaves the agent's draft as it was.
+  try {
+    await assertSendsRunning()
+  } catch (err) {
+    if (!isSendsStopped(err)) throw err
+    return NextResponse.json({ error: err.message, code: err.code }, { status: 409 })
+  }
+
   // Set aside first, send second, so the agent's draft can never go in between. Only the founder sees drafts: these
   // answers go to anyone who may send, so they never say whether there is one.
   const { closeArrivalLive, setAsideDraft } = await import("@/lib/agent/review-server")
@@ -105,6 +114,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   let emailId: string
   try {
+    await assertSendsRunning()
     const { data, error } = await getResend().emails.send({
       from,
       to,
@@ -120,6 +130,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     }
     emailId = data.id
   } catch (err) {
+    if (isSendsStopped(err)) return NextResponse.json({ error: err.message, code: err.code }, { status: 409 })
     console.error(`[POST /api/admin/contact-forms/${id}/reply] Resend error:`, err)
     // The inquiry stays in the inbox and can be answered again; any draft stays set aside.
     const why = err instanceof Error ? err.message : "the email service did not answer"
