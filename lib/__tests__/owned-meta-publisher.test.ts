@@ -338,7 +338,9 @@ test("recovery UI clears Cancel and locks repeated submissions through dismissal
   const exports:{Panel?:unknown}={};let posts=0,resolvePost:((r:Response)=>void)|undefined
   const fakeFetch=async(_url:unknown,init?:RequestInit)=>{if(init?.method==="POST"){posts++;return new Promise<Response>(resolve=>{resolvePost=resolve})}return Response.json({enabled:true,canRecover:true,batch:uncertainFacebook().batch})}
   Object.defineProperty(globalThis,"fetch",{value:fakeFetch,configurable:true})
-  runInNewContext(code,{exports,require:req,fetch:fakeFetch,AbortController,sanitizeUrl:(v:string)=>v})
+  // The panel posts through withStepUp (the founder's Touch ID); the real one runs here, so one click is still one post.
+  const {withStepUp}=await import("../../components/admin/agents/step-up")
+  runInNewContext(code,{exports,require:req,fetch:fakeFetch,AbortController,withStepUp,sanitizeUrl:(v:string)=>v})
   const host=dom.window.document.getElementById("root"),root=createRoot(host)
   const button=(text:string)=>Array.from(host.querySelectorAll("button")).find((b:unknown)=>(b as HTMLButtonElement).textContent===text) as HTMLButtonElement
   const click=async(el:HTMLElement)=>act(async()=>{el.dispatchEvent(new dom.window.MouseEvent("click",{bubbles:true}))})

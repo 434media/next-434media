@@ -74,8 +74,10 @@ export function StepUpBar({ onSay }: { onSay: (type: "success" | "error", messag
         </div>
       </div>
       <p className="flex-1 text-xs text-neutral-500">
-        Needed to resume, raise a mode, turn sends or Ask on, pin a skill, run a paid exam, approve or send a draft, and
-        connect QuickBooks. One confirmation lasts 10 minutes. Stop all and every switch-off never wait for it.
+        Needed to resume, raise a mode, turn sends or Ask on, pin a skill, run a paid exam, approve or send a draft,
+        connect QuickBooks, send an email, publish a post, and change who has admin access. Only you are asked. One
+        confirmation lasts 10 minutes. Stop all, every switch-off, deactivating someone and signing someone out never
+        wait for it.
         {status && (
           <span className="block mt-1 text-neutral-700">
             {here.length === 0

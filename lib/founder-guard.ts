@@ -39,6 +39,11 @@ export function founderSettingShape(env: Record<string, string | undefined> = pr
   return all.length === 0 ? "unset or empty" : `${all.length} entr${all.length === 1 ? "y" : "ies"}, ${all.filter((e) => ADDRESS.test(e)).length} valid`
 }
 
+/** Whether the setting holds an entry that is not an address. founderEmails drops it, so one meant as his is not known as his. */
+export function founderSettingHasBadEntry(env: Record<string, string | undefined> = process.env): boolean {
+  return entries(env).some((e) => !ADDRESS.test(e))
+}
+
 export type FounderDecision =
   | { allowed: true }
   | { allowed: false; status: 401 | 403; error: string; reason: "no_session" | "not_configured" | "unverified" | "not_founder" }

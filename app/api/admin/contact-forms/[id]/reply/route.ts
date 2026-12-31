@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { getContactFormById } from "@/lib/firestore-contact-forms"
 import { suppressionReason } from "@/lib/firestore-suppression"
 import { HARD_SUPPRESSIONS } from "@/lib/outbound-gates"
@@ -34,6 +35,9 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   if ("error" in auth) {
     return NextResponse.json({ error: auth.error }, { status: auth.status })
   }
+  // The founder's own session confirms with Touch ID before a reply goes out; no one else is asked.
+  const step = await requireStepUpIfFounder("send", "POST /api/admin/contact-forms/[id]/reply", auth.session)
+  if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
   const { id } = await ctx.params
 
   let body: Partial<ReplyBody>

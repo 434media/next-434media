@@ -2,6 +2,7 @@
 
 import { useCallback } from "react"
 import type { Dispatch, SetStateAction } from "react"
+import { withStepUp } from "@/components/admin/agents/step-up"
 import type { Lead, LeadStatus, LeadUpdateInput, LeadDisqualifiedReason } from "@/types/crm-types"
 import type { Toast } from "@/components/crm/types"
 
@@ -188,11 +189,12 @@ export function useLeadHandlers({
   const sendOutreach = useCallback(
     async (id: string, subject: string, body?: string, overrideOptOut?: boolean): Promise<boolean> => {
       try {
-        const res = await fetch(`/api/admin/leads/${id}/send-outreach`, {
+        // Only the founder's own session is asked for Touch ID (lib/founder-step-up.ts); the server decides.
+        const res = await withStepUp(() => fetch(`/api/admin/leads/${id}/send-outreach`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ subject, body, overrideOptOut }),
-        })
+        }))
         if (res.status === 409) {
           // Consent/deliverability gate. A marketing opt-out is overridable for a
           // 1:1 message (confirm, then retry); a hard bounce never is.
@@ -236,11 +238,11 @@ export function useLeadHandlers({
       alreadySent?: boolean,
     ) => {
       try {
-        const res = await fetch(`/api/admin/leads/${id}/sequence`, {
+        const res = await withStepUp(() => fetch(`/api/admin/leads/${id}/sequence`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ action, steps, alreadySent }),
-        })
+        }))
         const data = await res.json().catch(() => ({}))
         if (!res.ok || !data.success) {
           throw new Error(data.error || "Sequence action failed")
