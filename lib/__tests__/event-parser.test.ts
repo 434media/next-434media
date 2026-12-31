@@ -134,6 +134,38 @@ test("without structured data the <time> element is read as written, and wording
   assert.deepEqual([wording.start_date, wording.start_time], ["", ""])
 })
 
+test("without structured data or meta tags, the page's own elements fill the form", async () => {
+  const body = (inner: string) => `<html><head><title>Example Night Market | Meetup</title></head><body>${inner}</body></html>`
+
+  const meetup = await parse(MEETUP, body(`<h1 class="big">Example &amp; Friends</h1><h1>Second</h1>
+    <p>Not this</p><div class="wide event-description"><section><p>The first</p><p>The second</p></section></div>
+    <span class="venue-name">Example Hall</span><span class="organizer-name">Example Organizer</span>
+    <span data-testid="attendee-count">42 going</span><div class="event-photo"><a><img src="https://example.com/a.png"></a></div>`))
+  assert.deepEqual(
+    [meetup.title, meetup.description, meetup.location, meetup.organizer, meetup.attendees, meetup.image_url],
+    ["Example & Friends", "The first", "Example Hall", "Example Organizer", 42, "https://example.com/a.png"],
+  )
+
+  const eventbrite = await parse(EVENTBRITE, body(`<img src="https://example.com/no.png"><div class="summary-info"><h1>Example Fair</h1></div>
+    <time datetime="2020-01-01">Not this</time><div class="date-info"><time datetime="2027-03-04T19:00:00-06:00">Thursday</time></div>
+    <div class="event-hero-image"><img src="https://example.com/b.png"></div>`))
+  assert.deepEqual(
+    [eventbrite.title, eventbrite.start_date, eventbrite.start_time, eventbrite.image_url],
+    ["Example Fair", "2027-03-04", "19:00", "https://example.com/b.png"],
+  )
+
+  const luma = await parse(LUMA, body(`<div data-testid="event-image"><img src="https://example.com/c.png"></div>
+    <h1 data-testid="event-title">Example Meetup</h1><p class="host-name">Example Host</p>`))
+  assert.deepEqual([luma.title, luma.organizer, luma.image_url], ["Example Meetup", "Example Host", "https://example.com/c.png"])
+
+  assert.equal((await parse(MEETUP, body(""))).title, "Example Night Market", "the page's title, without the site's name")
+})
+
+test("a page with no elements at all still answers, with blanks", async () => {
+  const data = await parse(LUMA, "")
+  assert.deepEqual([data.title, data.start_date, data.location, data.image_url], ["Untitled Event", "", "", ""])
+})
+
 test("the returned names are the ones the events page reads", async () => {
   const source = readFileSync(join(ROOT, "app", "admin", "events", "page.tsx"), "utf8")
   const read = new Set([...source.matchAll(/\bparsed\.(\w+)/g)].map((m) => m[1]))
