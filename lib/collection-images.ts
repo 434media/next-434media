@@ -1,9 +1,6 @@
 // The banner film of each shop collection, by its handle (for collection pages only), from our Firebase Storage bucket.
 export const collectionBannerImages: Record<string, string> = {
   "txmx-boxing": "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/TXMX%20Hero%20Banner.mp4",
-  milcityusa: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/MilCity.mp4",
-  devsa: "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/DEVSA%20Web%20Banner.mp4",
-  "434-media": "https://storage.googleapis.com/groovy-ego-462522-v2.firebasestorage.app/MilCity.mp4",
 }
 
 /**

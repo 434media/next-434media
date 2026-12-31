@@ -9,7 +9,7 @@ import assert from "node:assert/strict"
 import { existsSync, readdirSync, readFileSync } from "node:fs"
 import path from "node:path"
 import ts from "typescript"
-import { SHOPIFY_STOREFRONT_REDIRECTS, variantSelectionQuery } from "../shopify-storefront-redirects"
+import { REMOVED_COLLECTIONS, SHOPIFY_STOREFRONT_REDIRECTS, variantSelectionQuery } from "../shopify-storefront-redirects"
 
 // Next.js ships the matcher untyped.
 type Match = <P extends object>(pattern: string, opts: { decode: (s: string) => string }) => (p: string) => false | { params: P }
@@ -42,8 +42,18 @@ test("storefront product and collection paths land on the site's own pages", () 
   for (const [from, to] of cases) assert.equal(resolve(from), to, from)
 })
 
+test("a collection taken off the site sends its visitors to the shop, in any letter case and in one step", () => {
+  assert.deepEqual(REMOVED_COLLECTIONS, ["milcityusa", "devsa", "434-media"])
+  for (const p of ["/search/milcityusa", "/search/MilCityUSA", "/search/devsa", "/search/434-media", "/collections/milcityusa", "/collections/devsa", "/collections/434-media"]) {
+    assert.equal(resolve(p), "/shop", p)
+  }
+  // Only those addresses: a longer name, or a product inside one of them, keeps its own page.
+  assert.equal(resolve("/search/devsa-tees"), null)
+  assert.equal(resolve("/collections/milcityusa/products/a-tee"), "/product/a-tee")
+})
+
 test("the site's own shop paths are not redirected", () => {
-  for (const p of ["/product/txmx-boxing-founders-tee", "/shop", "/search", "/search/txmx", "/privacy-policy", "/refund-policy", "/shipping-policy"]) {
+  for (const p of ["/product/txmx-boxing-founders-tee", "/shop", "/search", "/search/txmx", "/search/txmx-boxing", "/privacy-policy", "/refund-policy", "/shipping-policy"]) {
     assert.equal(resolve(p), null, p)
   }
 })
@@ -135,12 +145,12 @@ test("the scan sees the old way, optional or not, and accepts the current one", 
 
 // VemosVamos is retired, but its empty collection still exists in Shopify, which lists it and answers for it. fetch is
 // stubbed with that answer: no request leaves the machine.
-test("the retired VemosVamos collection is not listed and its address is not found", async () => {
+test("the collections that are off the site are not listed, and VemosVamos's address is not found", async () => {
   // lib/shopify reads these when it loads, so they are set before the import. Placeholders only.
   process.env.SHOPIFY_STORE_DOMAIN = "test-store.example"
   process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN = "test-token"
   const node = (handle: string) => ({ handle, title: handle, description: "", seo: {}, updatedAt: "2026-01-01T00:00:00Z" })
-  const inShopify = ["txmx-boxing", "vemosvamos", "hidden-homepage", "devsa"]
+  const inShopify = ["txmx-boxing", "vemosvamos", "hidden-homepage", "milcityusa", "devsa", "434-media"]
   mock.method(globalThis, "fetch", async (_url: string, init: { body: string }) => {
     const wanted: string | undefined = JSON.parse(init.body).variables?.handle
     // Shopify matches a handle in any letter case and answers with the stored one.
@@ -150,7 +160,8 @@ test("the retired VemosVamos collection is not listed and its address is not fou
   })
   try {
     const { getCollection, getCollections } = await import("../shopify")
-    assert.deepEqual((await getCollections()).map((c) => c.handle), ["", "txmx-boxing", "devsa"])
+    assert.deepEqual((await getCollections()).map((c) => c.handle), ["", "txmx-boxing"])
+    for (const handle of REMOVED_COLLECTIONS) assert.equal(await getCollection(handle), undefined, handle)
     // The collection page and its metadata call notFound() when this is undefined.
     assert.equal(await getCollection("vemosvamos"), undefined)
     assert.equal(await getCollection("VemosVamos"), undefined)
