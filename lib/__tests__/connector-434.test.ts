@@ -1463,6 +1463,93 @@ test("hand_task_to_teammate: the founder alone, to one active teammate by the ro
   assert.equal(db.entries(ledgerId).at(-1)?.reasonCode, "task-handed")
 })
 
+/** The tools that change one of the caller's tasks, the email logs apart: a call on `ref`, its answer when alone, and its last ledger entry. */
+const CHANGES_A_TASK: [tool: string, write: (d: WorkDeps, ref: string) => Promise<unknown>, answer: (ref: string, id: string) => unknown, last: string][] = [
+  ["save_draft", (d, ref) => saveConnectorDraft(d, ME, { ref, subject: "Load-in", body: "Thursday works." + SIGN, skill_version: V11 }),
+    (ref) => ({ ref, saved: true, hash: draftHash("Load-in", "Thursday works." + SIGN) }), "draft_queued"],
+  ["close_task", (d, ref) => closeConnectorTask(d, ME, { ref, note: "Done here.", skill_version: V11 }), (ref) => ({ ref, closed: true, for_other: false }), "task-closed"],
+  ["add_task_note", (d, ref) => addTaskNote(d, ME, { ref, note: "Progress made.", skill_version: V11 }), (ref) => ({ ref, noted: true, kind: "progress" }), "task-noted"],
+  ["update_task", (d, ref) => updateConnectorTask(d, ME, upd(ref, { priority: "high" })),
+    (ref, id) => ({ ref, edit_id: `connector-edit-${id}-${Date.parse(NOW)}-e1`, undo_until: at(120), changes: [{ field: "priority", before: "medium", after: "high" }], reopened: false, noted: false }), "task-edit"],
+  ["hand_task_to_teammate", (d, ref) => handTaskToTeammate(d, ME, { ref, to: "Staff Person", founder_approval: "Yes, give it to Staff.", skill_version: V11, assistant: COS }),
+    (ref, id) => ({ ref, to: "Staff Person", edit_id: `connector-hand-${id}-${Date.parse(NOW)}-e1`, undo_until: at(120), changes: [{ field: "assigned_to", before: "Marcos", after: "Staff Person" }] }), "task-handed"],
+]
+
+/** The founder's open rows TSK-1 to TSK-n, as `t1` to `tn`. */
+function openRows(db: MemoryAgentDb, n: number): void {
+  for (let i = 1; i <= n; i++) db.col("crm_tasks").set(`t${i}`, { ref: `TSK-${i}`, title: `Row ${i}`, assigned_to: "Marcos", status: "not_started", due_date: "2026-12-01", priority: "medium" })
+}
+
+for (const [tool, write, answer, last] of CHANGES_A_TASK) {
+  test(`${tool}: two at once with one write left in the hour, and only one is written (TSK-83)`, async () => {
+    const db = new MemoryAgentDb(), d = taskDeps(db)
+    openRows(db, 2)
+    writesMade(db, WRITES_PER_HOUR - 1)
+    const before = [task(db, "t1"), task(db, "t2")]
+    const tried = await Promise.allSettled([write(d, "TSK-1"), write(d, "TSK-2")])
+    const refused = tried.filter((r) => r.status === "rejected")
+    assert.equal(refused.length, 1)
+    // Word for word what a caller already at the limit is told.
+    const atLimit = await write(d, "TSK-1").then(() => null, (e: unknown) => e)
+    assert.ok(atLimit instanceof WorkRefused && atLimit.code === "rate-limited")
+    assert.deepEqual([refused[0].reason.code, refused[0].reason.message], [atLimit.code, atLimit.message])
+    // One row is changed and the other is as it was, with one ledger task and at most the one Activity.
+    assert.deepEqual([db.commits, before.filter((row, i) => JSON.stringify(row) !== JSON.stringify(task(db, `t${i + 1}`))).length], [1, 1])
+    assert.equal(writesInLastHour([...db.col(AGENT_TASKS_COLLECTION).values()] as AgentTask[], "founder", NOW), WRITES_PER_HOUR)
+    assert.ok(db.col("crm_activities").size <= 1)
+  })
+
+  test(`${tool}: one caller alone gets the same answers and writes the same records as before (TSK-83)`, async () => {
+    const db = new MemoryAgentDb(), d = taskDeps(db)
+    openRows(db, 3)
+    writesMade(db, WRITES_PER_HOUR - 2)
+    // Written on the first try, with its own three entries; a reference nobody has is still told so below the limit.
+    assert.deepEqual(await write(d, "TSK-1"), answer("TSK-1", "t1"))
+    assert.deepEqual([db.commits, db.retries], [1, 0])
+    const made = [...db.col(AGENT_TASKS_COLLECTION).values()].map((t) => t as AgentTask).filter((t) => t.state === "done")
+    assert.equal(made.length, 1)
+    const entries = db.entries(made[0].id)
+    assert.deepEqual([entries.length, entries[2].reasonCode ?? entries[2].kind, entries[2].refs?.record], [3, last, "crm_tasks:t1"])
+    await assert.rejects(write(d, "TSK-99"), refusedWith("not-found"))
+    // The last of the hour is written; then the limit is what is said, whichever row is named.
+    assert.deepEqual(await write(d, "TSK-2"), answer("TSK-2", "t2"))
+    for (const ref of ["TSK-3", "TSK-99"]) await assert.rejects(write(d, ref), refusedWith("rate-limited", /^You have made 60 writes in the last hour, the limit\. Try again later\.$/))
+    assert.deepEqual([db.commits, db.retries], [2, 0])
+  })
+
+  test(`${tool}: a limit that cannot be read, before or as the write is made, leaves nothing written (TSK-83)`, async () => {
+    const db = new MemoryAgentDb(), d = taskDeps(db)
+    openRows(db, 1)
+    const before = task(db, "t1"), down = async () => { throw new Error("unavailable") }
+    let reads = 0
+    const cases: Partial<WorkDeps>[] = [{ recentTasks: down }, { recentTasks: (since) => (++reads > 1 ? down() : d.recentTasks(since)) }]
+    for (const over of cases) await assert.rejects(write(taskDeps(db, over), "TSK-1"), /unavailable/)
+    assert.equal(reads, 2)
+    assert.deepEqual(task(db, "t1"), before)
+    assert.deepEqual([db.commits, db.col(AGENT_TASKS_COLLECTION).size, db.col("crm_activities").size], [0, 0, 0])
+  })
+}
+
+test("log_sent_email, log_email: mail that has gone is logged whole however many are logged at once; only the first check refuses (TSK-83)", async () => {
+  const mail = (n: number) => ({ to: ["jane@example.com"], subject: "Re: Load-in", text: "Thursday works." + SIGN, sent_at: "2026-11-30T17:58:00Z", gmail_message_id: `18c2f0a9b7d1e3f${n}`, skill_version: V11 })
+  const logs: [string, (d: WorkDeps, n: number) => Promise<unknown>, number][] = [
+    ["log_sent_email", (d, n) => logSentEmail(d, ME, { ...mail(n), ref: `TSK-${n}` }), 1],
+    ["log_email", (d, n) => logEmail(d, ME, mail(n)), 0],
+  ]
+  for (const [tool, log, completes] of logs) {
+    const db = new MemoryAgentDb(), d = taskDeps(db)
+    openRows(db, 9)
+    writesMade(db, WRITES_PER_HOUR - 8)
+    const stored = () => [db.col("crm_activities").size, db.commits, [...db.col("crm_tasks").values()].filter((t) => (t as { status: string }).status === "completed").length]
+    // No message is left stored with its task open, or without its `sent` entry.
+    await Promise.all([1, 2, 3, 4, 5, 6, 7, 8].map((n) => log(d, n)))
+    assert.deepEqual([stored(), db.retries], [[8, 8, 8 * completes], 0], tool)
+    // Past the limit, refused before the message is stored, a repeat included.
+    for (const n of [9, 1]) await assert.rejects(log(d, n), refusedWith("rate-limited"), tool)
+    assert.deepEqual(stored(), [8, 8, 8 * completes], tool)
+  }
+})
+
 test("my_open_tasks: the next_owner filter counts its own list, carries itself in the cursor, refuses a cursor from another filter; a stored deferral is an open row, and deferred stays at 0", async () => {
   const db = new MemoryAgentDb()
   const coord = { kind: "agent", agent: "build-coordinator", set_by: "founder", set_at: NOW }

@@ -2,7 +2,9 @@
  * The 434 connector's working tools, the reads and writes (lib/connector-434/work.ts decides; Polí slice 2).
  *
  * Each write is one transaction (lib/agent/ledger-server.ts `AgentDb.run`): the CRM write, its ledger task and the
- * task's entries commit together, or nothing does.
+ * task's entries commit together, or nothing does. It also counts the hour's writes again (`countHour`), so two calls at
+ * once cannot both pass the hourly limit (TSK-83). Not log_sent_email and log_email, whose mail has already gone: only
+ * `gate` holds them to the limit. Nor undo_task_edit, which adds no ledger task to count.
  *  - create_task: `task_created`, `run_started`, `edit_applied` (refs.record = the CRM task, reason `task-created`),
  *    then `done`. The task's short reference is taken from its counter in the same transaction, which also counts the
  *    hour's writes and looks for an open task with the same source_key, so two calls at once cannot both pass (TSK-83).
@@ -175,7 +177,7 @@ export async function versionGate(deps: Pick<WorkDeps, "publishedVersion">, call
   }
 }
 
-/** The hourly write limit's refusal, in one place for `gate` and `countedWrite`. */
+/** The hourly write limit's refusal, in one place for `gate` and `countHour`. */
 export const writeLimit = () => new WorkRefused(`You have made ${WRITES_PER_HOUR} writes in the last hour, the limit. Try again later.`, "rate-limited")
 
 /**
@@ -415,13 +417,15 @@ export async function saveConnectorDraft(deps: WorkDeps, caller: WorkCaller, inp
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
-    // Read again inside the transaction: the task may have been closed or reassigned since.
+    // Counted, and the task read, again inside the transaction: it may have been closed or reassigned since.
+    await countHour(deps, caller, tx, now)
     const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = draftRefusal(current, caller.assignee)
     if (again) throw again
     const draft = replyDraftRecord(d, caller.actor, current?.reply_draft, now)
     const { task, entries } = ledgerTask(`connector-draft-${id}-${draft.hash.slice(0, 12)}-${Date.parse(now)}`, DRAFT_OBJECTIVE, "save-draft", record, caller, now, { kind: "draft_queued", actor: caller.actor, refs: { record }, hashes: { draft: draft.hash } })
     tx.mergeDoc(CRM_TASKS, id, { reply_draft: draft }, { touchUpdatedAt: true })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: d.ref, saved: true as const, hash: draft.hash }
@@ -451,6 +455,8 @@ export async function logSentEmail(deps: WorkDeps, caller: WorkCaller, input: Lo
   const record = `${CRM_TASKS}:${id}`
   const taskId = `connector-sent-${id}-${messageKey(c.messageId).slice(0, 16)}`
   return deps.db.run(async (tx) => {
+    // Not counted again here: the mail has gone and is stored by now. A refusal, or the wait for the one document every
+    // counted write shares, would leave its task open and the ledger without the send.
     const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const existing = await tx.getTask(taskId)
     const again = sentRefusal(current, caller.assignee, c.messageId)
@@ -518,7 +524,8 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
-    // Read again inside the transaction: the task may have been closed or reassigned since.
+    // Counted, and the task read, again inside the transaction: it may have been closed or reassigned since.
+    await countHour(deps, caller, tx, now)
     const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = closeRefusal(current, who)
     if (again) throw again
@@ -534,6 +541,7 @@ export async function closeConnectorTask(deps: WorkDeps, caller: WorkCaller, inp
       closed,
       comments: [...comments, closeComment(c, { name: caller.assignee, email: caller.email }, `close-${Date.parse(now)}`, now)],
     }, { touchUpdatedAt: true })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: c.ref, closed: true as const, for_other: forOther }
@@ -556,7 +564,8 @@ export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: Add
   const id = found[0].id
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
-    // Read again inside the transaction: the task may have been closed or reassigned since.
+    // Counted, and the task read, again inside the transaction: it may have been closed or reassigned since.
+    await countHour(deps, caller, tx, now)
     const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const again = noteRefusal(current, who)
     if (again) throw again
@@ -565,6 +574,7 @@ export async function addTaskNote(deps: WorkDeps, caller: WorkCaller, input: Add
     })
     const comments = Array.isArray(current!.comments) ? current!.comments : []
     tx.mergeDoc(CRM_TASKS, id, { comments: [...comments, noteComment(c, { name: caller.assignee, email: caller.email }, `note-${Date.parse(now)}`, now)] }, { touchUpdatedAt: true })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: c.ref, noted: true as const, kind: c.kind }
@@ -584,6 +594,7 @@ export async function logEmail(deps: WorkDeps, caller: WorkCaller, input: LogEma
   const activity = `crm_activities:${recorded.id}`
   const taskId = `connector-logged-${messageKey(c.messageId).slice(0, 24)}`
   return deps.db.run(async (tx) => {
+    // Not counted again here, as in logSentEmail.
     if (await tx.getTask(taskId)) return { recorded: true as const, activity: recorded.id, repeat: true, flags }
     const reasonCode = flagReason(flags)
     const { task, entries } = ledgerTask(taskId, LOGGED_OBJECTIVE, "log-email", activity, caller, now, { kind: "sent", actor: caller.actor, refs: { record: activity, activity: recorded.id }, hashes: { sent: c.hash }, ...(reasonCode ? { reasonCode } : {}) })
@@ -690,7 +701,8 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
   const activityId = editActivityId(ledgerId, 1)
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
-    // Read again inside the transaction: the task may have been closed, reassigned or rewritten since.
+    // Counted, and the task read, again inside the transaction: it may have been closed, reassigned or rewritten since.
+    await countHour(deps, caller, tx, now)
     const current = shown(await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id), viewer)
     const opp = opportunityId ? await tx.getDoc<Record<string, unknown>>(CRM_COLLECTIONS.CLIENT_RECORDS, opportunityId) : null
     if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
@@ -745,6 +757,7 @@ export async function updateConnectorTask(deps: WorkDeps, caller: WorkCaller, in
       visibility: editVisibility(plan.changes),
     }))
     tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, activityId, { decision: "save", by: caller.email, at: now, activity_id: activityId })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return {
@@ -812,6 +825,7 @@ export async function handTaskToTeammate(deps: WorkDeps, caller: WorkCaller, inp
   const activityId = editActivityId(ledgerId, 1)
   const record = `${CRM_TASKS}:${id}`
   return deps.db.run(async (tx) => {
+    await countHour(deps, caller, tx, now)
     const current = await tx.getDoc<Record<string, unknown>>(CRM_TASKS, id)
     if (await tx.getTask(ledgerId)) throw new WorkRefused("That task was changed this same moment. Read it again. Nothing was written.", "conflict")
     const again = handRefusal(current, who)
@@ -837,6 +851,7 @@ export async function handTaskToTeammate(deps: WorkDeps, caller: WorkCaller, inp
       visibility: editVisibility(plan.changes),
     }))
     tx.createDoc(CRM_COLLECTIONS.ACTIVITY_TRIAGE, activityId, { decision: "save", by: caller.email, at: now, activity_id: activityId })
+    markCounted(tx, task.id, now)
     for (const e of entries) tx.appendEntry(e)
     tx.putTask(task)
     return { ref: c.ref, to, edit_id: activityId, undo_until: new Date(Date.parse(now) + UNDO_WINDOW_MS).toISOString(), changes: plan.changes.map((x) => changeFor(x, true)) }
