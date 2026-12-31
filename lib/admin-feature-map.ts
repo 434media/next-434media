@@ -51,6 +51,8 @@ const FULL = "requireFullAdmin: full admins and super admins"
 const SUPER = "requireSuperAdmin: super admins"
 const FOUNDER = "requireFounder: the founder's own addresses (lib/founder-guard.ts)"
 const SEND = "requireSendCapable: full admins and super admins"
+/** Added to a gate other people also pass: only the founder's own session is asked (lib/founder-step-up-server.ts). */
+const HIS_STEP_UP = "; the founder's own session also confirms with Touch ID (requireStepUpIfFounder)"
 const CONTENT = "requireContentRunner / canRunContent: the content permission"
 const STAFF = "requireStaff: full admins and crm_only"
 const OWN = "ownsRecord (lib/admin-roles.ts): crm_only and interns only their own; full admins any"
@@ -115,7 +117,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     actions: [
       { action: "Find, create and edit people and organizations; triage website arrivals; Lookup and restore", gate: ALL, kind: "edit" },
       { action: "Merge two people", gate: FULL, kind: "delete" },
-      { action: "Reply to a contact form", gate: SEND, kind: "send" },
+      { action: "Reply to a contact form", gate: `${SEND}${HIS_STEP_UP}`, kind: "send" },
       { action: "The founder's personal contacts and the Google Contacts sync", gate: "requireContactsOwner: the founder", kind: "founder" },
       { action: "The Cleanup screen: plan, move and undo a run", gate: FOUNDER, kind: "founder" },
     ],
@@ -135,7 +137,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
       { action: "Delete a lead", gate: OWN, kind: "delete" },
       { action: "Promote a partner-list member to a lead", gate: "hasFullAdmin, in the route", kind: "create" },
       { action: "Research a lead; generate a draft (model credits)", gate: FULL, kind: "paid" },
-      { action: "Send outreach; start a sequence", gate: SEND, kind: "send" },
+      { action: "Send outreach; start or resume a sequence", gate: `${SEND}${HIS_STEP_UP}`, kind: "send" },
     ],
     userTasks: ["Work the scored queue", "Research a lead", "Draft outreach", "Import a partner list", "Promote a member"],
     journey: { id: "leads" },
@@ -255,7 +257,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     actions: [
       { action: "Read the calendar; create and edit posts", gate: ALL, kind: "edit" },
       { action: "Approve, schedule, send back and mark posted", gate: CONTENT, kind: "publish" },
-      { action: "Publish to an owned Meta page; connect Canva", gate: "canSend and the content permission; Canva: super admin, production only", kind: "publish" },
+      { action: "Publish to an owned Meta page; connect Canva", gate: `canSend and the content permission${HIS_STEP_UP}; Canva: super admin, production only`, kind: "publish" },
       { action: "Generate and run the content pipeline", gate: SUPER, kind: "paid" },
     ],
     userTasks: ["Approve, then schedule, then mark posts as posted"],
@@ -271,7 +273,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     publicApi: [],
     actions: [
       { action: "Read a brand and its shares", gate: STAFF, kind: "read" },
-      { action: "Share the brand book with a vendor", gate: SEND, kind: "send" },
+      { action: "Share the brand book with a vendor", gate: `${SEND}${HIS_STEP_UP}`, kind: "send" },
       { action: "Edit a draft profile; publish or restore a version", gate: SUPER, kind: "publish" },
     ],
     userTasks: ["Read a brand", "Edit a draft profile", "Share the brand book"],
@@ -369,7 +371,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     publicApi: [],
     actions: [
       { action: "Read the team", gate: ALL, kind: "read" },
-      { action: "Manage team members and roles", gate: SUPER, kind: "edit" },
+      { action: "Manage team members and roles", gate: `${SUPER}${HIS_STEP_UP}, except to deactivate, sign out everywhere or edit a profile`, kind: "edit" },
       { action: "Read and set the brand goals", gate: FOUNDER, kind: "edit" },
     ],
     userTasks: ["Manage team members and roles", "Set brand goals"],

@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { SQUAD_LABELS, type SquadKey, type CurrentUser } from "../types"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
+import { withStepUp } from "@/components/admin/agents/step-up"
 
 type AdminRole = "crm_super_admin" | "full_admin" | "crm_only" | "intern"
 
@@ -91,11 +92,12 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
     }
     setSavingNew(true)
     try {
-      const res = await fetch("/api/admin/team-members", {
+      // Only the founder's own session is asked for Touch ID (lib/founder-step-up.ts); the server decides.
+      const res = await withStepUp(() => fetch("/api/admin/team-members", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(newMember),
-      })
+      }))
       const body = await res.json()
       if (!res.ok || !body.success) throw new Error(body.error ?? "Failed to add member")
       setNewMember({ name: "", email: "", role: "crm_only" })
@@ -112,11 +114,11 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
   const handleRoleChange = async (member: TeamMember, role: AdminRole) => {
     setPendingId(member.id)
     try {
-      const res = await fetch("/api/admin/team-members", {
+      const res = await withStepUp(() => fetch("/api/admin/team-members", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: member.id, role }),
-      })
+      }))
       const body = await res.json()
       if (!res.ok || !body.success) throw new Error(body.error ?? "Failed to update role")
       setToast({ message: `${member.name} → ${ROLE_LABELS[role].label}`, type: "success" })
@@ -133,11 +135,11 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
     if (member.isActive && !confirm(`Deactivate ${member.name}? They'll lose CRM access.`)) return
     setPendingId(member.id)
     try {
-      const res = await fetch("/api/admin/team-members", {
+      const res = await withStepUp(() => fetch("/api/admin/team-members", {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ id: member.id, isActive: !member.isActive }),
-      })
+      }))
       const body = await res.json()
       if (!res.ok || !body.success) throw new Error(body.error ?? `Failed to ${action} member`)
       setToast({ message: `${member.name} ${action}d`, type: "success" })
@@ -153,7 +155,7 @@ export function TeamMembersTab({ currentUser }: { currentUser: CurrentUser }) {
     if (!confirm(`Permanently delete ${member.name}? This removes the row entirely. Past assignments keep their name; they just won't appear in assignee pickers. Use Deactivate instead if you might restore them.`)) return
     setPendingId(member.id)
     try {
-      const res = await fetch(`/api/admin/team-members?id=${member.id}`, { method: "DELETE" })
+      const res = await withStepUp(() => fetch(`/api/admin/team-members?id=${member.id}`, { method: "DELETE" }))
       const body = await res.json()
       if (!res.ok || !body.success) throw new Error(body.error ?? "Failed to delete member")
       setToast({ message: `Deleted ${member.name}`, type: "success" })

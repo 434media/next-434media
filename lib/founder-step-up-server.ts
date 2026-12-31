@@ -1,11 +1,12 @@
 import { createHash } from "node:crypto"
 import { cookies } from "next/headers"
 import { CRM_COLLECTIONS } from "../types/crm-types"
-import { founderDecision, founderEmails } from "./founder-guard"
+import { FOUNDER_EMAIL_ENV, founderDecision, founderEmails, founderSettingShape } from "./founder-guard"
 import {
   STEP_UP_COOKIE,
   STEP_UP_REQUIRED,
   checkStepUp,
+  ifFounder,
   needsStepUp,
   sessionKey,
   type Challenge,
@@ -16,10 +17,12 @@ import {
   type StepUpStore,
   type StoredPasskey,
 } from "./founder-step-up"
+import type { User } from "./session-cookie"
 
 /**
- * The founder step-up's server half (TSK-114, H8): the Firestore store, the cookie, and requireFounderStepUp. The rules
- * and the cryptography are in lib/founder-step-up.ts. All three collections are server-only: the default database's
+ * The founder step-up's server half (TSK-114, H8): the Firestore store, the cookie, and the two gates,
+ * requireFounderStepUp (his own routes) and requireStepUpIfFounder (routes other people also use). The rules and the
+ * cryptography are in lib/founder-step-up.ts. All three collections are server-only: the default database's
  * client rules deny every read and write (firestore/default.rules).
  */
 
@@ -143,7 +146,8 @@ export async function setStepUpCookie(token: string, expiresAt: string): Promise
 /**
  * The step-up gate, called after requireFounder in a handler that loosens, spends, sends or connects money. An action
  * not in STEP_UP passes. Otherwise the session must hold a live step-up; a 403 carrying `stepUp: "required"` tells the
- * page to ask for Touch ID and retry. A store that cannot be read refuses (fails closed).
+ * page to ask for Touch ID and retry. A store that cannot be read refuses (fails closed). It answers 403 to everyone who
+ * is not the founder, so a route other people also use takes requireStepUpIfFounder instead.
  */
 export async function requireFounderStepUp(action: StepUpAction, where: string, store: StepUpStore = firestoreStepUpStore()): Promise<{ ok: true } | Denied> {
   if (!needsStepUp(action)) return { ok: true }
@@ -158,4 +162,24 @@ export async function requireFounderStepUp(action: StepUpAction, where: string, 
     console.error(`[founder-step-up] ${where}: the step-up could not be read; refusing`, e)
     return { error: "The step-up could not be checked; nothing was changed", status: 503 }
   }
+}
+
+/**
+ * The step-up gate on a route other people also use: changing admin access, sending email, publishing (founder,
+ * 2026-12-30, "only mine"). Call it after the route's own gate, with the session that gate admitted, before anything is
+ * read or written for the action. Someone else passes on that session alone: no second session read, no store read, so
+ * nothing here can refuse them. The founder needs a live step-up, exactly as in requireFounderStepUp.
+ */
+export async function requireStepUpIfFounder(action: StepUpAction, where: string, session: User | null, store?: StepUpStore): Promise<{ ok: true } | Denied> {
+  if (!needsStepUp(action)) return { ok: true }
+  const who = ifFounder(session, founderEmails())
+  if (who.kind === "pass") {
+    if (who.why === "not_configured") console.error(`[founder-step-up] ${where}: ${FOUNDER_EMAIL_ENV} holds no address (${founderSettingShape()}); ${action} went ahead without asking anyone for Touch ID`)
+    return { ok: true }
+  }
+  if (who.kind === "refuse") {
+    console.warn(`[founder-step-up] ${where}: ${action} refused (${who.why})`)
+    return { error: who.error, status: who.status }
+  }
+  return requireFounderStepUp(action, where, store ?? firestoreStepUpStore())
 }

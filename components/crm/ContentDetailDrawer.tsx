@@ -32,6 +32,7 @@ import {
 import type { ContentPost, ContentPostStatus, ContentProperty, SocialPlatform, TaskComment, CurrentUser, Asset, StoredAsset } from "./types"
 import { useTeamMembers } from "@/hooks/useTeamMembers"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
+import { withStepUp } from "@/components/admin/agents/step-up"
 import { GeneratePanel } from "./GeneratePanel"
 import { AssetLibraryPicker } from "./AssetLibraryPicker"
 import { DesignPreview } from "./DesignPreview"
@@ -1387,7 +1388,8 @@ function OwnedMetaPanel({ post, onChanged }: { post: ContentPost; onChanged?: ()
     setRecoveryOpen(false);setRecoveryEvidence("");setDuplicateRisk(false)
     setBusy(true);setError("")
     try {
-      const r=await fetch(endpoint,{method:"POST",credentials:"include",headers:{"content-type":"application/json"},body:JSON.stringify({batchId:batch?.id,hash:batch?.hash,...body})})
+      // Only the founder's own session is asked for Touch ID, and only to publish (lib/founder-step-up.ts); the server decides.
+      const r=await withStepUp(()=>fetch(endpoint,{method:"POST",credentials:"include",headers:{"content-type":"application/json"},body:JSON.stringify({batchId:batch?.id,hash:batch?.hash,...body})}))
       const data=await r.json();if(!mounted.current)return;if(data.batch)setBatch(data.batch);if(!r.ok)throw new Error(data.error||"Publisher action failed")
       setBatch(data.batch);setReviewed(false);setPreviews({})
     } catch(e){if(mounted.current)setError(e instanceof Error?e.message:"Publisher action failed")} finally {mutationBusy.current=false;if(mounted.current)setBusy(false)}

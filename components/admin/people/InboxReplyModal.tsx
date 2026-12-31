@@ -2,6 +2,7 @@
 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Loader2, X, Send, AlertCircle, Mail, MessageSquare } from "lucide-react"
+import { withStepUp } from "@/components/admin/agents/step-up"
 
 // Compose modal for answering a website inquiry by hand via Resend. Opens from
 // "Write reply" on an arrival in the People Inbox (it began in the old
@@ -144,7 +145,8 @@ export function InboxReplyModal({
     setIsSending(true)
     setError(null)
     try {
-      const res = await fetch(`/api/admin/contact-forms/${submission.id}/reply`, {
+      // Only the founder's own session is asked for Touch ID (lib/founder-step-up.ts); the server decides.
+      const res = await withStepUp(() => fetch(`/api/admin/contact-forms/${submission.id}/reply`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -152,7 +154,7 @@ export function InboxReplyModal({
           subject: subject.trim(),
           body,
         }),
-      })
+      }))
       const data = await res.json().catch(() => null)
       if (!res.ok || !data?.success) {
         throw new Error(data?.error || "Failed to send reply")

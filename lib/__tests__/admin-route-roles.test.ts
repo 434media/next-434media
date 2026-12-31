@@ -328,8 +328,8 @@ test("the founder-only handlers are exactly FOUNDER_ONLY, and each awaits requir
 })
 
 /**
- * TSK-114 (H8). The founder step-up: each handler that loosens, spends, sends or connects money also calls
- * requireFounderStepUp with its action (lib/founder-step-up.ts STEP_UP), and no other handler does. A stop and every
+ * TSK-114 (H8). The founder step-up on his own routes: each handler that loosens, spends, sends or connects money also
+ * calls requireFounderStepUp with its action (lib/founder-step-up.ts STEP_UP), and no other handler does. A stop and every
  * tightening on the Agents switch are decided before the step-up, so a safety stop never waits on Touch ID.
  */
 const STEP_UP_ROUTES: Record<string, string> = {
@@ -356,6 +356,134 @@ test("the step-up handlers are exactly STEP_UP_ROUTES, each with its action, and
   assert.match(controls, /controlsChangeLoosens\(before, change\)/, "only a loosening change steps up")
   const review = byKey.get("review/[id] POST")!.body!
   assert.match(review, /if \(decision === "approved"\) \{\s*const step = await requireFounderStepUp\("send"/, "a rejection stays one click")
+})
+
+/**
+ * The founder's own step-up on routes other people also use (founder, 2026-12-30, "only mine"): changing admin access,
+ * sending email, publishing. Each calls requireStepUpIfFounder with its action and the session its own gate admitted.
+ * None may call requireFounder or requireFounderStepUp, which answer 403 to everyone else.
+ * founder-touch-id-actions.test.ts runs these handlers and shows who is asked and who is not.
+ */
+const STEP_UP_IF_FOUNDER: Record<string, StepUpAction> = {
+  "team-members POST": "team-access",
+  "team-members PATCH": "team-access",
+  "team-members DELETE": "team-access",
+  "leads/[id]/send-outreach POST": "send",
+  "leads/[id]/sequence POST": "send",
+  "contact-forms/[id]/reply POST": "send",
+  "brands/[id]/shares POST": "send",
+  "content/rows/[rowId] POST": "publish",
+  "crm/content-posts/[id]/owned-meta POST": "publish",
+}
+
+test("the handlers that ask only the founder are exactly STEP_UP_IF_FOUNDER, and none of them shuts anyone else out", () => {
+  const calling = ALL.filter((h) => h.body !== null && /\brequireStepUpIfFounder\s*\(/.test(h.body)).map((h) => h.key).sort()
+  assert.deepEqual(calling, Object.keys(STEP_UP_IF_FOUNDER).sort(), "a handler was added or removed: update STEP_UP_IF_FOUNDER")
+  const byKey = new Map(ALL.map((h) => [h.key, h.body ?? ""]))
+  for (const [key, action] of Object.entries(STEP_UP_IF_FOUNDER)) {
+    const body = byKey.get(key)!
+    assert.equal(body.match(/requireStepUpIfFounder\s*\(/g)!.length, 1, key)
+    assert.match(body, new RegExp(`await requireStepUpIfFounder\\("${action}",\\s*"[^"]+",\\s*(auth|authResult)\\.session\\)`), `${key}: its action, and the session its own gate admitted`)
+    assert.match(body, /error:\s*step\.error,\s*stepUp:\s*step\.stepUp/, `${key}: the answer the page retries on`)
+    assert.ok(STEP_UP.has(action), `${action} is in STEP_UP`)
+    assert.doesNotMatch(body, /\b(requireFounder|requireFounderStepUp|founderContext)\s*\(/, `${key}: everyone else keeps the gate they have`)
+  }
+  assert.match(byKey.get("team-members PATCH")!, /if \(teamEditNeedsStepUp\(\{ signOutEverywhere, role, email, isActive \}\)\) \{\s*const step = await requireStepUpIfFounder/)
+  assert.match(byKey.get("leads/[id]/sequence POST")!, /if \(action === "enroll" \|\| action === "resume"\) \{\s*const step = await requireStepUpIfFounder/)
+  assert.match(byKey.get("content/rows/[rowId] POST")!, /if \(body\.action === "publish"\) \{\s*const step = await requireStepUpIfFounder/)
+  assert.match(byKey.get("crm/content-posts/[id]/owned-meta POST")!, /if\(body\.action==="execute" \|\| body\.action==="recover-facebook"\) \{\s*const step=await requireStepUpIfFounder/)
+})
+
+/**
+ * Nothing new sends, posts or edits the roster without asking him. Mail leaves only through lib/resend.ts and a post only
+ * through lib/instagram-publishing.ts, so an admin route whose imports reach either one, at any depth, either has a
+ * step-up gate or is listed here with why it needs none. Reaching a module is not calling it: most of these load it for
+ * something else.
+ */
+const REACHES_A_SENDER_UNGATED: Record<string, string> = {
+  ask: "reads the drafts waiting (readWaiting); Ask sends only through ask/send, which steps up",
+  "ask/confirm": "as ask: CRM writes the person confirmed, no send",
+  "ask/undo": "as ask: takes back a CRM write, no send",
+  "agent/controls": "the Agents switch; loosening it steps up in the same handler",
+  "agent/scout": "reads the scout's runs; no send",
+  "agent/scout/[id]": "his decision on a proposal; no send",
+  review: "reads the drafts and the switch; no send",
+  "review/dismiss": "closes an arrival with no reply; no send",
+  "review/waiting": "reads the drafts waiting; no send",
+  "crm/tasks": "loads the assistants' tool catalog for a hand-over; no send",
+  "crm/cohort-tasks": "a notice to 434's own team",
+  "crm/content-posts": "the approval notice to 434's own team",
+  "crm/content-posts/[id]/decision": "a notice to a teammate; approving posts nothing until scheduled publishing, when it joins the gate",
+  "crm/notifications": "assignment and comment notices to teammates only (lib/notifications.ts drops every other address)",
+  "content/create-run": "exports designs from Canva into Review; posts nothing",
+  "content/media-canva": "exports a design from Canva; posts nothing",
+  "content-pipeline/drafts/[id]": "writes drafts into Review and tells the team; posts nothing",
+  "content-pipeline/generate": "writes drafts into Review and tells the team; posts nothing",
+  "content-pipeline/run": "writes drafts into Review and tells the team; posts nothing",
+  "owned-meta/canva/callback": "connects Canva; posts nothing",
+  "owned-meta/canva/connect": "connects Canva; posts nothing",
+}
+/** The calls that send or post, in a handler's own body. Each comes after a step-up gate. */
+const SENDS_OR_POSTS = /\.(?:emails|batch)\.send\(|\b(?:runSequenceStep|sendBrandShare|sendApproval|sendFromCard|executeOwnedMeta)\(/
+const STEP_UP_CALL = /\bawait\s+(?:requireStepUpIfFounder|requireFounderStepUp)\(/
+
+/** The modules a file loads at run time: imports and re-exports (not types) and dynamic import(). */
+function loads(file: string): string[] {
+  const src = readFileSync(file, "utf8")
+  const specs = [
+    ...[...src.matchAll(/^\s*(?:import|export)\s+(type\s+)?[^;]*?\sfrom\s+["']([^"']+)["']/gm)].filter((m) => !m[1]).map((m) => m[2]),
+    ...[...src.matchAll(/^\s*import\s+["']([^"']+)["']/gm)].map((m) => m[1]),
+    ...[...src.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)].map((m) => m[1]),
+  ]
+  return specs.flatMap((spec) => {
+    if (spec === "resend") return [join(ROOT, "lib", "resend.ts")]
+    const base = spec.startsWith("@/") ? join(ROOT, spec.slice(2)) : spec.startsWith(".") ? join(file, "..", spec) : null
+    const hit = base && [base, `${base}.ts`, `${base}.tsx`, join(base, "index.ts")].find((p) => existsSync(p) && statSync(p).isFile())
+    return hit ? [hit] : []
+  })
+}
+const loadsOf = new Map<string, string[]>()
+function reachesSender(file: string): boolean {
+  const out = [join(ROOT, "lib", "resend.ts"), join(ROOT, "lib", "instagram-publishing.ts")]
+  const seen = new Set([file])
+  for (const f of seen) {
+    if (out.includes(f)) return true
+    if (!loadsOf.has(f)) loadsOf.set(f, loads(f))
+    for (const next of loadsOf.get(f)!) seen.add(next)
+  }
+  return false
+}
+
+test("an admin route that can send or post asks the founder first, or says why it need not", () => {
+  const gated = new Set([...Object.keys(STEP_UP_IF_FOUNDER), ...Object.keys(STEP_UP_ROUTES)].map((k) => k.slice(0, k.lastIndexOf(" "))))
+  const reaching = files(API, /^route\.(ts|tsx)$/).filter(reachesSender).map((f) => relative(API, f).split(sep).slice(0, -1).join("/"))
+  assert.ok(reaching.includes("leads/[id]/send-outreach") && reaching.includes("content/rows/[rowId]"), "the scan finds a sender and a publisher")
+  const unexplained = reaching.filter((r) => !gated.has(r) && !(r in REACHES_A_SENDER_UNGATED))
+  assert.deepEqual(unexplained, [], "call requireStepUpIfFounder before it sends or posts, or list the route in REACHES_A_SENDER_UNGATED with a reason")
+  const stale = Object.keys(REACHES_A_SENDER_UNGATED).filter((r) => !reaching.includes(r))
+  assert.deepEqual(stale, [], "no longer reaches a sender: remove the entry")
+  for (const [route, why] of Object.entries(REACHES_A_SENDER_UNGATED)) assert.ok(why.length > 10, `${route}: give a reason`)
+
+  const calls = ALL.filter((h) => SENDS_OR_POSTS.test(h.body ?? ""))
+  assert.ok(calls.length >= 8, `only ${calls.length} handlers send or post in their own body`)
+  const early = calls.filter((h) => { const gate = h.body!.search(STEP_UP_CALL); return gate < 0 || gate > h.body!.search(SENDS_OR_POSTS) }).map((h) => h.key)
+  assert.deepEqual(early, [], "sends or posts before the step-up gate, or without one")
+})
+
+/** Handlers that write to the roster without the gate, each with what they cannot change. */
+const ROSTER_WRITES_UNGATED: Record<string, string> = {
+  "profile PATCH": "the caller's own name and picture; never a role, a permission, an address or the active state",
+}
+
+test("an admin handler that writes to the roster asks the founder first, or says why it need not", () => {
+  const writes = files(API, /^route\.(ts|tsx)$/).flatMap((file) => {
+    if (!/["'`]crm_team_members["'`]|CRM_COLLECTIONS\.TEAM_MEMBERS/.test(readFileSync(file, "utf8"))) return []
+    const route = relative(API, file).split(sep).slice(0, -1).join("/")
+    return ALL.filter((h) => h.key.startsWith(`${route} `) && /\.(add|set|create|update|delete)\(/.test(h.body ?? "")).map((h) => h.key)
+  })
+  assert.deepEqual(writes.filter((k) => !(k in STEP_UP_IF_FOUNDER)).sort(), Object.keys(ROSTER_WRITES_UNGATED).sort(), "call requireStepUpIfFounder, or list the handler in ROSTER_WRITES_UNGATED with a reason")
+  const profile = ALL.find((h) => h.key === "profile PATCH")!.body!
+  assert.match(profile, /const \{ name, picture \} = body/, "the profile takes a name and a picture and nothing else")
 })
 
 /**

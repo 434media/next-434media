@@ -1,5 +1,6 @@
 import { type NextRequest, NextResponse } from "next/server"
 import { requireSendCapable } from "@/lib/auth"
+import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { generateGatewayText, GATEWAY_TEXT_MODELS } from "@/lib/ai-gateway-text"
 import { buildLeadOutreachPrompt, buildTemplateFillPrompt } from "@/lib/lead-prompt"
 import { getSequenceTemplates } from "@/lib/outreach-templates"
@@ -42,6 +43,9 @@ function parseFilledEmail(text: string, fallbackSubject: string): { subject: str
 //  enroll — store the rep-confirmed 3 steps, activate, and send step 1 now
 //  pause/resume/stop — manage an active sequence; a resume with a step in doubt needs `alreadySent`, whether that step
 //  went out
+//
+// Enroll and resume send email, so the founder's own session confirms with Touch ID first; no one else is asked. Draft,
+// pause and stop send nothing and never wait.
 export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const auth = await requireSendCapable()
   if ("error" in auth) {
@@ -56,6 +60,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     return NextResponse.json({ error: "Invalid JSON body" }, { status: 400 })
   }
   const action = body.action
+
+  if (action === "enroll" || action === "resume") {
+    const step = await requireStepUpIfFounder("send", "POST /api/admin/leads/[id]/sequence", auth.session)
+    if ("error" in step) return NextResponse.json({ error: step.error, stepUp: step.stepUp }, { status: step.status })
+  }
 
   const lead = await getLeadById(id)
   if (!lead) return NextResponse.json({ error: "Lead not found" }, { status: 404 })
