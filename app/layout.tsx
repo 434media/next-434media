@@ -142,7 +142,7 @@ export const viewport = {
  * It reads no cookies or headers and fetches nothing, so it never makes a page
  * dynamic. Public pages get their structured data, trackers and chrome from
  * app/(site)/layout.tsx and app/(shop)/layout.tsx (components/PublicShell.tsx);
- * /admin, /travel and /squads get none of it (2b fix 9).
+ * /admin and /travel get none of it (2b fix 9).
  */
 export default function RootLayout({
   children,

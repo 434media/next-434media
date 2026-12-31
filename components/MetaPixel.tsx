@@ -8,7 +8,7 @@ import { isTrackedPath, META_PIXEL_COOKIE } from "@/lib/tracking-scope"
 /**
  * Meta Pixel, gated by route and by jurisdiction.
  *
- * Route: /admin, /travel and /squads never load it (UNTRACKED_PREFIXES in
+ * Route: /admin and /travel, among others, never load it (UNTRACKED_PREFIXES in
  * lib/tracking-scope.ts). Those routes also sit outside the public layouts, so
  * this component is not rendered there at all; the check stays as a backstop.
  *

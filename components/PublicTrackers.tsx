@@ -8,8 +8,8 @@ import { isTrackedPath } from "@/lib/tracking-scope"
  * Google Tag Manager, GA4 and the LinkedIn Insight Tag, on public routes only.
  *
  * These were in the root layout and loaded on every route, so the team's CRM
- * sessions (/admin), travellers' private itineraries (/travel) and the deck
- * (/squads) were recorded alongside customer traffic (2b audit §3). The Meta
+ * sessions (/admin) and travellers' private itineraries (/travel) were
+ * recorded alongside customer traffic (2b audit §3). The Meta
  * Pixel was already gated this way; all four now share one list,
  * UNTRACKED_PREFIXES in lib/tracking-scope.ts.
  *
