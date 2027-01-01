@@ -320,11 +320,11 @@ test("loosening needs a step-up: resume, a mode up, sends on, Ask on; and any lo
 })
 
 test("STEP_UP holds every action, and sends sit on one line of their own (Q2: taking them out is a one-line change)", () => {
-  assert.deepEqual([...STEP_UP].sort(), ["agents-loosen", "exam-spend", "publish", "quickbooks-connect", "send", "skill-pin", "team-access"])
+  assert.deepEqual([...STEP_UP].sort(), ["agents-loosen", "contacts-delete", "exam-spend", "publish", "quickbooks-connect", "send", "skill-pin", "team-access"])
   const src = readFileSync(join(__dirname, "..", "founder-step-up.ts"), "utf8")
   const lines = src.split("\n").filter((l) => /^\s*"send",/.test(l))
   assert.equal(lines.length, 1)
-  assert.doesNotMatch(lines[0], /"(agents-loosen|skill-pin|exam-spend|quickbooks-connect|team-access|publish)"/)
+  assert.doesNotMatch(lines[0], /"(agents-loosen|skill-pin|exam-spend|quickbooks-connect|team-access|publish|contacts-delete)"/)
 })
 
 test("ifFounder: the founder confirms, his unverified address and no session are refused, and everyone else passes", () => {
