@@ -5,7 +5,14 @@ import { useState, useRef, useEffect } from "react"
 import { motion, AnimatePresence } from "motion/react"
 import { Check, Loader2 } from "lucide-react"
 import { Select } from "@/components/ui/Select"
-import { BUDGET_RANGES, ORGANIZATION_TYPES, REQUEST_OPTIONS } from "@/lib/start-a-production"
+import {
+  BUDGET_RANGES,
+  ORGANIZATION_TYPES,
+  REFERRAL_OTHER,
+  REFERRAL_SOURCES,
+  REQUEST_OPTIONS,
+  referralAnswer,
+} from "@/lib/start-a-production"
 
 interface ContactFormProps {
   className?: string
@@ -25,7 +32,7 @@ const REQUIRED: Array<[name: string, message: string]> = [
   ["message", "Tell us what you want to produce or accomplish"],
   ["timeline", "Timeline is required"],
   ["budgetRange", "Choose a budget range"],
-  ["referralSource", "Tell us how you heard about 434"],
+  ["referralSource", "Choose how you heard about 434"],
 ]
 
 type ControlProps = {
@@ -52,6 +59,8 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
   const [hasSubmitted, setHasSubmitted] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
+  // The choice in "How did you hear about 434?": Other opens a text box under it.
+  const [referral, setReferral] = useState("")
   const formRef = useRef<HTMLFormElement>(null)
   const firstNameRef = useRef<HTMLInputElement>(null)
 
@@ -99,6 +108,12 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
       errors.email = "Please enter a valid email address"
     }
 
+    // Other needs its text; the two are sent as the one answer.
+    if (values.referralSource === REFERRAL_OTHER) {
+      values.referralSource = referralAnswer(REFERRAL_OTHER, (formData.get("referralOther") as string) || "")
+      if (!values.referralSource) errors.referralOther = "Tell us how you heard about 434"
+    }
+
     setFieldErrors(errors)
 
     if (Object.keys(errors).length > 0) {
@@ -124,6 +139,7 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
 
       setHasSubmitted(true)
       if (formRef.current) formRef.current.reset()
+      setReferral("")
 
       // Reset success message after 5 seconds
       setTimeout(() => {
@@ -172,7 +188,7 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
   )
 
   // The branded dropdown (components/ui/Select.tsx), not a native <select>.
-  const select = (options: readonly string[]) =>
+  const select = (options: readonly string[], onChange?: (value: string) => void) =>
     function SelectControl(props: ControlProps) {
       return (
         <Select
@@ -181,6 +197,7 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
           options={options}
           invalid={props["aria-invalid"]}
           describedBy={props["aria-describedby"]}
+          onChange={onChange}
         />
       )
     }
@@ -264,7 +281,9 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
                 <>
                   {field("timeline", "Timeline", (p) => <input type="text" required aria-required="true" placeholder="Target date or window" {...p} />, { span: false })}
                   {field("budgetRange", "Budget range", select(BUDGET_RANGES), { span: false })}
-                  {field("referralSource", "How did you hear about 434?", (p) => <input type="text" required aria-required="true" {...p} />)}
+                  {field("referralSource", "How did you hear about 434?", select(REFERRAL_SOURCES, setReferral))}
+                  {referral === REFERRAL_OTHER &&
+                    field("referralOther", "Tell us how", (p) => <input type="text" required aria-required="true" maxLength={200} {...p} />)}
 
                   {error && (
                     <p className="sm:col-span-2 t-body-s text-(--color-fn-error)" role="alert">

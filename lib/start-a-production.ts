@@ -38,6 +38,27 @@ export const ORGANIZATION_TYPES = [
   "Other organization",
 ] as const
 
+// How the prospect heard about 434. 9.5 requires the answer and lists no options, so this list is the site's own, not
+// the master's. "Other" opens a text box, and the two are stored together ("Other: a friend's newsletter").
+export const REFERRAL_OTHER = "Other"
+export const REFERRAL_SOURCES = [
+  "Word of mouth or referral",
+  "Worked with 434 before",
+  "Social media",
+  "Web search",
+  "AI assistant, such as ChatGPT or Claude",
+  "Email or newsletter",
+  "Event",
+  "News or press",
+  REFERRAL_OTHER,
+] as const
+
+/** The one value stored for "How did you hear about 434?", or "" when it is not answered (Other needs its text). */
+export function referralAnswer(choice: string, other: string): string {
+  if (choice !== REFERRAL_OTHER) return choice.trim()
+  return other.trim() ? `${REFERRAL_OTHER}: ${other.trim()}` : ""
+}
+
 export type RequestOption = (typeof REQUEST_OPTIONS)[number]
 export type BudgetRange = (typeof BUDGET_RANGES)[number]
 export type OrganizationType = (typeof ORGANIZATION_TYPES)[number]
