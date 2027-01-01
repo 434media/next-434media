@@ -311,6 +311,8 @@ const FOUNDER_ONLY = [
   "core/cleanup/add-plan POST", "core/cleanup/plan POST",
   // Taking the phone's personal details out of the CRM (his rule of 2026-12-28).
   "core/contact-trim GET", "core/contact-trim POST",
+  // Taking the phone's contacts back out of the CRM, for good (TSK-217).
+  "core/phone-contacts-unwind GET", "core/phone-contacts-unwind POST",
   // A brand's yearly goal is the company's (TSK-179).
   "crm/brand-goals GET", "crm/brand-goals PATCH",
   "engine/exam GET", "engine/exam POST",
@@ -341,6 +343,7 @@ const STEP_UP_ROUTES: Record<string, string> = {
   "review/[id] POST": "send",
   "review/[id]/send POST": "send",
   "ask/send POST": "send",
+  "core/phone-contacts-unwind POST": "contacts-delete",
 }
 
 test("the step-up handlers are exactly STEP_UP_ROUTES, each with its action, and Stop all comes before it", () => {

@@ -117,6 +117,19 @@ const REASON_WORDS: Record<LookupReason, string> = {
   marked: "marked by hand",
 }
 
+/**
+ * Reopen or end again a link a mark lists. One that is no longer stored is passed over: the contact or company at its
+ * other end was deleted for good (./phone-contacts-unwind.ts), and the record itself still comes back.
+ */
+async function setListedLink(store: CoreStore, id: string, active: boolean): Promise<void> {
+  try {
+    await store.updateAffiliation(id, { active })
+  } catch (e) {
+    // gRPC NOT_FOUND (5).
+    if ((e as { code?: unknown } | null)?.code !== 5) throw e
+  }
+}
+
 /** Move a stored record into the Lookup. Returns the mark as written. */
 export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Promise<LookupMark> {
   if (!LOOKUP_REASONS.includes(input.reason)) throw new CoreRuleError("Unknown reason for the Lookup.", 400, "bad_reason")
@@ -204,7 +217,7 @@ export async function restoreFromLookup(store: CoreStore, input: LookupRestoreIn
     if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at, restoring: true })
     // Links first, then the mark. A stop in between leaves the mark, and the list of its links, for the next try; an open
     // link to a Lookup record shows nowhere. The other way round, a stop left a link ended with nothing to say so.
-    for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })
+    for (const link of mark.before.ended_links) await setListedLink(store, link.id, true)
     await store.setLookupMark(input.kind, record.id, null, addRun ? { restoredByRun: addRun } : undefined)
   }
   await logEdit(
@@ -253,7 +266,7 @@ export async function returnToLookup(store: CoreStore, input: LookupReturnInput)
   else if (current.at !== mark.at || current.by !== mark.by || current.run_id !== mark.run_id) {
     throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
   }
-  for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: false })
+  for (const link of mark.before.ended_links) await setListedLink(store, link.id, false)
   await logEdit(
     store,
     kind,
