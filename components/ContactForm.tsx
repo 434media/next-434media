@@ -9,6 +9,7 @@ import {
   BUDGET_RANGES,
   ORGANIZATION_TYPES,
   REFERRAL_OTHER,
+  REFERRAL_PERSON,
   REFERRAL_SOURCES,
   REQUEST_OPTIONS,
   referralAnswer,
@@ -59,7 +60,7 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
   const [hasSubmitted, setHasSubmitted] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({})
-  // The choice in "How did you hear about 434?": Other opens a text box under it.
+  // The choice in "How did you hear about 434?": Referral and Other open a text box under it.
   const [referral, setReferral] = useState("")
   const formRef = useRef<HTMLFormElement>(null)
   const firstNameRef = useRef<HTMLInputElement>(null)
@@ -108,10 +109,10 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
       errors.email = "Please enter a valid email address"
     }
 
-    // Other needs its text; the two are sent as the one answer.
-    if (values.referralSource === REFERRAL_OTHER) {
-      values.referralSource = referralAnswer(REFERRAL_OTHER, (formData.get("referralOther") as string) || "")
-      if (!values.referralSource) errors.referralOther = "Tell us how you heard about 434"
+    // The choice and its text are sent as the one answer. Other needs its text; a referral may be left unnamed.
+    if (values.referralSource) {
+      values.referralSource = referralAnswer(values.referralSource, (formData.get("referralDetail") as string) || "")
+      if (!values.referralSource) errors.referralDetail = "Tell us how you heard about 434"
     }
 
     setFieldErrors(errors)
@@ -282,8 +283,10 @@ export function ContactForm({ className = "", isVisible = true }: ContactFormPro
                   {field("timeline", "Timeline", (p) => <input type="text" required aria-required="true" placeholder="Target date or window" {...p} />, { span: false })}
                   {field("budgetRange", "Budget range", select(BUDGET_RANGES), { span: false })}
                   {field("referralSource", "How did you hear about 434?", select(REFERRAL_SOURCES, setReferral))}
+                  {referral === REFERRAL_PERSON &&
+                    field("referralDetail", "Who can we thank?", (p) => <input type="text" maxLength={200} {...p} />, { required: false })}
                   {referral === REFERRAL_OTHER &&
-                    field("referralOther", "Tell us how", (p) => <input type="text" required aria-required="true" maxLength={200} {...p} />)}
+                    field("referralDetail", "Tell us how", (p) => <input type="text" required aria-required="true" maxLength={200} {...p} />)}
 
                   {error && (
                     <p className="sm:col-span-2 t-body-s text-(--color-fn-error)" role="alert">
