@@ -30,7 +30,7 @@ export async function POST(request: NextRequest) {
     }
     // A record in the Lookup (TSK-117) is out of the CRM: restore it before linking it.
     if (isInLookup(person) || isInLookup(org)) {
-      return NextResponse.json({ error: "One of these is in the Lookup; restore it first", code: "in_lookup" }, { status: 409 })
+      return NextResponse.json({ error: "One of these is in the Removed list; restore it first", code: "in_lookup" }, { status: 409 })
     }
     const link = await ensureAffiliation(firestoreCoreStore, person.id, org.id, role, optString(body?.title, 200))
     await openPrivateCompanies(firestoreCoreStore, person.id, [org.id], { founder: canHandlePersonal(viewer), actor: auth.session.email })

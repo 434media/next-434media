@@ -1,5 +1,5 @@
 // The address book on a Person: the copy the Google Contacts sync kept of a contact. The sync is gone (TSK-217) and nothing
-// writes a new one; a few People still hold theirs until ./phone-contacts-unwind.ts takes it off.
+// writes a new one; those in the CRM were cleared on 2027-01-01. An old record may still hold one.
 //
 // What the CRM may keep of one is the founder's rule of 2026-12-28: "The only thing that should be in the CRM is a phone
 // number a name the company and email address", with business details that are plainly relevant. So: the name, emails,

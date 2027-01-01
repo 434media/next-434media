@@ -263,7 +263,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
         ? `${whoOf(item)} is back in the CRM. Decide the arrival now.`
       : decision === "save"
         ? answer?.inLookup
-          ? `${whoOf(item)} is in the Lookup, private to you.`
+          ? `${whoOf(item)} is in the Removed list, private to you.`
           : `${whoOf(item)} saved as a contact.`
         : "Dismissed."
   const putBack = (item: InboxItem) =>
@@ -366,7 +366,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     { id: "inbox", label: "Inbox", icon: Inbox, count: inbox?.length },
     { id: "people", label: "People", icon: Users, count: people?.length },
     { id: "organizations", label: "Organizations", icon: Building2, count: orgs?.length },
-    { id: "lookup", label: "Lookup", icon: Archive, count: lookupCount },
+    { id: "lookup", label: "Removed", icon: Archive, count: lookupCount },
   ]
 
   return (
@@ -712,7 +712,7 @@ function TriageButtons({
       <div className="flex gap-1.5">
         <button
           disabled={busy}
-          title="Bring this person back from the Lookup, as they were"
+          title="Bring this person back from the Removed list, as they were"
           onClick={() => onTriage(item, "restore")}
           className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
         >
@@ -853,7 +853,7 @@ function short(v: unknown): string {
   return t.length > 120 ? `${t.slice(0, 119)}…` : t
 }
 
-/** The copy of the phone's contact a few People still hold, until the unwind takes it off (lib/core-model/address-book.ts). Read only here; edits go through the Person's fields. */
+/** The copy of the phone's contact an old record may still hold (lib/core-model/address-book.ts). Read only here; edits go through the Person's fields. */
 function AddressBookFields({ book }: { book: AddressBook }) {
   const rows: Array<[string, string]> = [
     ["Emails", book.emails.map((e) => (e.type ? `${e.value} (${e.type})` : e.value)).join(", ")],

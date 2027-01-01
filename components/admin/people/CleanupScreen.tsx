@@ -88,7 +88,7 @@ function progress(run: Run): string {
   if (run.status === "proposed") return `${people(run.total)} to add, 200 at a time.`
   return [
     `Added ${n(run.moved)} of ${people(run.total)}${run.companies ? `, with ${organizations(run.companies)}` : ""}${run.skipped ? `; ${n(run.skipped)} skipped (added, moved or merged since the plan)` : ""}`,
-    run.restored ? `${records(run.restored)} put in the Lookup by Undo` : "",
+    run.restored ? `${records(run.restored)} put in the Removed list by Undo` : "",
     run.undo_skipped ? `${n(run.undo_skipped)} left alone by Undo (edited, moved or in use since)` : "",
   ]
     .filter(Boolean)
@@ -156,8 +156,8 @@ export function CleanupScreen() {
           : run.kind === "move"
             ? "Undone. Every record this run moved is back in the CRM."
             : left
-              ? `Undone. What this run added is in the Lookup, except ${records(left)} edited, moved or in use since.`
-              : "Undone. Everything this run added is in the Lookup.",
+              ? `Undone. What this run added is in the Removed list, except ${records(left)} edited, moved or in use since.`
+              : "Undone. Everything this run added is in the Removed list.",
       )
     } catch (e) {
       setError(`${(e as Error).message}. The run stopped where it was; click again to carry on from there.`)
@@ -182,11 +182,11 @@ export function CleanupScreen() {
     <div className="min-dvh bg-neutral-50 text-neutral-900">
       <main className="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6 sm:py-8">
         <Link href="/admin/people?tab=lookup" className="inline-flex items-center gap-1 text-xs text-neutral-500 hover:text-neutral-800">
-          <ArrowLeft className="w-3.5 h-3.5" /> People · Lookup
+          <ArrowLeft className="w-3.5 h-3.5" /> People · Removed
         </Link>
         <h1 className="mt-2 text-lg font-semibold text-neutral-900">Cleanup</h1>
         <p className="mt-1 text-sm text-neutral-500">
-          Moves the people and companies tied to nothing out of the CRM into the Lookup, and adds the people the CRM is missing.
+          Moves the people and companies tied to nothing out of the CRM into the Removed list, and adds the people the CRM is missing.
           Nothing is deleted, and a run can be undone until it is closed.
         </p>
 
@@ -217,7 +217,7 @@ export function CleanupScreen() {
               CRM: {people(totals.crm_people + totals.crm_old_people)}, {organizations(totals.crm_organizations + totals.crm_old_organizations)}
               {totals.crm_old_people + totals.crm_old_organizations > 0 &&
                 ` (${n(totals.crm_old_people)} and ${n(totals.crm_old_organizations)} of them read from the old client, lead and form lists)`}
-              . Lookup: {people(totals.lookup_people)}, {organizations(totals.lookup_organizations)}.
+              . Removed: {people(totals.lookup_people)}, {organizations(totals.lookup_organizations)}.
             </p>
           ) : (
             <p className="mt-2 text-sm text-neutral-500">{runs === null ? "Reading…" : "Could not be read."}</p>
@@ -306,7 +306,7 @@ function RunCard({ run, busy, working, confirming, onAct, onCancel }: { run: Run
       <p className="mt-3 text-sm leading-relaxed text-neutral-800 tabular-nums">{run.line}</p>
       {inLookup && inLookup.people + inLookup.organizations > 0 && (
         <p className="mt-1 text-xs text-neutral-500 tabular-nums">
-          Already in the Lookup, left as they are: {people(inLookup.people)}, {organizations(inLookup.organizations)}.
+          Already in the Removed list, left as they are: {people(inLookup.people)}, {organizations(inLookup.organizations)}.
         </p>
       )}
       <p className="mt-3 text-xs text-neutral-500 tabular-nums">{progress(run)}</p>
@@ -326,7 +326,7 @@ function RunCard({ run, busy, working, confirming, onAct, onCancel }: { run: Run
                 : run.status === "proposed"
                   ? add
                     ? "Add to the CRM"
-                    : "Move to the Lookup"
+                    : "Move to the Removed list"
                   : `Carry on ${add ? "adding" : "moving"}`}
           </button>
         )}
@@ -337,7 +337,7 @@ function RunCard({ run, busy, working, confirming, onAct, onCancel }: { run: Run
             className="inline-flex items-center gap-1.5 rounded-md border border-neutral-200 px-3 py-2 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
           >
             <ArchiveRestore className="w-3.5 h-3.5" />
-            {working === "undo" ? `Undoing… ${n(run.restored)} ${add ? "put in the Lookup" : "restored"}` : confirming === "undo" ? "Confirm: undo this run" : "Undo this run"}
+            {working === "undo" ? `Undoing… ${n(run.restored)} ${add ? "put in the Removed list" : "restored"}` : confirming === "undo" ? "Confirm: undo this run" : "Undo this run"}
           </button>
         )}
         {confirming && !busy && (

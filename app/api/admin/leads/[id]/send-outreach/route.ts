@@ -117,7 +117,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (lookup.kind === "hold") console.error(`[send-outreach] lead ${id}: ${lookup.why}`)
     return NextResponse.json(
       {
-        error: lookup.kind === "refuse" ? `Not sent: ${lookup.why}.` : `Not sent: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+        error: lookup.kind === "refuse" ? `Not sent: ${lookup.why}.` : `Not sent: the Removed list could not be checked (${lookup.why}). Try again shortly.`,
         code: lookup.code,
       },
       { status: 409 },

@@ -162,7 +162,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       if (lookup.kind === "hold") console.error(`[sequence enroll ${id}] ${lookup.why}`)
       return NextResponse.json(
         {
-          error: lookup.kind === "refuse" ? `Not enrolled: ${lookup.why}.` : `Not enrolled: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+          error: lookup.kind === "refuse" ? `Not enrolled: ${lookup.why}.` : `Not enrolled: the Removed list could not be checked (${lookup.why}). Try again shortly.`,
           code: lookup.code,
         },
         { status: 409 },

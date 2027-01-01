@@ -100,7 +100,7 @@ export interface AddressBook {
 
 /**
  * The link a Google contact left on its Person. The sync that wrote it is gone (TSK-217): nothing writes one now, and
- * lib/core-model/phone-contacts-unwind.ts takes off those still stored.
+ * those it left in the CRM were taken off on 2027-01-01. An old record may still hold one.
  */
 export interface GoogleLink {
   /** People API `resourceName`, e.g. "people/c123". */
@@ -232,7 +232,7 @@ export interface Person {
   /** Typed in the CRM. A note on the phone never fills it (the founder's rule of 2026-12-28). */
   notes?: string
   added_by?: string
-  /** What the sync kept of the Google contact, until the unwind takes it off (TSK-217). Nothing writes a new one. */
+  /** What the retired sync kept of the Google contact (TSK-217). Nothing writes a new one; an old record may still hold it. */
   address_book?: AddressBook
   /** When a person last edited an address-book field in the CRM. */
   address_book_edited_at?: string

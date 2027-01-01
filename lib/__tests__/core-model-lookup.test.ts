@@ -372,7 +372,7 @@ test("outreach wall: a Lookup person is refused, an unreadable answer holds, any
   assert.deepEqual(await lookupWall("riley@southbay-example.test", reader({ id: "p1", archived: WHOLE_MARK })), {
     kind: "refuse",
     code: "in_lookup",
-    why: "this person is in the Lookup; restore them to the CRM before writing to them",
+    why: "this person is in the Removed list; restore them to the CRM before writing to them",
   })
   assert.deepEqual(await lookupWall("pat@home-example.test", reader({ id: "p4", relationship: "personal" })), {
     kind: "refuse",
@@ -884,10 +884,27 @@ test("restore: the mark is cleared, the links its move ended are reopened, and t
   assert.ok(v.affiliations.some((x) => x.id === link.id))
   const logs = [...store.activities.values()].filter((x) => x.type === "record_edit")
   assert.equal(logs.length, 2)
-  assert.equal(logs[1].summary, "Restored from the Lookup")
+  assert.equal(logs[1].summary, "Restored from the Removed list")
   await refused(restoreFromLookup(store, { kind: "person", id: a.person.id, actor: MOVER, viewer: FOUNDER, via: "admin" }), 409, "not_in_lookup")
   // Restored, they are a person again for every path: an arrival matches them.
   assert.equal((await ensurePerson(store, { contact: { email: "casey@made-up-co.test" }, source: "web", at: AT })).person.id, a.person.id)
+})
+
+test("restore: someone whose link was deleted for good still comes back, and the link is not made again", async () => {
+  const store = new MemoryStore()
+  const a = await arrival(store, "Casey Example", "casey@made-up-co.test")
+  const link = [...store.affs.values()].find((x) => x.person_id === a.person.id)!
+  await move(store, { kind: "person", id: a.person.id })
+  store.affs.delete(link.id)
+  const update = store.updateAffiliation.bind(store)
+  // Firestore refuses an update to a document that is gone (gRPC NOT_FOUND).
+  store.updateAffiliation = async (id, patch) => {
+    if (!store.affs.has(id)) throw Object.assign(new Error("gone"), { code: 5 })
+    return update(id, patch)
+  }
+  await restoreFromLookup(store, { kind: "person", id: a.person.id, actor: MOVER, viewer: FOUNDER, via: "admin" })
+  assert.equal(isInLookup(store.people.get(a.person.id)), false)
+  assert.equal(store.affs.has(link.id), false)
 })
 
 // ── 9. Records read from the old lists ──────────────────────────────────────────────────────────────────────────

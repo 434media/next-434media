@@ -115,7 +115,7 @@ export const ADMIN_AREAS: readonly AdminArea[] = [
     api: ["core", "core/cleanup", "contact-forms"],
     publicApi: [],
     actions: [
-      { action: "Find, create and edit people and organizations; triage website arrivals; Lookup and restore", gate: ALL, kind: "edit" },
+      { action: "Find, create and edit people and organizations; triage website arrivals; the Removed list and restore", gate: ALL, kind: "edit" },
       { action: "Merge two people", gate: FULL, kind: "delete" },
       { action: "Reply to a contact form", gate: `${SEND}${HIS_STEP_UP}`, kind: "send" },
       { action: "The founder's personal contacts", gate: FOUNDER, kind: "founder" },
