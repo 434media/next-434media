@@ -8,7 +8,12 @@
 //   - Merged away: they follow the record they were merged into, because the read layer resolves their id to it. Kept: the
 //     copy stays as that pointer, trimmed. Deleted: the whole merge group goes together, or none of it does.
 // A company in the Lookup goes when it was made from the phone's company field, or is linked only to people being deleted
-// and came from nowhere else. A company in the CRM never goes.
+// and came from nowhere else. A company in the CRM goes only when it is stored `private` (only the founder sees it) and is
+// empty: no one linked to it, no website, no role, no old-list record and nothing that refers to it. One that a business
+// record already names is shown to everyone signed in; its stored mark is set to match. Any other private one is held.
+//
+// The Cleanup's stored plans (crm_cleanup_runs) hold phone notes and contact details: those fields are erased, and the run
+// is closed, so it can no longer be undone or gone on with. Its counts and its record ids stay.
 //
 // Held, never deleted: a record that stands in for one on an old list (deleting it would bring the old one back into the
 // CRM), one that something else refers to, and every member of a merge group with such a record in it.
@@ -31,7 +36,7 @@ export type ReferenceKind = (typeof REFERENCE_KINDS)[number]
 
 export const PERSON_HOLDS = ["old_list_record", "referenced", "merged_with_a_kept_record", "merge_target_missing", "personal_copy_of_a_kept_person"] as const
 export type PersonHold = (typeof PERSON_HOLDS)[number]
-export const COMPANY_HOLDS = ["old_list_record", "referenced", "merged"] as const
+export const COMPANY_HOLDS = ["old_list_record", "referenced", "merged", "private_in_use"] as const
 export type CompanyHold = (typeof COMPANY_HOLDS)[number]
 
 export interface UnwindInput {
@@ -51,11 +56,23 @@ export interface UnwindInput {
   /** Document ids of the phone arrivals still waiting, and of the retired write-back's log. */
   arrivals: string[]
   writes: string[]
+  /** Companies the CRM shows as business, whatever their stored visibility says (./assemble.ts). */
+  shown_business: ReadonlySet<string>
+  /** Stored parts of Cleanup plans that hold a phone note or contact details. `id` is `<run>/<part>`; `hash` is of the whole part. */
+  cleanup_parts: { id: string; hash: string }[]
 }
 
+/** What is erased from a Cleanup plan's items: the phone note, and a person's name and address. */
+export const CLEANUP_TEXT_FIELDS = ["note", "name", "email"] as const
+const holdsText = (item: Record<string, unknown>) => CLEANUP_TEXT_FIELDS.some((f) => f in item)
+export const cleanupPartHash = (items: unknown): string => createHash("sha256").update(JSON.stringify(items ?? null)).digest("hex")
+export const cleanupPartHoldsText = (items: Record<string, unknown>[]): boolean => items.some(holdsText)
+export const withoutCleanupText = (items: Record<string, unknown>[]): Record<string, unknown>[] =>
+  items.map((item) => Object.fromEntries(Object.entries(item).filter(([k]) => !(CLEANUP_TEXT_FIELDS as readonly string[]).includes(k))))
+
 export type PersonAction = "delete" | "trim" | "keep" | "hold"
-export type CompanyAction = "delete" | "keep" | "hold"
-export type CompanyRule = "phone_note" | "only_deleted_phone_people"
+export type CompanyAction = "delete" | "open" | "keep" | "hold"
+export type CompanyRule = "phone_note" | "only_deleted_phone_people" | "empty_private"
 export type CompanyKept = "linked_to_others" | "linked_to_someone_already_gone" | "no_links" | "other_origin"
 
 interface PersonDecision {
@@ -79,8 +96,8 @@ interface CompanyDecision {
  * `<kind>:<document id>`: the run refuses a step that finds one the founder's dry run did not count.
  */
 export interface UnwindUnit {
-  kind: "company" | "people" | "trim"
-  /** Each record and its `updated_at`. `people` is a whole merge group. */
+  kind: "company" | "people" | "trim" | "open" | "erase"
+  /** Each record and its `updated_at`. `people` is a whole merge group; `erase` is one part of a Cleanup plan and its hash. */
   records: { id: string; at: string }[]
   deps: string[]
 }
@@ -88,7 +105,7 @@ export interface UnwindUnit {
 export interface UnwindPlan {
   people: Map<string, PersonDecision>
   companies: Map<string, CompanyDecision>
-  /** In the order they are done: companies while everyone linked to them is still stored, then deletions, then trims. */
+  /** In the order they are done: companies while everyone linked to them is still stored, then deletions, trims, and the rest. */
   units: UnwindUnit[]
   fingerprint: string
 }
@@ -249,7 +266,22 @@ export function planUnwind(input: UnwindInput): UnwindPlan {
   const companies = new Map<string, CompanyDecision>()
   for (const o of input.organizations) {
     const mark = normalizeArchivedMark(o.archived)
-    if (!mark) continue
+    if (!mark) {
+      if (o.visibility !== "private" || o.merged_into) continue
+      const references = refs(o.id)
+      const inUse = Boolean(o.domain || o.roles.length || o.own || linksAt.get(o.id)?.some((a) => a.active !== false))
+      const holds: CompanyHold[] = [
+        ...(onOldList(o) ? (["old_list_record"] as const) : []),
+        ...(references.length ? (["referenced"] as const) : []),
+        ...(mergedInto.has(o.id) ? (["merged"] as const) : []),
+        ...(inUse ? (["private_in_use"] as const) : []),
+      ]
+      const base = { at: o.updated_at, references: [] as ReferenceKind[], holds: [] as CompanyHold[] }
+      if (input.shown_business.has(o.id)) companies.set(o.id, { ...base, action: "open" })
+      else if (holds.length) companies.set(o.id, { ...base, action: "hold", holds, references })
+      else companies.set(o.id, { ...base, action: "delete", rule: "empty_private" })
+      continue
+    }
     const put = (d: Partial<CompanyDecision> & { action: CompanyAction }) => void companies.set(o.id, { at: o.updated_at, holds: [], references: [], ...d })
     const note = mark.reason === "phone-note"
     if (!note) {
@@ -308,17 +340,20 @@ export function planUnwind(input: UnwindInput): UnwindPlan {
       ),
     ),
     ...sorted(input.people.filter((p) => people.get(p.id)?.action === "trim").map((p) => unit("trim", [p], []))),
+    ...sorted(input.organizations.filter((o) => companies.get(o.id)?.action === "open").map((o) => unit("open", [o], []))),
+    ...sorted(input.cleanup_parts.map((c): UnwindUnit => ({ kind: "erase", records: [{ id: c.id, at: c.hash }], deps: [] }))),
   ]
 
   const lines = [
     ...[...people].map(([id, d]) => ["person", id, d.action, d.holds.join("+"), d.references.join("+"), d.at]),
     ...[...companies].map(([id, d]) => ["company", id, d.action, d.rule ?? d.kept ?? "", [...d.holds, ...d.references].join("+"), d.at]),
     ...units.flatMap((u) => u.deps.map((d) => ["with", first(u), d])),
+    ...input.cleanup_parts.map((c) => ["cleanup", c.id, "erase", c.hash]),
     ...input.arrivals.map((id) => ["arrival", id, "delete"]),
     ...input.writes.map((id) => ["write", id, "delete"]),
   ]
   const fingerprint = createHash("sha256")
-    .update(`phone-contacts-unwind/1\n${lines.map((l) => JSON.stringify(l)).sort().join("\n")}`)
+    .update(`phone-contacts-unwind/2\n${lines.map((l) => JSON.stringify(l)).sort().join("\n")}`)
     .digest("hex")
   return { people, companies, units, fingerprint }
 }
@@ -351,6 +386,8 @@ export interface UnwindCounts {
     delete: { total: number; by_rule: Counts<CompanyRule>; linked_to_someone_kept: number }
     held: HeldCounts<CompanyHold>
     kept_in_lookup: { total: number; by_reason: Counts<CompanyKept> }
+    /** Stored `private`, already shown as business: the mark is set to match. */
+    open: number
     in_crm: number
   }
   /** What goes with the deleted records. `activities_unlinked` stay on a person's record, without the company. */
@@ -369,6 +406,9 @@ export interface UnwindCounts {
     phone_activities_without_a_person: number
     dismissed_arrival_decisions: number
     private_organizations_in_crm: number
+    /** Lookup records only the founder sees. They stay hidden from everyone else. */
+    personal_people_in_lookup: number
+    private_organizations_in_lookup: number
     lookup_marks_naming_a_deleted_link: number
     history_naming_a_contact: number
     history_naming_a_deleted_company: number
@@ -455,6 +495,7 @@ export function summarize(input: UnwindInput, plan: UnwindPlan): UnwindCounts {
       },
       held: held(companyOf("hold")),
       kept_in_lookup: { total: companyOf("keep").length, by_reason: tally(companyOf("keep").map((d) => d.kept!)) },
+      open: companyOf("open").length,
       in_crm: inCrm.length,
     },
     with_deleted: {
@@ -470,7 +511,9 @@ export function summarize(input: UnwindInput, plan: UnwindPlan): UnwindCounts {
     left_behind: {
       phone_activities_without_a_person: staying.filter((a) => (a.type === "google_contact" || a.type === "address_book_change") && !(a.person_id && known.has(a.person_id))).length,
       dismissed_arrival_decisions: input.triage.filter((t) => t.activity_id.startsWith("gc:") && !deps.get("triage")?.has(t.id)).length,
-      private_organizations_in_crm: inCrm.filter((o) => o.visibility === "private").length,
+      private_organizations_in_crm: inCrm.filter((o) => o.visibility === "private" && !["delete", "open"].includes(plan.companies.get(o.id)?.action ?? "")).length,
+      personal_people_in_lookup: input.people.filter((p) => isInLookup(p) && !p.merged_into && !deleted(p) && effectiveVisibility(p) === "private").length,
+      private_organizations_in_lookup: input.organizations.filter((o) => isInLookup(o) && !o.merged_into && !deleted(o) && o.visibility === "private").length,
       lookup_marks_naming_a_deleted_link: [...input.people, ...input.organizations].filter(
         (r) => !deleted(r) && [r.archived, r.restored_by_run?.mark].some((m) => m?.before.ended_links.some((l) => goneLinks.has(l.id))),
       ).length,

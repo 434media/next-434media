@@ -6,7 +6,7 @@ import { firestoreCoreStore } from "@/lib/core-model/firestore-store"
 import { personColdGate } from "@/lib/core-model/cold-gate"
 import { canEmail } from "@/lib/core-model/consent"
 import { canSee, normalizeVisibility } from "@/lib/core-model/visibility"
-import { coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
+import { NO_PERSONAL, coreErrorResponse, optString, readJson, viewerOf } from "@/lib/core-model/route-helpers"
 import { recordFor } from "@/lib/core-model/view-filter"
 import { isSuppressed } from "@/lib/firestore-suppression"
 import { editPersonRecord, type LinkEdit, type PersonEdit } from "@/lib/core-model/edit"
@@ -64,7 +64,8 @@ export async function GET(_request: NextRequest, ctx: Ctx) {
 // written (lib/core-model/edit.ts). Rules, each refused in the service and again in the store:
 //   - a cold Person's source, country and location are locked (403 jurisdiction_locked), as on a lead;
 //   - a client never reverts: no move back from `customer` (409 client_never_reverts);
-//   - only the founder changes `relationship`; personal is always `private`; `private` is never set by hand;
+//   - the CRM holds business contacts only (TSK-217): `personal` is refused, and only the founder makes an old personal
+//     record business; `private` is never set by hand;
 //   - only full admins restrict or unrestrict; a private Person is the founder's alone (404 to anyone else);
 //   - one Person per email: an address another Person holds is refused (409, with its id only when the viewer may see them).
 // `links` is the whole set of the Person's current organization links: ones left out end (kept as inactive history),
@@ -107,6 +108,7 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
     if (!RELATIONSHIPS.includes(body.relationship as Relationship)) {
       return NextResponse.json({ error: "relationship must be business or personal" }, { status: 400 })
     }
+    if (body.relationship === "personal") return NextResponse.json({ error: NO_PERSONAL }, { status: 400 })
     edit.relationship = body.relationship as Relationship
   }
   if ("visibility" in body) edit.visibility = normalizeVisibility(body.visibility)

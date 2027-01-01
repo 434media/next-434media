@@ -187,7 +187,7 @@ export function CleanupScreen() {
         <h1 className="mt-2 text-lg font-semibold text-neutral-900">Cleanup</h1>
         <p className="mt-1 text-sm text-neutral-500">
           Moves the people and companies tied to nothing out of the CRM into the Lookup, and adds the people the CRM is missing.
-          Nothing is deleted, and any run can be undone.
+          Nothing is deleted, and a run can be undone until it is closed.
         </p>
 
         {error && (
@@ -277,9 +277,9 @@ export function CleanupScreen() {
 function RunCard({ run, busy, working, confirming, onAct, onCancel }: { run: Run; busy: boolean; working: Action | null; confirming: Action | null; onAct: (action: Action) => void; onCancel: () => void }) {
   const add = run.kind === "add"
   const left = run.total - run.cursor
-  const canGo = ["proposed", "running", "stopped"].includes(run.status) && (!add || run.total > 0)
+  const canGo = !run.closed_at && ["proposed", "running", "stopped"].includes(run.status) && (!add || run.total > 0)
   // An add that stopped may have made someone it had not counted yet.
-  const canUndo = ["running", "stopped", "done", "undoing"].includes(run.status) && (run.moved > 0 || (add && run.status !== "done"))
+  const canUndo = !run.closed_at && ["running", "stopped", "done", "undoing"].includes(run.status) && (run.moved > 0 || (add && run.status !== "done"))
   const inLookup = run.kind === "move" ? run.counts.already_in_lookup : null
   const from =
     run.kind === "add"
