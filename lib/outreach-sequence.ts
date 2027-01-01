@@ -8,6 +8,7 @@ import { getMailchimpMemberProfile } from "@/lib/mailchimp-analytics"
 import { updateLead, appendLeadActivity, recordResendEmailId, updateLeadSequenceTx } from "@/lib/firestore-leads"
 import { sendStepOnce, type StepClaim } from "@/lib/outreach-claim"
 import { stepGapMinutes } from "@/lib/outreach-step-gap"
+import { outreachEmail, unfilledPlaceholders } from "@/lib/outreach-footer"
 import { centralDay } from "@/lib/task-rule"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { recordMessage } from "@/lib/core-model/messages-server"
@@ -192,6 +193,10 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
   const from = process.env.LEAD_OUTREACH_FROM || OUTREACH_FROM
   assertVerifiedSender(from)
   getResend() // A missing key throws here, before the step is claimed.
+  // So does a draft nobody finished, or an opt-out link that cannot be signed: the run reports it and nothing goes out.
+  const unfilled = unfilledPlaceholders(step.subject, step.body)
+  if (unfilled.length) throw new Error(`step ${step.n} not sent: fill in ${unfilled.join(", ")} first`)
+  const mail = outreachEmail(lead.email, step.body)
   const current = step.n
   const nextStep = current < 3 ? ((current + 1) as 2 | 3) : null
   let next: OutreachSequence | undefined
@@ -215,7 +220,8 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
               to: lead.email,
               replyTo: sequenceReplyTo(lead.id, seq.enrolled_by),
               subject: step.subject,
-              text: step.body,
+              text: mail.text,
+              headers: mail.headers,
             },
             { idempotencyKey },
           )
@@ -258,7 +264,7 @@ export async function runSequenceStep(lead: Lead, wall?: LookupWallReaders): Pro
       to: lead.email,
       replyTo: sequenceReplyTo(lead.id, seq.enrolled_by),
       subject: step.subject,
-      text: step.body,
+      text: mail.recordText,
       messageId: emailId,
       at: now.toISOString(),
       source: lead.source,
