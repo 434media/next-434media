@@ -104,6 +104,8 @@ jobs:
       # uses Next's own matcher, so this step needs the installed dependencies.
       - run: pnpm install --frozen-lockfile
       - run: node --test lib/__tests__/proxy-matcher.test.mjs
+      # Every spelling of the SDOH address lands on a page that exists; /fr/sdoh used to loop forever.
+      - run: tsx --test lib/__tests__/sdoh-address.test.ts
 
       # The headless Shopify theme sends storefront paths here unchanged (/products/<handle>?variant=<id>); each must
       # land on a page the site has, or Merchant Center disapproves the product. Uses Next's own path matcher.
