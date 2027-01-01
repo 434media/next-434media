@@ -459,6 +459,8 @@ stubModule(require.resolve("../resend"), {
   RESEND_DOMAIN: "send.example.test",
   OUTREACH_FROM: "434 Media <hello@send.example.test>",
   assertVerifiedSender: () => {},
+  INQUIRY_REPLY_ADDRESS: "build@example.test",
+  assertInquirySender: () => {},
   getResend: () => ({ emails: { send: async (p: { text: string }) => (mail.fail ? { data: null, error: { message: "the service is down" } } : (mail.sent.push(p.text), { data: { id: `re_${mail.sent.length}` }, error: null })) } }),
 })
 

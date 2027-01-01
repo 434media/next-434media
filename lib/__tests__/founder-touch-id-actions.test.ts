@@ -96,6 +96,8 @@ stubModule(require.resolve("../resend"), {
   OUTREACH_FROM: "434 Media <hello@send.example.test>",
   RESEND_DOMAIN: "send.example.test",
   assertVerifiedSender: () => {},
+  INQUIRY_REPLY_ADDRESS: "build@example.test",
+  assertInquirySender: () => {},
 })
 stubModule(require.resolve("../outbound-gates"), {
   assertSendsRunning: async () => {},

@@ -18,7 +18,7 @@
  */
 import { tool, type LanguageModel, type ToolSet } from "ai"
 import { z } from "zod"
-import { RESEND_DOMAIN } from "../resend"
+import { INQUIRY_REPLY_ADDRESS } from "../resend"
 import { RunRefused, startSkillRun } from "../engine/run"
 import type { ToolDeclarations } from "../engine/tool-policy"
 import type { SkillFiles } from "../skills/loader"
@@ -51,8 +51,8 @@ export const INTAKE_MAX_STEPS = 16
  * The sender of an intake reply. The verified sending domain; replies go to build@. Whether an intake reply comes from
  * build@ itself is a question for V1 item 6 (the first real send), since build@ is not on the sending domain.
  */
-export const INTAKE_FROM = `434 Media <hello@${RESEND_DOMAIN}>`
-export const INTAKE_REPLY_TO = "build@434media.com"
+export const INTAKE_FROM = `434 Media <${INQUIRY_REPLY_ADDRESS}>`
+export const INTAKE_REPLY_TO = INQUIRY_REPLY_ADDRESS
 
 export const SUBMIT_TOOL = "submit_intake"
 /** The founder flag's length cap: one short sentence. */
