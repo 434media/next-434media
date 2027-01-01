@@ -72,9 +72,12 @@ export function proxy(request: NextRequest) {
     return NextResponse.next()
   }
 
-  // Handle case-insensitive SDOH to sdoh redirect
+  // Any other spelling of the SDOH address goes to a language the page has: /en/SDOH and /EN/sdoh to /en/sdoh, and a
+  // language it does not have (/fr/sdoh) to the default. Keeping the visitor's own two letters sent /fr/sdoh and
+  // /EN/sdoh back to themselves forever.
   if (pathname.match(/\/[a-z]{2}\/SDOH\/?$/i) && pathname !== `/en/sdoh` && pathname !== `/es/sdoh`) {
-    const locale = pathname.split("/")[1]
+    const asked = pathname.split("/")[1].toLowerCase()
+    const locale = i18n.locales.find((l) => l === asked) ?? i18n.defaultLocale
     const newUrl = new URL(`/${locale}/sdoh`, request.url)
     return NextResponse.redirect(newUrl)
   }

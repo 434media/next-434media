@@ -85,11 +85,6 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     },
     alternates: {
       canonical: `${baseUrl}/blog/${slug}`,
-      languages: {
-        'en-US': `${baseUrl}/blog/${slug}`,
-        // If localized slug variants exist later they can be added here
-        'es-ES': `${baseUrl}/es/blog/${slug}`,
-      },
     },
     robots: {
       index: post.status === "published",
