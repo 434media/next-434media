@@ -38,7 +38,6 @@ const PAGES = [
   `- [Start a production](${SITE}/contact): tell 434 MEDIA what you want to produce.`,
   `- [The Feed](${SITE}/thefeed): field notes from the work.`,
   `- [Demand Drives Performance](${SITE}/performance-marketing): how demand creation, demand capture and measurement work as one system.`,
-  `- [Lead with Ops. Layer in AI.](${SITE}/workshops/lead-with-ops): an executive working lunch, June 18, 2026.`,
   `- [Blog](${SITE}/blog): news and stories from the studio.`,
   `- [Shop](${SITE}/shop): TXMX Boxing apparel.`,
 ]

@@ -1,11 +1,11 @@
 import Image from "next/image"
-import Link from "next/link"
-import { ArrowRight, Calendar, Clock, MapPin } from "lucide-react"
+import { Calendar, Clock, MapPin } from "lucide-react"
 
 // Moved from the Digital Canvas site (founder, 2026-10-24). The session took
 // place on June 18, 2026, so the page is kept as the record of it: registration
-// is closed (its route and emails were not carried over) and attendees are
-// pointed to the feedback form.
+// is closed (its route and emails were not carried over). Its feedback form was
+// closed on 2026-12-31 (founder), and the form's address leads here
+// (next.config.ts). This page left the sitemap and /llms.txt the same day.
 //
 // On 434media.com this is 434's own page: palette tokens and the visual
 // system's type roles. The Carroll Strategy & Operations colours the Digital
@@ -117,17 +117,9 @@ export default function LeadWithOpsPage() {
               <p className="t-label text-neutral-500 mb-4">Registration closed</p>
               <h2 className="t-heading-l text-neutral-900 mb-4">This session has taken place.</h2>
               <p className="t-body text-neutral-700 mb-6">
-                This working lunch took place on June 18, 2026 at VelocityTX. If you attended, ninety seconds of
-                feedback shapes the next session.
+                This working lunch took place on June 18, 2026 at VelocityTX.
               </p>
-              <Link
-                href="/workshops/lead-with-ops/feedback"
-                className="t-control-emphasis group flex items-center justify-between gap-3 w-full py-4 px-6 bg-[var(--434-color-02-black)] text-[var(--434-white)] hover:bg-neutral-800 transition-colors"
-              >
-                Share feedback
-                <ArrowRight className="w-4 h-4 transition-transform group-hover:translate-x-0.5" aria-hidden="true" />
-              </Link>
-              <p className="t-body-s text-neutral-600 mt-6">
+              <p className="t-body-s text-neutral-600">
                 Interested in the next session? Write to{" "}
                 <a href="mailto:VIP@434MEDIA.COM" className="text-neutral-900 font-semibold hover:underline">
                   VIP@434MEDIA.COM

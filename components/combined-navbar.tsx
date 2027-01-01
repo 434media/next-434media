@@ -38,7 +38,6 @@ export function CombinedNavbar({ cart }: { cart?: ReactNode }) {
   // Hide the public navbar on application surfaces that provide their own shell.
   if (
     pathname?.startsWith("/admin") ||
-    pathname?.startsWith("/squads") ||
     pathname?.startsWith("/travel")
   ) {
     return null

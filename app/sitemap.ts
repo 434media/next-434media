@@ -58,17 +58,11 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     },
     {
       // The Feed and Lead with Ops moved here from the Digital Canvas site
-      // (founder, 2026-10-24). The Lead with Ops feedback form is noindex and
-      // stays out.
+      // (founder, 2026-10-24). The Lead with Ops page is still up, as the record
+      // of a past event, and is not listed (founder, 2026-12-31).
       url: `${baseUrl}/thefeed`,
       changeFrequency: "weekly",
       priority: 0.7,
-    },
-    {
-      url: `${baseUrl}/workshops/lead-with-ops`,
-      lastModified: new Date("2026-06-18"),
-      changeFrequency: "yearly",
-      priority: 0.5,
     },
     {
       url: `${baseUrl}/privacy-policy`,

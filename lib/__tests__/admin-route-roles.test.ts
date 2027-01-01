@@ -652,7 +652,7 @@ const OUTSIDE: Record<string, Outside> = {
   "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
   "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON,
   "cron/skill-scout GET": CRON, "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
-  "contact-form POST": HUMAN, "lead-with-ops/feedback POST": HUMAN, "newsletter POST": HUMAN,
+  "contact-form POST": HUMAN, "newsletter POST": HUMAN,
   "public/contact-form POST": HUMAN, "public/email-signup POST": HUMAN, "public/painpoint-intake POST": HUMAN,
   "sdoh-impact-report POST": HUMAN, "sdoh-newsletter POST": HUMAN, "thefeed-newsletter POST": HUMAN,
   "txmx-newsletter POST": HUMAN,

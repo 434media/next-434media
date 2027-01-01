@@ -22,10 +22,6 @@ initBotId({
       method: 'POST',
     },
     {
-      path: '/api/lead-with-ops/feedback',
-      method: 'POST',
-    },
-    {
       path: '/api/contact-form',
       method: 'POST',
     },

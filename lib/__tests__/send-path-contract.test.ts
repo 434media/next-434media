@@ -85,10 +85,6 @@ const EXCEPTIONS: Record<string, { why: string; required: Array<[file: string, c
     why: "the sign-up welcome: off unless WELCOME_EMAIL_ENABLED, sent only after a confirmed double opt-in, claimed once per brand",
     required: [["lib/welcome-email.ts", "welcomeEmailEnabled()"], ["lib/welcome-email.ts", "isSuppressed"]],
   },
-  "app/api/lead-with-ops/feedback/route.ts": {
-    why: "the Lead with Ops call request to the partner: production only",
-    required: [["app/api/lead-with-ops/feedback/route.ts", 'process.env.VERCEL_ENV !== "production"']],
-  },
 }
 
 /** Suppression and Mailchimp reads that must never be caught into a default. */

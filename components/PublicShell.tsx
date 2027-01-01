@@ -12,9 +12,9 @@ import { BRAND_RECORDS } from "@/lib/brand-records"
 const siteUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"
 
 /**
- * Everything a public page carries that the admin portal, the travel
- * itineraries and the squads deck must not: structured data, the trackers and
- * the site chrome. Rendered by app/(site)/layout.tsx, app/(shop)/layout.tsx and
+ * Everything a public page carries that the admin portal and the travel
+ * itineraries must not: structured data, the trackers and the site chrome.
+ * Rendered by app/(site)/layout.tsx, app/(shop)/layout.tsx and
  * app/not-found.tsx; the root layout carries none of it (2b fix 9).
  *
  * `cart` is the (shop) layout's navbar cart button; nothing else passes one.

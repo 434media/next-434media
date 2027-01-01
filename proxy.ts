@@ -24,7 +24,7 @@ export const config = {
 /**
  * Meta Pixel jurisdiction gate (lib/meta-pixel-gate.ts). Allowed visitors get
  * `434_px=1`; everyone else gets no cookie, and a stale one is removed. Only on
- * tracked routes: /admin, /travel and /squads never load the pixel, so the
+ * tracked routes: the others (lib/tracking-scope.ts) never load the pixel, so the
  * proxy leaves their cookies alone.
  */
 function withMetaPixelGate(request: NextRequest, response: NextResponse): NextResponse {

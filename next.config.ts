@@ -89,6 +89,9 @@ const nextConfig: NextConfig = {
       // Tasks became To do's All tasks view (founder, 2026-12-08: To do = one work area). The query (?openTask=, ?new=)
       // is carried over, so old links, bookmarks and task emails still open the task.
       { source: '/admin/tasks', destination: '/admin/todo?view=all', permanent: false },
+      // The June 18 lunch's feedback form is closed (founder, 2026-12-31); the attendee email still links to it. Not
+      // permanent, so a browser does not hold on to it if a later session has a form here.
+      { source: '/workshops/lead-with-ops/feedback', destination: '/workshops/lead-with-ops', permanent: false },
       // The headless Shopify store's storefront paths, which its theme sends here (lib/shopify-storefront-redirects.ts).
       ...SHOPIFY_STOREFRONT_REDIRECTS,
     ]

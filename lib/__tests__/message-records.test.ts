@@ -19,7 +19,6 @@ import { MAX_RECORD_BYTES, RECIPIENTS_PER_RECORD, attachmentRefusal, buildMessag
 import { recordMessage, type MessageSink } from "../core-model/messages-server"
 import {
   broadcastMessage,
-  callRequestRecord,
   contactFormReplyMessage,
   leadOutreachMessage,
   sequenceReplyMessage,
@@ -68,10 +67,6 @@ const PATHS: [string, MessageInput][] = [
   ["contact-form reply", contactFormReplyMessage(ONE_TO_ONE)],
   ["1:1 send-outreach", leadOutreachMessage({ ...ONE_TO_ONE, source: "prospected" })],
   ["outreach-sequence step", sequenceStepMessage({ ...ONE_TO_ONE, source: "prospected" })],
-  [
-    "call request to a partner",
-    callRequestRecord({ from: "Digital Canvas <vip@send.434media.com>", to: ["dana@example.com"], cc: ["partner2@example.com"], replyTo: "vip@434media.com", subject: "Call request", text: LONG_BODY, html: "<p>x</p>", messageId: "re_123", at: ONE_TO_ONE.at }),
-  ],
 ]
 
 for (const [name, input] of PATHS) {
@@ -305,7 +300,6 @@ test("every send and receive path in the inventory records its message", () => {
     ["lib/broadcast-send.ts", /recordMessage\(\s*broadcastMessage\(/],
     ["lib/brand-share-send.ts", /deps\.recordMessage\(brandShareMessage\(/],
     ["lib/brand-share-deps.ts", /recordMessage: \(m\) => recordMessage\(m\)/],
-    ["app/api/lead-with-ops/feedback/route.ts", /recordMessage\(callRequestRecord\(/],
   ]
   for (const [file, re] of wired) assert.match(read(file), re, file)
 })
