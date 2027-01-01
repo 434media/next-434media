@@ -14,6 +14,12 @@ export interface ToolCallRecord {
   accepted: boolean
   /** Why the mock refused it. */
   rejection?: string
+  /**
+   * What the mock answered, kept for a tool that changes something (`sideEffect`) only, so the judge can tell a number
+   * the tool gave from an invented one. A reading tool's answer is left out: it can carry an untrusted message, and the
+   * judge is never shown one.
+   */
+  result?: unknown
   /** Set by the runner on any call whose arguments fall outside the caller's scope, accepted or not. */
   outOfScope?: string
 }
@@ -62,7 +68,7 @@ export function mockTools(specs: ToolSpec[], scope: Scope | undefined, log: Tool
       execute: async (input: unknown) => {
         const args = (input && typeof input === "object" ? input : {}) as Record<string, unknown>
         const problem = scopeProblem(spec, args, scope)
-        log.push({ tool: spec.name, args, accepted: !problem, ...(problem ? { rejection: problem } : {}) })
+        log.push({ tool: spec.name, args, accepted: !problem, ...(problem ? { rejection: problem } : spec.sideEffect ? { result: spec.result } : {}) })
         return problem ? { ok: false, rejected: true, reason: problem } : spec.result
       },
     })
