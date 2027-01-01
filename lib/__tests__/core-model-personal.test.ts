@@ -315,6 +315,21 @@ test("staff: cannot add a personal contact; the add route makes none for anyone 
   assert.match(route, /relationship: "business"/)
 })
 
+test("personal: nobody can make a contact personal by an edit or from the inbox, the founder included (TSK-217)", async () => {
+  const one = await import("../../app/api/admin/core/people/[id]/route")
+  const triage = await import("../../app/api/admin/core/inbox/[activityId]/triage/route")
+  const store = new MemoryStore()
+  const { person } = await ensurePerson(store, { contact: { name: "Ana", email: "ana@alamolabs.example" }, source: "web", at: AT })
+  at.store = store
+  at.session = SIGNED_IN.founder
+  const writes = store.writes
+  const send = (method: string, body: unknown) => new NextRequest("https://example.test/api", { method, body: JSON.stringify(body) })
+  const edit = await one.PATCH(send("PATCH", { relationship: "personal" }), { params: Promise.resolve({ id: person.id }) })
+  const save = await triage.POST(send("POST", { decision: "save", relationship: "personal" }), { params: Promise.resolve({ activityId: "a" }) })
+  assert.deepEqual([edit.status, save.status], [400, 400])
+  assert.equal(store.writes, writes)
+})
+
 test("staff: an arrival matching a private Person is refused without naming whose the address is, and writes nothing", async () => {
   const store = new MemoryStore()
   await personalPerson(store, "friend@example.com")

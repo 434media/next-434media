@@ -361,7 +361,7 @@ async function applyLinks(
         const existing = await store.getOrganization(err.existingId)
         if (isInLookup(existing)) {
           if (!canSee(existing as Organization, ctx.viewer)) throw new CoreRuleError(WEBSITE_NOT_USABLE, 409)
-          throw new CoreRuleError("That website belongs to a company in the Lookup. Restore it in the Lookup tab first.", 409, "in_lookup")
+          throw new CoreRuleError("That website belongs to a company in the Removed list. Restore it in the Removed tab first.", 409, "in_lookup")
         }
         orgId = err.existingId
         if (existing) orgById.set(existing.id, existing)

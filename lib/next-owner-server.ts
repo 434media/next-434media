@@ -39,7 +39,7 @@ export async function linkedPersonPrivate(personId: string, viewer: VisibilityVi
   const person = await getPerson(personId).catch(() => null)
   if (!person || !canSee(person, viewer)) throw new NextOwnerRefused("next_owner.person_id names no People record you can see")
   // A person in the Lookup (TSK-117) is out of the CRM: no task hands work to them until someone restores them.
-  if (isInLookup(person)) throw new NextOwnerRefused("next_owner.person_id names a person in the Lookup; restore them first")
+  if (isInLookup(person)) throw new NextOwnerRefused("next_owner.person_id names a person in the Removed list; restore them first")
   return effectiveVisibility(person) !== "business"
 }
 

@@ -233,11 +233,6 @@ AGENTS.md                                    @434media/founder
 /app/api/admin/crm/tasks/delete-team/        @434media/founder
 /lib/team-tasks-delete.ts                    @434media/founder
 /lib/client-delete.ts                        @434media/founder
-# Taking the phone's contacts back out of the CRM (TSK-217); its route is under /app/api/admin/core/ above.
-/lib/core-model/phone-contacts-unwind.ts     @434media/founder
-/lib/core-model/phone-contacts-unwind-server.ts @434media/founder
-/lib/core-model/phone-contacts-lock.ts       @434media/founder
-/lib/__tests__/core-model-phone-contacts-unwind.test.ts @434media/founder
 /app/api/admin/email-signups/rollback-aimsatx-migration/ @434media/founder
 /scripts/remove-dc-program-sops.ts           @434media/founder
 

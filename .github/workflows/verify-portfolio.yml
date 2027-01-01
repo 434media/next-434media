@@ -182,10 +182,6 @@ jobs:
       # Contacts keep only business details (the founder's rule of 2026-12-28): the trim of what the phone import stored
       # before it, against an in-memory database, on a restore from the Lookup. Its history entry names no value it removed.
       - run: tsx --test lib/__tests__/core-model-contact-trim.test.ts
-      # Taking the phone's contacts back out of the CRM (TSK-217), against an in-memory database: the dry run writes
-      # nothing and returns counts only; nothing is deleted without the approved fingerprint and Touch ID; a record
-      # something else refers to, or that stands in for an old list's, is held; a run stopped anywhere resumes the same.
-      - run: tsx --test lib/__tests__/core-model-phone-contacts-unwind.test.ts
       # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
       # reaches a Lookup person (suppression untouched), and the company rule:
       # a business email domain, then a card the person supplied, never a free provider or the phone's notes. A phone contact

@@ -75,6 +75,6 @@ export async function GET(request: NextRequest) {
     })
   } catch (error) {
     console.error("[GET /api/admin/core/lookup]", error)
-    return NextResponse.json({ error: "Failed to load the Lookup" }, { status: 500 })
+    return NextResponse.json({ error: "Failed to load the Removed list" }, { status: 500 })
   }
 }

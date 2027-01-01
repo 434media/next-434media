@@ -296,7 +296,7 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
   const v = await views(deps, caller, "write")
   const found = changeable(v, c.id, caller)
   const { person } = found
-  if (found.inLookup) throw new WorkRefused(`That contact was removed and is in the Lookup. Restore them first, with remove_contact, action restore. ${NOTHING}`, "in-lookup", loggableId(person.id))
+  if (found.inLookup) throw new WorkRefused(`That contact was removed and is in the Removed list. Restore them first, with remove_contact, action restore. ${NOTHING}`, "in-lookup", loggableId(person.id))
   if (contactRevision(v, found) !== c.revision) throw changedSince(person.id)
   if (reachesProtected(protectedContacts(v), { company: c.company, website: c.website, emails: c.emails })) throw bookkeeperRefusal(person.id)
 

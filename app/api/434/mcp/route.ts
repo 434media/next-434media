@@ -547,7 +547,7 @@ async function serverFor(p: Person) {
           ...meta,
           inputSchema: z.strictObject({
             id: z.string().describe("The contact's id, from read_contact."),
-            action: z.enum(CONTACT_ACTIONS).describe("remove (into the Lookup) or restore (back to the CRM)."),
+            action: z.enum(CONTACT_ACTIONS).describe("remove (into the Removed list) or restore (back to the CRM)."),
             skill_version: VERSION_ARG,
             assistant: ASSISTANT_ARG,
           }),

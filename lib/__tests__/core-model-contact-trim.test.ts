@@ -241,7 +241,7 @@ test("a restore from the Lookup trims the person first, so the details never com
   assert.equal(nia.archived ?? null, null)
   assert.deepEqual(normalizeAddressBook(nia.address_book), KEPT)
   noSecrets(everything(), "the database")
-  assert.deepEqual(added(Object.keys(HISTORY)).map(([, a]) => String(a.summary).split(":")[0]).sort(), ["Personal details from the phone removed", "Restored from the Lookup"])
+  assert.deepEqual(added(Object.keys(HISTORY)).map(([, a]) => String(a.summary).split(":")[0]).sort(), ["Personal details from the phone removed", "Restored from the Removed list"])
 })
 
 // ── 5. Together or not at all ────────────────────────────────────────────────────────────────────────────────────

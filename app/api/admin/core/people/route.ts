@@ -79,7 +79,7 @@ export async function POST(request: NextRequest) {
         }
         // In the Lookup (TSK-117): say so, so the person can restore them rather than add a copy.
         if (isInLookup(existing)) {
-          return NextResponse.json({ error: `${email} belongs to a person in the Lookup; restore them instead`, existing_id: existing.id, in_lookup: true }, { status: 409 })
+          return NextResponse.json({ error: `${email} belongs to a person in the Removed list; restore them instead`, existing_id: existing.id, in_lookup: true }, { status: 409 })
         }
         return NextResponse.json({ error: `${email} already belongs to ${existing.name}`, existing_id: existing.id }, { status: 409 })
       }

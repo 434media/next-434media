@@ -33,7 +33,7 @@ import type { User } from "./session-cookie"
 
 // ── What needs a step-up ────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StepUpAction = "agents-loosen" | "skill-pin" | "exam-spend" | "quickbooks-connect" | "send" | "team-access" | "publish" | "contacts-delete"
+export type StepUpAction = "agents-loosen" | "skill-pin" | "exam-spend" | "quickbooks-connect" | "send" | "team-access" | "publish"
 
 /** The actions that need a step-up. Each guarded route names its action; one not listed here passes. */
 export const STEP_UP: ReadonlySet<StepUpAction> = new Set<StepUpAction>([
@@ -44,7 +44,6 @@ export const STEP_UP: ReadonlySet<StepUpAction> = new Set<StepUpAction>([
   "send", // Q2 (C54, 2026-12-14): sending a draft (To do, Ask); since 2026-12-30 his other email too. Delete to take sends out.
   "team-access", // his change to who has admin access: a member added or deleted, a role or address, a reactivation
   "publish", // his publish of a post to Instagram or Facebook, and the Facebook recovery that posts again
-  "contacts-delete", // deleting the phone's contacts from the CRM for good (TSK-217); the dry run does not wait
 ])
 
 export const needsStepUp = (action: StepUpAction): boolean => STEP_UP.has(action)

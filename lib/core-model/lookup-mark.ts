@@ -1,3 +1,4 @@
+// On screen the Lookup is called the Removed list (TSK-217); code, stored values and routes keep the old name.
 // The Lookup mark (TSK-117; 434-context `04 Build/434_Core_Data_Model_Spec.md`, "The Lookup"). The Lookup is not a
 // second store: it is the `archived` mark on a Person or Organization, shared with TSK-116's remove. A marked record
 // keeps its id, its email and domain claims, its links and its history, so nothing dangles, and it is out of every CRM view (lib/core-model/view-filter.ts).

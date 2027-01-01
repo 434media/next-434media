@@ -130,8 +130,8 @@ export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: s
   if (!current) throw new CoreRuleError("Not found", 404, "not_found")
   if (current.merged_into) throw new CoreRuleError("That record was merged into another; move the one it was merged into.", 409, "merged")
   const marked = isInLookup(current)
-  if (mark && marked) throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
-  if (!mark && !marked) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
+  if (mark && marked) throw new CoreRuleError("That record is already in the Removed list.", 409, "already_in_lookup")
+  if (!mark && !marked) throw new CoreRuleError("That record is not in the Removed list.", 409, "not_in_lookup")
   if (opts.unchangedSince && current.updated_at !== opts.unchangedSince) throw new CoreRuleError("That record was changed since.", 409, "changed")
 }
 
@@ -234,7 +234,7 @@ export interface PersonArrival {
 }
 
 /** The message every refused arrival for a Lookup record carries. Says nothing a viewer could not already see. */
-export const IN_LOOKUP_MESSAGE = "That person is in the Lookup. Restore them first, or dismiss this."
+export const IN_LOOKUP_MESSAGE = "That person is in the Removed list. Restore them first, or dismiss this."
 
 /** The relationship and visibility a new record gets. Personal is always `private`. */
 export function relationshipAndVisibility(input: { relationship?: Relationship; visibility?: Visibility }): {

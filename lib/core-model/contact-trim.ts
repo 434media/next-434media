@@ -1,7 +1,7 @@
 // Taking the phone's personal details out of the CRM: the founder's rule of 2026-12-28 (./address-book.ts), applied to
 // records stored before it. New ones never hold them. Pure planning, and one write against the CoreStore interface, so
-// it is tested in lib/__tests__/core-model-contact-trim.test.ts. Callers: a restore from the Lookup (./lookup-move.ts) and
-// the unwind of the phone's contacts (./phone-contacts-unwind.ts). The founder's one-time trim is gone (TSK-217).
+// it is tested in lib/__tests__/core-model-contact-trim.test.ts. Caller: a restore from the Lookup
+// (./lookup-move.ts). The founder's one-time trim and the one-time removal of the phone's contacts are gone (TSK-217).
 //
 // The details are in four places, and all four go together, in one transaction per Person:
 //   - the Person's address book, and the copy the sync compared with (`google.snapshot`);

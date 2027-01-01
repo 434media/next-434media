@@ -76,7 +76,7 @@ What a person does here: Find people and organizations; Triage website arrivals;
 
 | Action | Kind | Decided by |
 |---|---|---|
-| Find, create and edit people and organizations; triage website arrivals; Lookup and restore | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
+| Find, create and edit people and organizations; triage website arrivals; the Removed list and restore | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
 | Merge two people | delete | requireFullAdmin: full admins and super admins |
 | Reply to a contact form | send | requireSendCapable: full admins and super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder) |
 | The founder's personal contacts | founder | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
