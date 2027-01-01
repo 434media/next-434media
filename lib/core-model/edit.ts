@@ -7,9 +7,8 @@
 //   - The rules hold for every path: a cold Person's source, country and location are locked; a client never reverts;
 //     only the founder changes personal/business; a private (personal) record is the founder's alone; only full
 //     admins restrict. Emails are claimed one Person per address.
-//   - A Google-linked Person's address-book fields (name, emails, phones, title) are applied to its address book and
-//     stamped, so a later change on the phone is merged by latest edit wins. Nothing is written to the phone. Notes are
-//     the CRM's alone, so the phone never overwrites one.
+//   - A Person still holding an address book from the phone (TSK-217) has an edit to the name, emails, phones or title
+//     applied to it too, so the two never differ.
 //   - Every edit is written as a `record_edit` Activity with each field before and after, triaged at once so it never
 //     reaches the inbox, and carrying the record's visibility.
 
@@ -249,8 +248,7 @@ export async function editPersonRecord(store: CoreStore, view: CoreView, id: str
   const founder = canHandlePersonal(ctx.viewer)
 
   if (Object.keys(patch).length) {
-    // A Google-linked Person's address book follows, so the next change on the phone is merged against this edit: latest
-    // edit wins, by the stamp editPerson sets.
+    // An address book still stored from the phone follows the edit.
     const stored = await store.getPerson(person.id)
     if (stored?.address_book && ADDRESS_BOOK_EDITABLE.some((k) => k in patch)) {
       patch.address_book = applyPersonEditToBook(stored.address_book, patch)

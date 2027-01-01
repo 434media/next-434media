@@ -1,35 +1,25 @@
 // Taking the phone's personal details out of the CRM: the founder's rule of 2026-12-28 (./address-book.ts), applied to
 // records stored before it. New ones never hold them. Pure planning, and one write against the CoreStore interface, so
-// it is tested without Firestore (lib/__tests__/core-model-contact-trim.test.ts). Callers: the founder's one-time trim
-// (./contact-trim-server.ts) and a restore from the Lookup (./lookup-move.ts).
+// it is tested in lib/__tests__/core-model-contact-trim.test.ts. Callers: a restore from the Lookup (./lookup-move.ts) and
+// the unwind of the phone's contacts (./phone-contacts-unwind.ts). The founder's one-time trim is gone (TSK-217).
 //
 // The details are in four places, and all four go together, in one transaction per Person:
-//   - the Person's address book, and the copy the sync compares with (`google.snapshot`), so the next sync finds nothing
-//     changed and logs nothing;
+//   - the Person's address book, and the copy the sync compared with (`google.snapshot`);
 //   - `Person.notes`, when the text is the phone's note. One typed in the CRM is left alone. Its copy in the address book
 //     does not make it the phone's: a CRM edit used to be copied there, so the history says who wrote it;
 //   - the history the sync and the inbox wrote: the old values in address-book changes, and the phone's company field and
 //     note on the arrival itself;
 //   - the edit history of `notes`, where the replaced text was the phone's.
 // An entry in the history is kept, with the field's name; only the value goes. One new entry names what came out, never a
-// value, and what was set in its place. Running it again changes nothing.
+// value. Running it again changes nothing.
 
 import type { Activity, Person } from "@/types/core-model"
-import { applyPersonEditToBook, businessDetailsOnly, normalizeAddressBook, PERSONAL_DETAILS, personalDetailsIn, type PersonalDetail } from "./address-book"
-import { isInLookup } from "./lookup-mark"
+import { businessDetailsOnly, normalizeAddressBook, PERSONAL_DETAILS, personalDetailsIn, type PersonalDetail } from "./address-book"
 import { CoreRuleError, type ActivityRedaction, type CoreStore, type NewPerson, type PersonTrimPlan } from "./service"
 import { effectiveVisibility } from "./visibility"
 
 /** The note a Cleanup move left on a person whose company was made from the phone's company field: its body is that field. */
 export const PHONE_COMPANY_NOTE = "Kept as a note: the phone's company field"
-
-export interface ContactTrimInput {
-  id: string
-  /** The Person's notes from now on. Left out, the phone's note is removed and one typed in the CRM stays. */
-  notes?: string
-  /** The Person's job title from now on. */
-  title?: string
-}
 
 /** What each detail is called in the history. */
 const WORDS: Record<PersonalDetail, string> = {
@@ -105,17 +95,13 @@ function redact(a: Activity, isPhoneNote: (value: unknown, side: "before" | "aft
 }
 
 /** The phone's notes this Person's record holds: in the address book or the sync's copy, and never typed in the CRM. */
-export function phoneNotesOf(person: Person, activities: Activity[]): Set<string> {
+function phoneNotesOf(person: Person, activities: Activity[]): Set<string> {
   const typed = new Set(notesEdits(activities).map((c) => text(c.after)))
   return new Set([text(person.address_book?.notes), text(person.google?.snapshot.notes)].filter((n) => n && !typed.has(n)))
 }
 
 /** Decide what a trim changes on one Person, or null when there is nothing to do. */
-export function planContactTrim(
-  person: Person,
-  activities: Activity[],
-  input: Omit<ContactTrimInput, "id"> & { actor: string; at: string },
-): PersonTrimPlan | null {
+export function planContactTrim(person: Person, activities: Activity[], input: { actor: string; at: string }): PersonTrimPlan | null {
   const patch: Partial<NewPerson> = {}
   const removed = new Set<PersonalDetail>()
   const book = person.address_book
@@ -124,25 +110,11 @@ export function planContactTrim(
   if (book && personalDetailsIn(book).length) patch.address_book = businessDetailsOnly(book)
   if (person.google && personalDetailsIn(snapshot).length) patch.google = { ...person.google, snapshot: businessDetailsOnly(person.google.snapshot) }
 
-  const set: Change[] = []
   const phoneNotes = phoneNotesOf(person, activities)
   const current = text(person.notes)
-  if (input.notes !== undefined && input.notes !== person.notes) {
-    patch.notes = input.notes
-    // The text replaced is not kept: it may be the phone's.
-    set.push({ field: "notes", before: null, after: input.notes, winner: "crm" })
-  } else if (input.notes === undefined && phoneNotes.has(current)) {
+  if (phoneNotes.has(current)) {
     patch.notes = undefined
     removed.add("notes")
-  }
-  if (input.title !== undefined && input.title !== person.title) {
-    patch.title = input.title
-    set.push({ field: "title", before: person.title ?? null, after: input.title, winner: "crm" })
-    // As any edit here: the address book follows, so the next change on the phone is merged against it.
-    if (book) {
-      patch.address_book = applyPersonEditToBook(patch.address_book ?? book, { title: input.title })
-      patch.address_book_edited_at = input.at
-    }
   }
 
   // A note this call takes off the Person comes out of their history too, whoever wrote it. So does replaced text no one
@@ -161,10 +133,6 @@ export function planContactTrim(
 
   if (!Object.keys(patch).length && !redactions.length) return null
   const names = PERSONAL_DETAILS.filter((d) => removed.has(d))
-  const summary = [
-    names.length ? `Personal details from the phone removed: ${names.map((d) => WORDS[d]).join(", ")}.` : "",
-    set.length ? `Edited: ${set.map((c) => c.field).join(", ")}.` : "",
-  ]
   return {
     patch,
     activities: redactions,
@@ -175,8 +143,7 @@ export function planContactTrim(
       occurred_at: input.at,
       contact: { name: person.name, ...(person.emails[0] ? { email: person.emails[0] } : {}) },
       person_id: person.id,
-      summary: summary.filter(Boolean).join(" "),
-      ...(set.length ? { change: set } : {}),
+      summary: `Personal details from the phone removed: ${names.map((d) => WORDS[d]).join(", ")}.`,
       visibility: effectiveVisibility(person),
       created_by: input.actor,
     },
@@ -184,16 +151,12 @@ export function planContactTrim(
 }
 
 /**
- * Trim one Person, merged-away ones included. Refused (404 `not_found`, 409 `in_lookup`) for one that is not there, or is in
- * the Lookup and is not being restored. Returns what came out, by name, or null when there was nothing to do.
+ * Trim one Person, as part of bringing them back from the Lookup. Refused (404 `not_found`) for one that is not there.
+ * Returns what came out, by name, or null when there was nothing to do.
  */
-export async function trimContact(
-  store: CoreStore,
-  input: ContactTrimInput & { actor: string; at: string; restoring?: true },
-): Promise<PersonTrimPlan | null> {
+export async function trimContact(store: CoreStore, input: { id: string; actor: string; at: string }): Promise<PersonTrimPlan | null> {
   return store.trimPersonAtomically(input.id, (person, activities) => {
     if (!person) throw new CoreRuleError("Not found", 404, "not_found")
-    if (isInLookup(person) && !input.restoring) throw new CoreRuleError("That person is in the Lookup; a restore trims them.", 409, "in_lookup")
     return planContactTrim(person, activities, input)
   })
 }

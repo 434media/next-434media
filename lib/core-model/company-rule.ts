@@ -4,12 +4,12 @@
 //   1. the company of the person's business email domain. A free mailbox provider (gmail.com, yahoo.com and the
 //      rest of FREE_MAIL_DOMAINS) never counts;
 //   2. otherwise, the company on a card the person supplied: their email signature, or a contact card they sent;
-//   3. otherwise, nothing is made: the founder is asked when he marks the contact business;
+//   3. otherwise, nothing is made: a person adds the company from the contact's Edit;
 //   4. never from the phone's company or notes field. He uses that field for notes ("<Company> Co Founder",
 //      "<Company> Treasurer"), which is how the CRM filled with companies that do not exist.
 //
-// Pure, so it is tested directly (lib/__tests__/core-model-lookup.test.ts). The phone path applies it in
-// lib/core-model/service.ts (recordArrival) and lib/google-contacts/sync.ts.
+// Pure, so it is tested directly (lib/__tests__/core-model-lookup.test.ts). Applied in lib/core-model/service.ts to a
+// contact with the source `google_contacts`, and by the Cleanup's add runs (./cleanup-add.ts).
 
 import { FREE_MAIL_DOMAINS, domainFromEmail, normalizeDomain, normalizeEmail, organizationNameKey } from "./identity"
 
@@ -26,7 +26,7 @@ export type CompanyChoice =
   | { from: "email_domain"; domain: string }
   /** Step 2: the card. A card with a business website is matched by its domain; otherwise by its company name. */
   | { from: "supplied_card"; domain?: string; name?: string }
-  /** Step 3: nothing qualifies. No Organization is made, and the founder is asked when he marks the contact business. */
+  /** Step 3: nothing qualifies. No Organization is made; a person adds one from the contact's Edit. */
   | { from: "ask_founder" }
 
 /**
@@ -46,16 +46,4 @@ export function companyFromContact(input: { emails: Array<string | undefined>; c
     if (domain || organizationNameKey(name)) return { from: "supplied_card", ...(domain ? { domain } : {}), ...(name ? { name } : {}) }
   }
   return { from: "ask_founder" }
-}
-
-/**
- * Whether a business contact still waits for the founder's company choice (step 3): one that came from the phone,
- * is business, and has no current company link. Read at read time from the record and its links, so the flag can never
- * go stale: it clears itself the moment a company is linked, by his pick or by an email on a business domain.
- */
-export function companyNeeded(
-  person: { source?: string; relationship?: string; merged_into?: string },
-  activeLinks: number,
-): boolean {
-  return person.source === "google_contacts" && person.relationship !== "personal" && !person.merged_into && activeLinks === 0
 }

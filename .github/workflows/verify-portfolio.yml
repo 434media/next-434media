@@ -165,32 +165,29 @@ jobs:
       - run: tsx --test lib/__tests__/cold-status-invariant.test.ts
       # The core data model (V1 item 4, first step): Person, Organization, Affiliation, Activity and the inbox view.
       # The guardrails that must survive: the cold gate on a Person (US only, fails closed, keyed on source, inputs
-      # locked), consent per source with suppression winning, the full text of every email kept, a dismissed Google
-      # Contacts entry never stored, duplicates matched by email and domain and merged only explicitly, visibility.
+      # locked), consent per source with suppression winning, the full text of every email kept, nothing read
+      # from Google Contacts, duplicates matched by email and domain and merged only explicitly, visibility.
       - run: tsx --test lib/__tests__/core-model.test.ts
       # The CRM keeps the full text (V1 item 4): each send and receive path writes exactly one message record with the
       # whole body; a broadcast is one record with its recipient list; attachments are links; the Person is untouched.
       - run: tsx --test lib/__tests__/message-records.test.ts
       # People: personal and business. `private` is the founder only (staff, full admins, super admins and agents
       # cannot see it in any read path); staff adds are business; a personal contact never reaches the lead path, a
-      # sequence or a broadcast; clients never revert; automation never edits the address book; latest edit wins.
+      # sequence or a broadcast; clients never revert; automation never edits the address book.
       - run: tsx --test lib/__tests__/core-model-personal.test.ts
       # A detail read rebuilds the cached core view once when the id is missing (People drawer "Not found" after a replace).
       - run: tsx --test lib/__tests__/core-model-detail-lookup.test.ts
       # The admin's searches find a person or a company by what someone would type, and never cut a list unsearched.
       - run: tsx --test lib/__tests__/admin-search.test.ts
-      # The Google Contacts sync: the import mapping, the import saved directly, incremental and resync, latest edit
-      # wins, read only (two GETs, no call that could change a contact), the read-only OAuth scope alone.
-      - run: tsx --test lib/__tests__/google-contacts.test.ts
       # Contacts keep only business details (the founder's rule of 2026-12-28): the trim of what the phone import stored
-      # before it, against an in-memory database, and its founder-only route. No value it removes is logged or returned.
+      # before it, against an in-memory database, on a restore from the Lookup. Its history entry names no value it removed.
       - run: tsx --test lib/__tests__/core-model-contact-trim.test.ts
       # Taking the phone's contacts back out of the CRM (TSK-217), against an in-memory database: the dry run writes
       # nothing and returns counts only; nothing is deleted without the approved fingerprint and Touch ID; a record
       # something else refers to, or that stands in for an old list's, is held; a run stopped anywhere resumes the same.
       - run: tsx --test lib/__tests__/core-model-phone-contacts-unwind.test.ts
       # The Lookup (TSK-117): a marked record leaves every CRM view, every direct reader checks the mark, no outreach
-      # reaches a Lookup person (suppression untouched), the sync never re-imports or unmarks one, and the company rule:
+      # reaches a Lookup person (suppression untouched), and the company rule:
       # a business email domain, then a card the person supplied, never a free provider or the phone's notes. A phone contact
       # marked Personal goes to the Lookup, and an undo then a new decision makes no copy.
       - run: tsx --test lib/__tests__/core-model-lookup.test.ts
@@ -206,7 +203,7 @@ jobs:
       # or note; Undo leaves what was edited or used since; and only the founder can plan, add or undo.
       - run: tsx --test lib/__tests__/core-model-cleanup-add.test.ts
       # The company lookup (V1 item 4): a business arrival's company is looked up once by its email domain, never for a
-      # personal contact, the Google Contacts import, free-mail or 434's own domains; capped daily and per run, every
+      # personal contact, one that came from the founder's phone, free-mail or 434's own domains; capped daily and per run, every
       # credit logged; it writes only the Organization and the grade is rescored on the real company. 434's own company
       # is never a prospect or client, and a saved Organization's domain can be corrected.
       - run: tsx --test lib/__tests__/company-lookup.test.ts

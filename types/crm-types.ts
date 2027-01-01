@@ -662,7 +662,7 @@ export const CRM_COLLECTIONS = {
   SEND_APPROVALS: "crm_send_approvals",
   /** Decision memory (V1 item 4): what was chosen about a Person, Organization or Opportunity, why, and when to look again. */
   DECISIONS: "crm_decisions",
-  /** Google Contacts arrivals waiting for a decision; a dismissal removes the entry (lib/google-contacts/server.ts). */
+  /** What the retired Google Contacts sync left waiting. Only the unwind reads it, to empty it (lib/core-model/phone-contacts-unwind-server.ts). */
   GOOGLE_CONTACT_ARRIVALS: "crm_google_contact_arrivals",
   /** The company lookup's log: one line per Apollo lookup, with the credits it spent (lib/core-model/company-lookup.ts). */
   COMPANY_LOOKUPS: "crm_company_lookups",

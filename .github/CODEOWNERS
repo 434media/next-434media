@@ -201,15 +201,11 @@ AGENTS.md                                    @434media/founder
 /lib/firestore-people.ts                     @434media/founder
 /lib/firestore-activities.ts                 @434media/founder
 /app/api/admin/core/                         @434media/founder
-# The founder's personal contacts and the Google Contacts sync: personal data, a secret, the founder-only gate
+# The founder's personal contacts: personal data, the founder-only gate
 # (interface contract 1.5 §2)
-/lib/google-contacts/                        @434media/founder
 /lib/__tests__/core-model-personal.test.ts   @434media/founder
-/lib/__tests__/google-contacts.test.ts       @434media/founder
-# Taking the phone's personal details out of the CRM (the founder's rule of 2026-12-28): it rewrites stored history. Its
-# route is under /app/api/admin/core/ above.
+# Taking the phone's personal details out of the CRM (the founder's rule of 2026-12-28): it rewrites stored history.
 /lib/core-model/contact-trim.ts              @434media/founder
-/lib/core-model/contact-trim-server.ts       @434media/founder
 /lib/__tests__/core-model-contact-trim.test.ts @434media/founder
 # TSK-117: the Lookup (the `archived` mark that takes a record out of every CRM view and every outreach path), the
 # company rule, and the readers that must honour the mark. The Cleanup classifiers and their runs (which decide what moves
@@ -240,6 +236,7 @@ AGENTS.md                                    @434media/founder
 # Taking the phone's contacts back out of the CRM (TSK-217); its route is under /app/api/admin/core/ above.
 /lib/core-model/phone-contacts-unwind.ts     @434media/founder
 /lib/core-model/phone-contacts-unwind-server.ts @434media/founder
+/lib/core-model/phone-contacts-lock.ts       @434media/founder
 /lib/__tests__/core-model-phone-contacts-unwind.test.ts @434media/founder
 /app/api/admin/email-signups/rollback-aimsatx-migration/ @434media/founder
 /scripts/remove-dc-program-sops.ts           @434media/founder

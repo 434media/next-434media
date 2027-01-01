@@ -130,7 +130,7 @@ export async function PATCH(request: NextRequest, ctx: Ctx) {
     edit.links = links
   }
   if ("consent" in body || "address_book" in body || "google" in body) {
-    return NextResponse.json({ error: "Consent changes only through its source; the Google link only through the sync" }, { status: 400 })
+    return NextResponse.json({ error: "Consent changes only through its source; the Google link is never edited" }, { status: 400 })
   }
 
   try {

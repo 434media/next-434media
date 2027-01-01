@@ -9,7 +9,6 @@ import { getLeads } from "@/lib/firestore-leads"
 import { invalidateOrganizations, listOrganizations } from "@/lib/firestore-organizations"
 import { invalidatePeople, listPeople } from "@/lib/firestore-people"
 import { PM_COLLECTIONS } from "@/lib/firestore-project-management"
-import { withContactsLock } from "@/lib/google-contacts/server"
 import { freshCoreView } from "./cleanup-server"
 import { firestoreCoreStore } from "./firestore-store"
 import { safeDocId, toIsoString } from "./firestore-util"
@@ -24,6 +23,7 @@ import {
   type UnwindPlan,
   type UnwindUnit,
 } from "./phone-contacts-unwind"
+import { CONTACTS_LOCK, withContactsLock } from "./phone-contacts-lock"
 import { invalidateCoreView } from "./read"
 import { CoreRuleError } from "./service"
 
@@ -38,17 +38,16 @@ import { CoreRuleError } from "./service"
  *     and its transaction refuses a record changed since the approval, or one with anything on it the dry run did not
  *     count. Such a record is left whole and counted; the next dry run shows it;
  *   - a batch that stops anywhere is safe to send again: a step already done is recognised, not repeated.
- * The phone sync's lock is held throughout, and its token goes first, so nothing is brought back in between.
+ * The sync itself is gone from the code. Its lock (./phone-contacts-lock.ts) is held throughout, so two batches never run
+ * together, and whatever records it left go with the rest, its token first.
  */
 
 const META = "crm_meta"
 const RUNS_DOC = "phone_contacts_unwind"
 const SYNC_DOCS = "google_contacts_"
-/** Held for the batch by withContactsLock, which removes it. */
-const SYNC_LOCK = "google_contacts_lock"
 const SYNC_CONNECTION = "google_contacts_connection"
 const SYNC_PENDING = "google_contacts_pending"
-/** The log of the retired write-back to the phone: a record nothing reads (lib/google-contacts/server.ts). */
+/** The log of the retired write-back to the phone: a record nothing reads. */
 const SYNC_WRITES = "crm_google_contact_writes"
 
 /** Steps a request takes at most, and the time it takes them in: under the lock's five minutes and the route's own limit. */
@@ -132,7 +131,7 @@ async function readAll(): Promise<UnwindInput> {
   }
 }
 
-const syncMeta = async () => (await meta().get()).docs.filter((d) => d.id.startsWith(SYNC_DOCS) && d.id !== SYNC_LOCK)
+const syncMeta = async () => (await meta().get()).docs.filter((d) => d.id.startsWith(SYNC_DOCS) && d.id !== CONTACTS_LOCK)
 
 /** The Cleanup's runs and what they hold. Counted only: Undo reads them. */
 async function countCleanupRuns() {
@@ -434,7 +433,7 @@ export async function runUnwindBatch(
     }
     const steps = (await stepsOf(fingerprint, run)).slice(run.cursor, run.cursor + size)
 
-    // The sync's token before any contact, so no sync can bring one back once this batch gives up the lock.
+    // The sync's token before any contact: a deployment from before the sync was taken out could still use it.
     let synced = await deleteAll([...(await syncMeta()).filter((d) => d.id === SYNC_CONNECTION), ...(await pendingStates().get()).docs])
 
     const batch = none()
@@ -464,6 +463,6 @@ export async function runUnwindBatch(
     invalidateActivities()
     invalidateCoreView()
   })
-  if (out === "busy") throw new CoreRuleError("The phone sync or another batch is running. Nothing was changed; try again in a few minutes.", 409, "busy")
+  if (out === "busy") throw new CoreRuleError("Another batch is running. Nothing was changed; try again in a few minutes.", 409, "busy")
   return out
 }

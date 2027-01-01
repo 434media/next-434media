@@ -52,7 +52,7 @@ const { runUnwindBatch } = load("../core-model/phone-contacts-unwind-server") as
 const { restoreFromLookup } = load("../core-model/lookup-move") as typeof import("../core-model/lookup-move")
 const { firestoreCoreStore: store } = load("../core-model/firestore-store") as typeof import("../core-model/firestore-store")
 const { getCoreView, invalidateCoreView } = load("../core-model/read") as typeof import("../core-model/read")
-const { withContactsLock } = load("../google-contacts/server") as typeof import("../google-contacts/server")
+const { withContactsLock } = load("../core-model/phone-contacts-lock") as typeof import("../core-model/phone-contacts-lock")
 
 const AT = "2026-01-10T15:00:00.000Z"
 const SECRET = "Secret-Detail"
@@ -444,7 +444,7 @@ test("refused without the approved fingerprint, or once anything in it has chang
   assert.equal(snapshot(), changed, "the sync's records included")
 })
 
-test("refused while the phone sync runs, and when a list could not be read", async () => {
+test("refused while another run holds the lock, and when a list could not be read", async () => {
   seedAll()
   const { fingerprint } = await preview()
   await withContactsLock(async () => {
@@ -485,7 +485,7 @@ test("a run in small batches, or stopped at any write and sent again, ends the s
   for (let p = await runUnwindBatch(fingerprint, FOUNDER, { size: 1 }); !p.finished; p = await runUnwindBatch(fingerprint, FOUNDER, { size: 1 })) {
     calls++
     assert.equal(p.processed, calls)
-    assert.ok(!has("crm_meta/google_contacts_connection"), "the sync cannot run between batches")
+    assert.ok(!has("crm_meta/google_contacts_connection"), "no sync from an older deployment can run between batches")
   }
   assert.equal(calls + 1, steps)
   assert.equal(settled(), end)

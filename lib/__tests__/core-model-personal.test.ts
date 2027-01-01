@@ -7,7 +7,7 @@
  *   3. personal contacts never reach a sequence, broadcast or the lead path; promotion makes them business first;
  *   4. clients never revert: no backward move from `customer`, wherever the stage is written;
  *   5. automation never edits address-book fields;
- *   6. latest edit wins, field by field, keeping what it overwrote;
+ *   6. an edit to a Person still holding an address book from the phone is applied to it too;
  *   7. a private company (known only through a personal contact) is never returned by an assistant's find, and never
  *      opened by a staff member adding someone by its website or an address there (TSK-168), nor named, nor its id
  *      given, when they add or edit a company with its website (TSK-176). These call the real readers
@@ -28,7 +28,7 @@ import { filterViewFor, type Viewer } from "../core-model/view-filter"
 import { companiesMatching, peopleMatching } from "../ask/people-find"
 import { canEmail, consentFromSource } from "../core-model/consent"
 import { stageMoveRefusal } from "../core-model/lifecycle"
-import { emptyAddressBook, mergeLatestEditWins, applyPersonEditToBook, personFieldsFromBook } from "../core-model/address-book"
+import { emptyAddressBook, applyPersonEditToBook } from "../core-model/address-book"
 import {
   CoreRuleError,
   DuplicateError,
@@ -41,7 +41,6 @@ import {
   mergePeople,
   recordArrival,
   triageActivity,
-  type PendingArrivals,
 } from "../core-model/service"
 import { AT, FakeLeadPath, MemoryStore } from "./helpers/core-memory-store"
 import { stubModule } from "./helpers/stub-module"
@@ -180,7 +179,6 @@ stubModule(require.resolve("../core-model/firestore-store"), {
   },
 })
 stubModule(require.resolve("../firestore-icp-cohorts"), { listIcpCohorts: async () => COHORTS })
-stubModule(require.resolve("../google-contacts/server"), { pendingArrivals: {}, listArrivalActivities: async () => [] })
 
 /** A company known only through the founder's personal contact, beside two he and an assistant may both name. */
 async function crmWithPrivateCompany() {
@@ -287,9 +285,9 @@ test("visibility: every core read path goes through the filter, and the viewer's
     assert.match(src, /getVisibleCoreView\(/, `${route} reads through the visibility filter`)
     assert.doesNotMatch(src, /getCoreView\(\)/, `${route} never reads the unfiltered view`)
   }
-  // Nothing outside the core model and the sync reads the stored people directly.
+  // Nothing outside the core model reads the stored people directly.
   const offenders = walk(join(ROOT, "app")).concat(walk(join(ROOT, "lib")))
-    .filter((f) => !f.includes("__tests__") && !f.includes("/lib/core-model/") && !f.includes("/lib/google-contacts/"))
+    .filter((f) => !f.includes("__tests__") && !f.includes("/lib/core-model/"))
     .filter((f) => !/lib\/firestore-(people|activities|organizations|affiliations)\.ts$/.test(f))
     .filter((f) => /from ["']@\/lib\/firestore-people["']|getCoreView\(/.test(readFileSync(f, "utf-8")))
   assert.deepEqual(offenders.map((f) => f.slice(ROOT.length + 1)), [])
@@ -659,128 +657,27 @@ test("automation: a matched arrival never changes the Person's name, phones or t
   assert.equal(after.title, "Producer")
 })
 
-// ── 6. Latest edit wins ─────────────────────────────────────────────────────────────────────────────────────────
+// ── 6. The address book ─────────────────────────────────────────────────────────────────────────────────────────
 
 const book = (over: Partial<AddressBook> = {}): AddressBook => ({ ...emptyAddressBook(), name: { given: "Pat", family: "Friend" }, ...over })
 
-test("latest edit wins: a field changed on one side only takes that side", () => {
-  const snapshot = book({ phones: [{ value: "210-555-0100", type: "mobile" }] })
-  const crm = book({ phones: [{ value: "210-555-0100", type: "mobile" }], organizations: [{ title: "Producer" }] })
-  const google = book({ phones: [{ value: "210-555-0177", type: "mobile" }] })
-  const r = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T10:00:00Z", googleUpdatedAt: "2026-11-13T09:00:00Z" })
-  assert.deepEqual(r.book.phones, google.phones, "Google changed phones and the CRM did not: Google's value")
-  assert.deepEqual(r.book.organizations, [{ title: "Producer" }], "the CRM changed the title and Google did not: the CRM's value")
-  assert.deepEqual(r.changes.map((c) => [c.field, c.winner]), [["phones", "google"]])
-})
-
-test("latest edit wins: both changed, the later edit wins and the overwritten value is kept", () => {
-  const snapshot = book({ organizations: [{ title: "Intern" }] })
-  const crm = book({ organizations: [{ title: "Producer" }] })
-  const google = book({ organizations: [{ title: "Director" }] })
-  const googleLater = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T10:00:00Z", googleUpdatedAt: "2026-11-13T11:00:00Z" })
-  assert.deepEqual(googleLater.book.organizations, google.organizations)
-  assert.deepEqual(googleLater.changes, [{ field: "organizations", before: crm.organizations, after: google.organizations, winner: "google" }])
-
-  const crmLater = mergeLatestEditWins({ crm, snapshot, google, crmEditedAt: "2026-11-13T12:00:00Z", googleUpdatedAt: "2026-11-13T11:00:00Z" })
-  assert.deepEqual(crmLater.book.organizations, crm.organizations)
-  assert.deepEqual(crmLater.changes, [{ field: "organizations", before: google.organizations, after: crm.organizations, winner: "crm" }])
-})
-
-test("latest edit wins: labels are Google's alone; equal edits on both sides are not a conflict", () => {
-  const snapshot = book()
-  const crm = book({ phones: [{ value: "210-555-0100" }], labels: ["Old"] })
-  const google = book({ phones: [{ value: "210-555-0100" }], labels: ["Business"] })
-  const r = mergeLatestEditWins({ crm, snapshot, google })
-  assert.deepEqual(r.book.labels, ["Business"])
-  assert.deepEqual(r.changes, [])
-})
-
-test("address book: a person's CRM edit updates the book (keeping a kept phone's type), and the book gives the Person's fields", () => {
+test("address book: a person's CRM edit updates the book (keeping a kept phone's type)", () => {
   const b = book({ phones: [{ value: "210-555-0100", type: "mobile" }], organizations: [{ name: "Alamo Labs", title: "Producer" }] })
   const next = applyPersonEditToBook(b, { name: "Patricia Friend", phones: ["210-555-0100", "210-555-0101"], title: "Director" })
   assert.deepEqual(next.name, { given: "Patricia", family: "Friend" })
   assert.deepEqual(next.phones, [{ value: "210-555-0100", type: "mobile" }, { value: "210-555-0101", type: undefined }])
   assert.equal(next.organizations[0].title, "Director")
   assert.equal(next.organizations[0].name, "Alamo Labs")
-  const f = personFieldsFromBook(next)
-  assert.equal(f.name, "Patricia Friend")
-  assert.equal(f.title, "Director")
 })
 
-test("address book: an edit through editPerson stamps the edit time used by latest edit wins", async () => {
+test("address book: an edit through editPerson stamps the edit time", async () => {
   const store = new MemoryStore()
   const friend = await personalPerson(store)
-  // The phone holds no copy of the CRM's notes, so a note is not an edit the phone could lose to.
+  // Notes are not an address-book field.
   const noted = await editPerson(store, friend.id, { notes: "x" }, { founder: true, byPerson: true })
   assert.equal(noted.address_book_edited_at, undefined)
   const edited = await editPerson(store, friend.id, { title: "Producer" }, { founder: true, byPerson: true })
   assert.ok(edited.address_book_edited_at)
   const stageOnly = await editPerson(store, friend.id, { roles: [] }, { founder: true, byPerson: true })
   assert.equal(stageOnly.address_book_edited_at, edited.address_book_edited_at)
-})
-
-// ── Dismissed is never stored (with the pending-arrival hook) ───────────────────────────────────────────────────
-
-test("google contacts: dismissing a phone arrival forgets it and writes nothing to the store", async () => {
-  const store = new MemoryStore()
-  const discarded: string[] = []
-  const pending: PendingArrivals = {
-    async discard(id) {
-      discarded.push(id)
-    },
-    async link(p) {
-      return p
-    },
-  }
-  const arrival: Activity = {
-    id: "gc:9",
-    type: "google_contact",
-    source: "google_contacts",
-    occurred_at: AT,
-    contact: { name: "New Friend" },
-    summary: "Added on the phone",
-    relationship: "personal",
-    visibility: "private",
-    read_only: true,
-    triaged: false,
-    created_at: AT,
-  }
-  const r = await triageActivity(store, new FakeLeadPath(), { activity: arrival, decision: "dismiss", actor: "f@example.com", founder: true }, COHORTS, pending)
-  assert.equal(r.stored, false)
-  assert.equal(store.writes, 0)
-  assert.deepEqual(discarded, ["gc:9"])
-})
-
-test("google contacts: saving a phone arrival as personal stores a private Person, out of the inbox, and links it", async () => {
-  const store = new MemoryStore()
-  const linked: string[] = []
-  const pending: PendingArrivals = {
-    async discard() {},
-    async link(p) {
-      linked.push(p.id)
-      return p
-    },
-  }
-  const arrival: Activity = {
-    id: "gc:10",
-    type: "google_contact",
-    source: "google_contacts",
-    occurred_at: AT,
-    contact: { name: "New Friend", phone: "210-555-0123" },
-    summary: "Added on the phone",
-    relationship: "personal",
-    visibility: "private",
-    address_book: book({ name: { given: "New", family: "Friend" }, phones: [{ value: "210-555-0123", type: "mobile" }] }),
-    read_only: true,
-    triaged: false,
-    created_at: AT,
-  }
-  const r = await triageActivity(store, new FakeLeadPath(), { activity: arrival, decision: "save", actor: "f@example.com", founder: true }, COHORTS, pending)
-  assert.equal(r.person?.relationship, "personal")
-  assert.equal(r.person?.visibility, "private")
-  assert.deepEqual(r.person?.address_book?.phones, [{ value: "210-555-0123", type: "mobile" }])
-  assert.deepEqual(linked, [r.person?.id])
-  const stored = [...store.activities.values()][0]
-  assert.equal(store.triage.has(stored.id), true, "the stored activity is triaged, so it leaves the inbox")
-  assert.equal(stored.visibility, "private")
 })
