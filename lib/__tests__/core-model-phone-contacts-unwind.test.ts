@@ -34,6 +34,7 @@ stubModule(load.resolve("../auth"), {
   getSession: async () => session,
   getSessionWithExpiry: async () => (session ? { user: session, expiresAt: EXPIRES } : null),
   isCrmSuperAdmin: async () => true,
+  requireAdmin: async () => (session ? { session } : { error: "Unauthorized", status: 401 }),
 })
 let cookie: string | undefined
 /** The shape a step-up token has. */
@@ -311,7 +312,7 @@ test("each kind of reference holds the person it names, and is counted under its
   assert.deepEqual(ids("crm_people"), [...cases.map(([id]) => id), "granted"].sort())
 })
 
-test("a company something refers to is held; one in the CRM, or made by an add run, never goes", async () => {
+test("a company something refers to is held; one in use in the CRM, or made by an add run, never goes", async () => {
   person("p", phone("p", personal))
   const lookup = mark("not-tied") as Organization["archived"]
   put("crm_organizations/decided", company("decided", { archived: mark("phone-note") as Organization["archived"] }))
@@ -325,12 +326,121 @@ test("a company something refers to is held; one in the CRM, or made by an add r
   put("crm_affiliations/l3", link("p", "crm"))
   const data = await preview()
   assert.equal(data.organizations.delete.total, 0)
-  assert.deepEqual(data.organizations.held, { total: 2, by_reason: { referenced: 2 }, by_reference: { decisions: 1, messages: 1 } })
+  assert.deepEqual(data.organizations.held, { total: 3, by_reason: { referenced: 2, private_in_use: 1 }, by_reference: { decisions: 1, messages: 1 } })
   assert.deepEqual(data.organizations.kept_in_lookup.by_reason, { other_origin: 1 })
   assert.equal(data.left_behind.private_organizations_in_crm, 1)
   await post({ fingerprint: data.fingerprint })
   assert.equal(ids("crm_organizations").length, 4)
   assert.deepEqual(ids("crm_people"), [])
+})
+
+test("a company only the founder sees goes when it is empty, is held when it is not, and is opened when the CRM already shows it", async () => {
+  const hidden = (id: string, over: Partial<Organization> = {}) => put(`crm_organizations/${id}`, company(id, { visibility: "private", ...over }))
+  hidden("empty")
+  history("h-empty", { organization_id: "empty" })
+  person("kept", typed("kept"))
+  put("crm_affiliations/l-ended", link("kept", "empty", false))
+  history("h-kept", { type: "note", person_id: "kept", organization_id: "empty" })
+  hidden("site", { domain: "site.test" })
+  hidden("role", { roles: ["vendor"] as Organization["roles"] })
+  hidden("staffed")
+  put("crm_affiliations/l-staffed", link("kept", "staffed"))
+  hidden("decided")
+  put("crm_decisions/d1", { subject_key: "organization:decided" })
+  // A client by the same name: the CRM shows the two as one business company.
+  hidden("client", { name: "Sample Client" })
+  put("crm_clients/c1", { name: "Sample Client", company_name: "Sample Client", status: "active", created_at: AT, updated_at: AT })
+  put("crm_organizations/open", company("open"))
+  put("crm_organizations/locked", company("locked", { visibility: "restricted" }))
+  const data = await preview()
+  assert.deepEqual(data.organizations.delete.by_rule, { empty_private: 1 })
+  assert.deepEqual(data.organizations.held, { total: 4, by_reason: { private_in_use: 3, referenced: 1 }, by_reference: { decisions: 1 } })
+  assert.equal(data.organizations.open, 1)
+  assert.equal(data.left_behind.private_organizations_in_crm, 4)
+
+  const { body } = await post({ fingerprint: data.fingerprint })
+  assert.deepEqual(body.data.totals, { done: 2, changed: 0, no_longer_planned: 0, failed: 0 })
+  assert.deepEqual(ids("crm_organizations"), ["client", "decided", "locked", "open", "role", "site", "staffed"])
+  const seen = (id: string) => (db.all("crm_organizations").get(id) as unknown as Organization).visibility
+  assert.deepEqual(["client", "decided", "site", "locked"].map(seen), ["business", "private", "private", "restricted"])
+  assert.equal(has("crm_activities/h-empty"), false)
+  // Someone else's own history stays, without the company.
+  assert.equal(db.docs.get("crm_activities/h-kept")?.organization_id, null)
+  assert.equal(has("crm_people/kept"), true)
+})
+
+test("an empty private company that gains a person, a task or an edit after the run began is left whole", async () => {
+  for (const [change, left] of [
+    [() => put("crm_affiliations/l-new", link("kept", "second")), "no_longer_planned"],
+    [() => put("crm_tasks/t1", { title: "x", organization_id: "second" }), "no_longer_planned"],
+    [() => put("crm_organizations/second", company("second", { visibility: "private", updated_at: "2026-02-01T00:00:00.000Z" })), "changed"],
+  ] as const) {
+    db = memory.reset()
+    signIn(FOUNDER)
+    person("kept", typed("kept"))
+    put("crm_organizations/first", company("first", { visibility: "private" }))
+    put("crm_organizations/second", company("second", { visibility: "private" }))
+    const { fingerprint } = await preview()
+    assert.equal((await runUnwindBatch(fingerprint, FOUNDER, { size: 1 })).batch.done, 1)
+    change()
+    const end = await runUnwindBatch(fingerprint, FOUNDER, { size: 1 })
+    assert.deepEqual([end.finished, end.batch[left]], [true, 1])
+    assert.deepEqual(ids("crm_organizations"), ["second"])
+  }
+})
+
+test("the Cleanup's plans lose their names, addresses and notes, keep the rest, and are closed", async () => {
+  const items = [
+    { kind: "organization", id: "o1", reason: "phone-note", note: SECRET, note_people: ["p1"] },
+    { kind: "person", id: "p1", reason: "not-tied" },
+  ]
+  put("crm_cleanup_runs/moved", { status: "done", kind: "move", moved: 2, created_at: AT })
+  put("crm_cleanup_runs/moved/items/0000", { items })
+  put("crm_cleanup_runs/added", { status: "done", kind: "add", moved: 1, created_at: AT })
+  put("crm_cleanup_runs/added/items/0000", { items: [{ action: "add", name: `${SECRET} name`, email: `${SECRET}@home.test`, sources: ["inbox"], company: "made-up.test" }] })
+  put("crm_cleanup_runs/plain", { status: "done", kind: "move", created_at: AT })
+  put("crm_cleanup_runs/plain/items/0000", { items: [items[1]] })
+  put("crm_cleanup_runs/busy", { status: "running", kind: "move", created_at: AT, lease_until: new Date(Date.now() + 60_000).toISOString() })
+  put("crm_cleanup_runs/busy/items/0000", { items })
+  const data = await preview()
+  assert.equal(data.steps, 3)
+  const { body } = await post({ fingerprint: data.fingerprint })
+  assert.deepEqual(body.data.totals, { done: 2, changed: 1, no_longer_planned: 0, failed: 0 })
+  assert.deepEqual(db.docs.get("crm_cleanup_runs/moved/items/0000"), { items: [{ kind: "organization", id: "o1", reason: "phone-note", note_people: ["p1"] }, items[1]] })
+  assert.deepEqual(db.docs.get("crm_cleanup_runs/added/items/0000"), { items: [{ action: "add", sources: ["inbox"], company: "made-up.test" }] })
+  // A run at work is left whole, and one that held no text keeps its Undo.
+  assert.deepEqual(db.docs.get("crm_cleanup_runs/busy/items/0000"), { items })
+  assert.deepEqual(["moved", "added", "plain", "busy"].map((r) => Boolean(db.docs.get(`crm_cleanup_runs/${r}`)?.closed_at)), [true, true, false, false])
+
+  const { undoCleanupBatch } = load("../core-model/cleanup-server") as typeof import("../core-model/cleanup-server")
+  const end = snapshot()
+  await assert.rejects(undoCleanupBatch("moved", FOUNDER, { founder: true }), (e: { code?: string }) => e.code === "closed")
+  assert.equal(snapshot(), end)
+  put("crm_cleanup_runs/busy", { ...db.docs.get("crm_cleanup_runs/busy"), lease_until: "" })
+  const next = await preview()
+  assert.equal(next.steps, 1)
+  await post({ fingerprint: next.fingerprint })
+  assert.ok(!JSON.stringify([...db.docs].filter(([p]) => p.startsWith("crm_cleanup_runs/"))).includes(SECRET))
+  assert.equal((await preview()).steps, 0)
+})
+
+test("no route makes a personal contact any more, and the founder's own add is business", async () => {
+  const people = load("../../app/api/admin/core/people/route") as { POST: (r: Request) => Promise<Response> }
+  const one = load("../../app/api/admin/core/people/[id]/route") as { PATCH: (r: Request, c: unknown) => Promise<Response> }
+  const triage = load("../../app/api/admin/core/inbox/[activityId]/triage/route") as { POST: (r: Request, c: unknown) => Promise<Response> }
+  const send = (method: string, body: unknown) => new Request("https://example.test/api", { method, body: JSON.stringify(body) })
+  person("typed1", typed("typed1"))
+  const before = snapshot()
+  for (const r of [
+    await people.POST(send("POST", { name: "New Person", relationship: "personal" })),
+    await one.PATCH(send("PATCH", { relationship: "personal" }), { params: Promise.resolve({ id: "typed1" }) }),
+    await triage.POST(send("POST", { decision: "save", relationship: "personal" }), { params: Promise.resolve({ activityId: "a" }) }),
+  ])
+    assert.equal(r.status, 400)
+  assert.equal(snapshot(), before)
+  const r = await people.POST(send("POST", { name: "New Person", email: "new@made-up.test" }))
+  const { data } = (await r.json()) as { data: Person }
+  assert.deepEqual([r.status, data.relationship, data.visibility], [201, "business", "business"])
 })
 
 test("a merge group is deleted whole or not at all, and a kept person's copy still resolves to them", async () => {
@@ -364,7 +474,7 @@ test("a merge group is deleted whole or not at all, and a kept person's copy sti
 
 test("the run does what was counted: claims go with their record, and everything else stays as it was", async () => {
   seedAll()
-  const untouched = ["crm_people/stay1", "crm_people/typed1", "crm_organizations/orgcrm", "crm_organizations/orgshared", "crm_organizations/orgempty", "crm_affiliations/l-keep1", "crm_affiliations/l-sh2", "crm_merges/m-keep", "crm_meta/task_migration", "crm_cleanup_runs/r1", "crm_cleanup_runs/r1/items/0000"]
+  const untouched = ["crm_people/stay1", "crm_people/typed1", "crm_organizations/orgcrm", "crm_organizations/orgshared", "crm_organizations/orgempty", "crm_affiliations/l-keep1", "crm_affiliations/l-sh2", "crm_merges/m-keep", "crm_meta/task_migration", "crm_cleanup_runs/r1/moves/person_look1"]
   const before = new Map(untouched.map((p) => [p, JSON.stringify(db.docs.get(p))]))
   const { fingerprint, steps } = await preview()
   const { status, body } = await post({ fingerprint })
@@ -469,7 +579,7 @@ const settled = () =>
   JSON.stringify(
     [...db.docs]
       .filter(([p]) => !p.startsWith("crm_meta/phone_contacts_unwind") && !p.startsWith("founder_step_ups/") && !/^crm_activit(y_triage|ies)\/id\d+$/.test(p))
-      .map(([p, d]) => [p, { ...d, updated_at: undefined }])
+      .map(([p, d]) => [p, { ...d, updated_at: undefined, ...(d.closed_at ? { closed_at: "set" } : {}) }])
       .sort(([a], [b]) => String(a).localeCompare(String(b))),
   )
 

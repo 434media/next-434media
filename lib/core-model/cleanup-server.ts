@@ -90,6 +90,8 @@ interface RunState {
   undone_at?: string
   error?: string
   lease_until?: string
+  /** Set when the names, addresses and notes its plan held were erased (TSK-217): it can no longer go on or be undone. */
+  closed_at?: string
 }
 
 export interface CleanupRun extends RunState {
@@ -400,6 +402,7 @@ export async function claim<K extends AnyRun["kind"]>(runId: string, kind: K, al
     const run = readRun(runId, (await tx.get(ref)).data())
     if (!run) throw new CoreRuleError("No such cleanup run.", 404, "not_found")
     if (run.kind !== kind) throw new CoreRuleError(run.kind === "add" ? "This run adds people; it does not move them." : "This run moves records; it does not add people.", 409, "wrong_kind")
+    if (run.closed_at) throw new CoreRuleError("This run is closed: the details it held were erased, so it cannot go on or be undone.", 409, "closed")
     if (!allowed.includes(run.status)) throw new CoreRuleError(`This run is ${run.status}.`, 409, "bad_state")
     if (run.lease_until && run.lease_until > now) throw new CoreRuleError("A batch of this run is still running.", 409, "busy")
     const lease_until = new Date(Date.parse(now) + LEASE_MS).toISOString()

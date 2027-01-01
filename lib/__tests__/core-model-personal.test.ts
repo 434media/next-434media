@@ -303,7 +303,7 @@ function walk(dir: string): string[] {
 
 // ── 2. Staff and personal contacts ──────────────────────────────────────────────────────────────────────────────
 
-test("staff: cannot add a personal contact; the add route makes staff adds business", async () => {
+test("staff: cannot add a personal contact; the add route makes none for anyone (TSK-217)", async () => {
   const store = new MemoryStore()
   await assert.rejects(
     ensurePerson(store, { contact: { name: "X", email: "x@example.com" }, source: "manual", at: AT, relationship: "personal" }),
@@ -311,8 +311,8 @@ test("staff: cannot add a personal contact; the add route makes staff adds busin
   )
   assert.equal(store.writes, 0)
   const route = read("app/api/admin/core/people/route.ts")
-  assert.match(route, /canHandlePersonal\(viewer\) && stage === "contact" && body\.relationship !== "business" \? "personal" : "business"/)
-  assert.match(route, /Only the founder can add a personal contact/)
+  assert.match(route, /if \(body\.relationship === "personal"\) return NextResponse\.json\(\{ error: NO_PERSONAL \}, \{ status: 400 \}\)/)
+  assert.match(route, /relationship: "business"/)
 })
 
 test("staff: an arrival matching a private Person is refused without naming whose the address is, and writes nothing", async () => {

@@ -13,7 +13,7 @@ import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import { WAITING_UNREAD, todoNotice } from "@/lib/task-rule"
 import { searchMatcher } from "@/lib/admin-search"
-import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
+import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
 type Tab = "waiting" | "inbox" | "people" | "organizations" | "lookup"
@@ -594,7 +594,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       />
       <AddPersonDrawer
         open={adding}
-        founder={founder}
         onClose={() => setAdding(false)}
         onAdded={(name) => {
           setAdding(false)
@@ -1056,7 +1055,6 @@ function PersonDrawer({
       {p && detail && editing && (
         <PersonEditForm
           detail={detail}
-          founder={founder}
           onCancel={() => setEditing(false)}
           onSaved={(saved) => {
             setEditing(false)
@@ -1077,7 +1075,7 @@ function PersonDrawer({
             <Field label="Cold outreach">{detail.cold_gate.cold ? `${detail.cold_gate.allowed ? "Allowed" : "Blocked"}: ${detail.cold_gate.reason}` : "Not cold"}</Field>
             <Field label="Email">{p.emails.join(", ")}</Field>
             <Field label="Phone">{p.phones.join(", ")}</Field>
-            <Field label="Relationship">{p.relationship === "personal" ? "Personal (founder only)" : "Business"}</Field>
+            {p.relationship === "personal" && <Field label="Relationship">Personal (founder only)</Field>}
             <Field label="Visibility">{p.visibility === "private" ? "Private" : p.visibility === "restricted" ? "Restricted" : "Business"}</Field>
             <Field label="Roles">{p.roles.join(", ")}</Field>
             <Field label="Originally from">{p.legacy_refs.map((r) => RECORD_SOURCE_LABEL[r.collection] ?? r.collection).filter((c, i, all) => all.indexOf(c) === i).join(", ") || "Saved here"}</Field>
@@ -1307,13 +1305,11 @@ type LinkRow = { organization_id: string; new_name: string; new_domain: string; 
 
 function PersonEditForm({
   detail,
-  founder,
   onCancel,
   onSaved,
   onError,
 }: {
   detail: PersonDetail
-  founder: boolean
   onCancel: () => void
   onSaved: (person: Person) => void
   onError: (message: string) => void
@@ -1325,7 +1321,6 @@ function PersonEditForm({
   const [title, setTitle] = useState(p.title ?? "")
   const [stage, setStage] = useState<LifecycleStage>(p.lifecycle_stage)
   const [roles, setRoles] = useState<CoreRole[]>(p.roles)
-  const [relationship, setRelationship] = useState<Relationship>(p.relationship)
   const [links, setLinks] = useState<LinkRow[]>(
     detail.affiliations.map((a) => ({ organization_id: a.organization_id, new_name: "", new_domain: "", role: a.role, title: a.title ?? "" })),
   )
@@ -1361,7 +1356,6 @@ function PersonEditForm({
             : { create: { name: l.new_name, domain: l.new_domain }, role: l.role, title: l.title },
         ),
       }
-      if (founder) body.relationship = relationship
       const r = await api<{ data: Person }>(`/api/admin/core/people/${encodeURIComponent(p.id)}`, { method: "PATCH", body: JSON.stringify(body) })
       onSaved(r.data)
     } catch (e) {
@@ -1396,25 +1390,6 @@ function PersonEditForm({
         <span className="mb-1 block text-xs font-medium text-neutral-600">Roles</span>
         <RolePicker all={CORE_ROLES} value={roles} onChange={setRoles} />
       </div>
-      {founder && (
-        <fieldset>
-          <legend className="mb-1 block text-xs font-medium text-neutral-600">Personal or business</legend>
-          <div role="radiogroup" className="flex gap-1 rounded-lg border border-neutral-200 bg-white p-1">
-            {(["personal", "business"] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                role="radio"
-                aria-checked={relationship === r}
-                onClick={() => setRelationship(r)}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium ${relationship === r ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
-              >
-                {r === "personal" ? "Personal (only you)" : "Business"}
-              </button>
-            ))}
-          </div>
-        </fieldset>
-      )}
       <div>
         <span className="mb-1 block text-xs font-medium text-neutral-600">Organizations</span>
         <div className="space-y-2">
@@ -1518,20 +1493,16 @@ function OrgEditForm({
 
 function AddPersonDrawer({
   open,
-  founder,
   onClose,
   onAdded,
   onError,
 }: {
   open: boolean
-  founder: boolean
   onClose: () => void
   onAdded: (name: string) => void
   onError: (message: string) => void
 }) {
   const [form, setForm] = useState({ name: "", email: "", phone: "", company: "", website: "", title: "", notes: "" })
-  // The founder's adds default to personal; staff adds are always business (the server enforces both).
-  const [relationship, setRelationship] = useState<Relationship>("personal")
   const [stage, setStage] = useState<"contact" | "lead" | "customer">("contact")
   const [saving, setSaving] = useState(false)
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value })
@@ -1540,8 +1511,7 @@ function AddPersonDrawer({
     try {
       await api("/api/admin/core/people", {
         method: "POST",
-        // A lead or customer is always business.
-        body: JSON.stringify({ ...form, source: "manual", lifecycle_stage: stage, relationship: founder && stage === "contact" ? relationship : "business" }),
+        body: JSON.stringify({ ...form, source: "manual", lifecycle_stage: stage }),
       })
       onAdded(form.name || form.email)
       setForm({ name: "", email: "", phone: "", company: "", website: "", title: "", notes: "" })
@@ -1575,25 +1545,6 @@ function AddPersonDrawer({
       }
     >
       <div className="space-y-3">
-        {founder && stage === "contact" && (
-          <fieldset>
-            <legend className="mb-1 block text-xs font-medium text-neutral-600">Personal or business</legend>
-            <div role="radiogroup" className="flex gap-1 rounded-lg border border-neutral-200 bg-white p-1">
-              {(["personal", "business"] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  role="radio"
-                  aria-checked={relationship === r}
-                  onClick={() => setRelationship(r)}
-                  className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium ${relationship === r ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
-                >
-                  {r === "personal" ? "Personal (only you)" : "Business"}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-        )}
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-neutral-600">Stage</span>
           <select value={stage} onChange={(e) => setStage(e.target.value as typeof stage)} className={input}>

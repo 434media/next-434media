@@ -13,10 +13,13 @@ import { freshCoreView } from "./cleanup-server"
 import { firestoreCoreStore } from "./firestore-store"
 import { safeDocId, toIsoString } from "./firestore-util"
 import {
+  cleanupPartHash,
+  cleanupPartHoldsText,
   isPhonePerson,
   planUnwind,
   planUnwindTrim,
   summarize,
+  withoutCleanupText,
   type ReferenceKind,
   type UnwindCounts,
   type UnwindInput,
@@ -87,6 +90,17 @@ const REFERENCES: { kind: ReferenceKind; collections: readonly string[] }[] = [
 const text = (v: unknown): string => (typeof v === "string" ? v : "")
 const optional = (v: unknown): string | undefined => text(v) || undefined
 
+const cleanupRuns = () => getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS)
+const itemsIn = (data: FirebaseFirestore.DocumentData | undefined) => (Array.isArray(data?.items) ? data.items : []) as Record<string, unknown>[]
+
+/** The parts of every Cleanup plan that still hold text, with a hash each. */
+async function cleanupParts(): Promise<UnwindInput["cleanup_parts"]> {
+  const all = await Promise.all((await cleanupRuns().get()).docs.map(async (run) => ({ run: run.id, parts: (await run.ref.collection("items").get()).docs })))
+  return all.flatMap(({ run, parts }) =>
+    parts.filter((d) => cleanupPartHoldsText(itemsIn(d.data()))).map((d) => ({ id: `${run}/${d.id}`, hash: cleanupPartHash(itemsIn(d.data())) })),
+  )
+}
+
 async function docsOf(collection: string): Promise<{ id: string; data: FirebaseFirestore.DocumentData }[]> {
   return (await getDb().collection(collection).get()).docs.map((d) => ({ id: d.id, data: d.data() }))
 }
@@ -105,13 +119,14 @@ async function readAll(): Promise<UnwindInput> {
     throw new CoreRuleError("Part of the CRM could not be read, so nothing was planned or changed. Try again in a minute.", 502, "unreadable")
   }
   const [people, organizations, affiliations, activities] = await Promise.all([listPeople(), listOrganizations(), listAffiliations(), listActivities()])
-  const [triage, merges, emailClaims, domainClaims, arrivals, writes, references] = await Promise.all([
+  const [triage, merges, emailClaims, domainClaims, arrivals, writes, cleanup, references] = await Promise.all([
     docsOf(CRM_COLLECTIONS.ACTIVITY_TRIAGE),
     docsOf(CRM_COLLECTIONS.MERGES),
     docsOf(CRM_COLLECTIONS.PERSON_EMAILS),
     docsOf(CRM_COLLECTIONS.ORG_DOMAINS),
     docsOf(CRM_COLLECTIONS.GOOGLE_CONTACT_ARRIVALS),
     docsOf(SYNC_WRITES),
+    cleanupParts(),
     Promise.all(REFERENCES.flatMap(({ kind, collections }) => collections.map(async (c) => (await docsOf(c)).map(({ data }) => ({ kind, data }))))),
   ])
   return {
@@ -128,12 +143,14 @@ async function readAll(): Promise<UnwindInput> {
     references: references.flat(),
     arrivals: arrivals.map((d) => d.id),
     writes: writes.map((d) => d.id),
+    shown_business: new Set(view.organizations.filter((o) => o.visibility === "business").map((o) => o.id)),
+    cleanup_parts: cleanup,
   }
 }
 
 const syncMeta = async () => (await meta().get()).docs.filter((d) => d.id.startsWith(SYNC_DOCS) && d.id !== CONTACTS_LOCK)
 
-/** The Cleanup's runs and what they hold. Counted only: Undo reads them. */
+/** The Cleanup's runs and what they hold, for the dry run. */
 async function countCleanupRuns() {
   const out = { runs: 0, by_status: {} as Record<string, number>, item_documents: 0, items: 0, items_with_phone_note_text: 0, items_with_contact_details: 0, moves: 0 }
   const runs = await getDb().collection(CRM_COLLECTIONS.CLEANUP_RUNS).get()
@@ -372,8 +389,43 @@ async function trimRecord(unit: UnwindUnit, actor: string): Promise<Outcome> {
   return outcome
 }
 
+/** Set a company's stored mark to the business one it is already shown with. */
+async function openCompany(unit: UnwindUnit): Promise<Outcome> {
+  const [{ id, at }] = unit.records
+  const ref = getDb().collection(CRM_COLLECTIONS.ORGANIZATIONS).doc(id)
+  return getDb().runTransaction(async (tx): Promise<Outcome> => {
+    const now = (await tx.get(ref)).data()
+    if (now && now.visibility === "business") return "done"
+    if (!now || toIsoString(now.updated_at) !== at) return "changed"
+    tx.update(ref, { visibility: "business", updated_at: new Date().toISOString() })
+    return "done"
+  })
+}
+
+/** Erase the text one part of a Cleanup plan holds, and close its run in the same write: nothing can go on from it, or undo it. */
+async function erasePart(unit: UnwindUnit): Promise<Outcome> {
+  const [{ id, at }] = unit.records
+  const [runId, part] = id.split("/")
+  const ref = cleanupRuns().doc(runId)
+  const partRef = ref.collection("items").doc(part)
+  return getDb().runTransaction(async (tx): Promise<Outcome> => {
+    const [run, held] = await tx.getAll(ref, partRef)
+    const items = itemsIn(held.data())
+    if (run.exists && run.data()?.closed_at && !cleanupPartHoldsText(items)) return "done"
+    const now = new Date().toISOString()
+    // A batch of that run is at work, or the part is not the one counted.
+    if (!run.exists || text(run.data()?.lease_until) > now || cleanupPartHash(items) !== at) return "changed"
+    tx.update(partRef, { items: withoutCleanupText(items) })
+    if (!run.data()?.closed_at) tx.update(ref, { closed_at: now })
+    return "done"
+  })
+}
+
 /** Whether a plan made now would still do this step. One already done has no record, or nothing left to trim. */
 function stillPlanned(unit: UnwindUnit, now: UnwindPlan): boolean {
+  // Judged in its own transaction, by its hash.
+  if (unit.kind === "erase") return true
+  if (unit.kind === "open") return unit.records.every(({ id }) => (now.companies.get(id)?.action ?? "open") === "open")
   if (unit.kind === "company") return unit.records.every(({ id }) => (now.companies.get(id)?.action ?? "delete") === "delete")
   const wanted = unit.kind === "trim" ? ["trim", "keep"] : ["delete"]
   return unit.records.every(({ id }) => wanted.includes(now.people.get(id)?.action ?? wanted[0]))
@@ -383,6 +435,8 @@ async function doStep(unit: UnwindUnit, now: UnwindPlan, actor: string): Promise
   if (!stillPlanned(unit, now)) return "no_longer_planned"
   try {
     if (unit.kind === "trim") return await trimRecord(unit, actor)
+    if (unit.kind === "open") return await openCompany(unit)
+    if (unit.kind === "erase") return await erasePart(unit)
     let outcome = await deleteRecords(unit)
     while (outcome === "more") outcome = await deleteRecords(unit)
     return outcome
