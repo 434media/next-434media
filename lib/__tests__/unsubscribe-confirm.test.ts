@@ -140,7 +140,7 @@ test("every sender that offers List-Unsubscribe offers one-click, on the signed 
       return /\.(ts|tsx)$/.test(n) ? [p] : []
     })
   const senders = ["app", "lib", "scripts"].flatMap((d) => sources(join(root, d))).filter((f) => /"List-Unsubscribe":/.test(readFileSync(f, "utf8")))
-  assert.deepEqual(senders.map((f) => relative(root, f)).sort(), ["lib/broadcast-send.ts", "lib/welcome-email.ts", "scripts/send-broadcast-test.ts"])
+  assert.deepEqual(senders.map((f) => relative(root, f)).sort(), ["lib/broadcast-send.ts", "lib/outreach-footer.ts", "lib/welcome-email.ts", "scripts/send-broadcast-test.ts"])
   for (const f of senders) {
     const src = readFileSync(f, "utf8")
     assert.match(src, /"List-Unsubscribe-Post": "List-Unsubscribe=One-Click"/, f)

@@ -11,6 +11,8 @@
  *    suppression or Mailchimp read, and no consent catch that only logs and lets the send go on. A marketing sender
  *    records each recipient inside its send loop, right after each hand-off (outbound-compliance §4).
  * 4. Every send site inspects the provider's answer: it destructures `error` and checks it.
+ * 5. Every cold sender hands over the draft with the postal address and a working opt-out (lib/outreach-footer.ts), and
+ *    refuses a draft that still holds a {{placeholder}} nobody filled in (TSK-59).
  *
  * TSK-75(b), how each Resend sender stands against Stop all (V1 item 4):
  * - Cold 1:1 outreach, the outreach sequence, and broadcasts: refused while Stop all is on.
@@ -30,6 +32,9 @@ import { test } from "node:test"
 import assert from "node:assert/strict"
 import { readdirSync, readFileSync, statSync } from "node:fs"
 import { join, relative, sep } from "node:path"
+import { POSTAL_ADDRESS } from "../email-templates/welcome"
+import { outreachEmail, unfilledPlaceholders } from "../outreach-footer"
+import { verifyUnsubscribe } from "../unsubscribe-token"
 
 const ROOT = join(__dirname, "..", "..")
 const SEND = /\.(emails|batch)\.send\(/g
@@ -186,4 +191,61 @@ test("every send site inspects the provider's answer", () => {
     })
   }
   assert.deepEqual(failures, [])
+})
+
+test("every cold sender hands over the address and the opt-out, and refuses an unfinished draft first", () => {
+  const failures: string[] = []
+  for (const [f, s] of Object.entries(SENDERS)) {
+    if (s.class !== "cold") continue
+    const src = read(f)
+    for (const i of sites(src, SEND)) {
+      const before = src.slice(0, i)
+      const built = before.lastIndexOf("= outreachEmail(lead.email, ")
+      const checked = before.lastIndexOf("= unfilledPlaceholders(")
+      if (built < 0) failures.push(`${f}@${i}: the email is not built by outreachEmail`)
+      if (checked < 0 || checked > built) failures.push(`${f}@${i}: the draft's placeholders are not checked first`)
+      const handed = src.slice(i, src.indexOf("})", i) + 1)
+      if (!/\btext: mail\.text,/.test(handed)) failures.push(`${f}@${i}: sends something other than mail.text`)
+      if (!/\bheaders: mail\.headers,/.test(handed)) failures.push(`${f}@${i}: sends without the opt-out headers`)
+    }
+    if (!/\btext: mail\.recordText,/.test(src)) failures.push(`${f}: the CRM's copy is not mail.recordText`)
+  }
+  const enrol = read("app/api/admin/leads/[id]/sequence/route.ts")
+  const checked = enrol.indexOf("unfilledPlaceholders(subject, text)")
+  if (checked < 0 || checked > enrol.indexOf("await runSequenceStep(")) failures.push("sequence: an unfinished draft can be enrolled")
+  assert.deepEqual(failures, [])
+})
+
+test("an outreach email ends with the postal address and a link that opts out that person, and no one else", () => {
+  const saved = process.env.UNSUBSCRIBE_SECRET
+  process.env.UNSUBSCRIBE_SECRET = "made-up-test-secret"
+  try {
+    const mail = outreachEmail("Pat@Example.com", "Hi Pat,\n\nVery respectfully,\n434 MEDIA\n{{unsubscribe}}\n")
+    const lines = mail.text.split("\n")
+    assert.equal(lines.at(-2), POSTAL_ADDRESS)
+    assert.ok(mail.text.startsWith("Hi Pat,\n\nVery respectfully,\n434 MEDIA\n\n—\n"), "the draft's own words are untouched")
+    const link = lines.at(-1)!.replace("Unsubscribe: ", "")
+    const url = new URL(link)
+    assert.equal(url.pathname, "/api/unsubscribe")
+    assert.ok(verifyUnsubscribe(url.searchParams.get("e")!, url.searchParams.get("t")!))
+    assert.ok(!verifyUnsubscribe("someone-else@example.com", url.searchParams.get("t")!))
+    assert.deepEqual(mail.headers, { "List-Unsubscribe": `<${link}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" })
+    assert.ok(!mail.recordText.includes(url.searchParams.get("t")!), "the CRM's copy does not keep the person's signed link")
+    assert.equal(mail.recordText, mail.text.replace(link, "{{unsubscribe_url}}"))
+    // The same draft makes the same email, so a retry under one idempotency key is the same request.
+    assert.deepEqual(outreachEmail("Pat@Example.com", "Hi"), outreachEmail("Pat@Example.com", "Hi"))
+    // With no secret there is no link, and the builder throws rather than hand back an email without one.
+    delete process.env.UNSUBSCRIBE_SECRET
+    assert.throws(() => outreachEmail("pat@example.com", "Hi"), /UNSUBSCRIBE_SECRET/)
+  } finally {
+    if (saved === undefined) delete process.env.UNSUBSCRIBE_SECRET
+    else process.env.UNSUBSCRIBE_SECRET = saved
+  }
+})
+
+test("a draft nobody finished is named, and only the closing unsubscribe line is the sender's to fill", () => {
+  assert.deepEqual(unfilledPlaceholders("A subject", "Body.\n{{unsubscribe}}"), [])
+  assert.deepEqual(unfilledPlaceholders("A subject", "Book here: {{schedule}}\nSee {{proof:example}} or {{schedule}}\n{{ unsubscribe }}"), ["{{schedule}}", "{{proof:example}}"])
+  assert.deepEqual(unfilledPlaceholders("For {{company}}", "Body."), ["{{company}}"])
+  assert.deepEqual(unfilledPlaceholders("A subject", "Stop these here: {{unsubscribe}} today"), ["{{unsubscribe}}"])
 })
