@@ -64,8 +64,7 @@ export const BLOCKED: readonly BlockRule[] = [
   { pattern: /^\/api\/upload(\/|$)/, methods: "write", why: "writes to Blob storage" },
   // Finance, third-party connections, founder-only and one-shot actions.
   { pattern: /^\/api\/admin\/finance(\/|$)/, methods: "all", why: "finance (founder)" },
-  { pattern: /^\/api\/admin\/core\/google-contacts(\/|$)/, methods: "all", why: "the founder's Google Contacts" },
-  { pattern: /^\/api\/admin\/core(\/|$)/, methods: "write", why: "people, organizations, inbox triage, merges and cleanup: their modules reach Google Contacts, and no journey writes here" },
+  { pattern: /^\/api\/admin\/core(\/|$)/, methods: "write", why: "people, organizations, inbox triage, merges and cleanup: no journey writes here" },
   { pattern: /^\/api\/admin\/(pilot-migration|refs|crm\/migrate-tasks|migrate-partner-leads-to-audience)(\/|$)/, methods: "write", why: "a one-shot migration" },
   { pattern: /^\/api\/admin\/email-signups\/(migrate-aimsatx|rollback-aimsatx-migration)$/, methods: "write", why: "a one-shot migration" },
   { pattern: /^\/api\/admin\/team-members$/, methods: "write", why: "changes the roster" },

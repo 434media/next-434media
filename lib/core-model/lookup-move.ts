@@ -214,7 +214,7 @@ export async function restoreFromLookup(store: CoreStore, input: LookupRestoreIn
   if (inLookup) {
     // While they are still out of the CRM, so no one there ever sees the details. A stop after this leaves them in the
     // Lookup, trimmed, for the next try.
-    if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at, restoring: true })
+    if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at })
     // Links first, then the mark. A stop in between leaves the mark, and the list of its links, for the next try; an open
     // link to a Lookup record shows nowhere. The other way round, a stop left a link ended with nothing to say so.
     for (const link of mark.before.ended_links) await setListedLink(store, link.id, true)

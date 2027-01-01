@@ -45,10 +45,6 @@
       "schedule": "30 * * * *"
     },
     {
-      "path": "/api/cron/google-contacts-sync",
-      "schedule": "*/15 * * * *"
-    },
-    {
       "path": "/api/cron/company-lookup",
       "schedule": "20 * * * *"
     },

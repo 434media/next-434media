@@ -2,7 +2,7 @@
  * Offline. The company lookup (V1 item 4, "Then the company lookup") and 434's own company:
  *   1. a domain is looked up once, never twice (stored on the Organization; a concurrent run is refused);
  *   2. free-mail and 434's own domains are skipped;
- *   3. a personal contact, a private one, and the founder's Google Contacts import are never looked up;
+ *   3. a personal contact, a private one, and a contact that came from the founder's phone are never looked up;
  *   4. the daily cap and the per-run cap hold;
  *   5. the grade uses the enriched company (the shared rubric, rescored);
  *   6. the lookup writes only to the Organization, never a Person, and never overwrites a person's value;
@@ -211,7 +211,7 @@ test("skip: free-mail addresses and 434's own domains are never looked up", asyn
 
 // ── 3. Never personal ────────────────────────────────────────────────────────────────────────────────────────
 
-test("personal: a personal or private contact, and the Google Contacts import, are never looked up", async () => {
+test("personal: a personal or private contact, and one that came from the founder's phone, are never looked up", async () => {
   const { deps, calls, store } = setup()
   const cases: LookupCandidate[] = [
     arrival("a@friendco.test", { relationship: "personal" }),

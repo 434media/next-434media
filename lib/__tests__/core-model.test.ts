@@ -5,7 +5,7 @@
  *   1. the cold-outreach gate (US only, fails closed, keyed on source; a cold Person's gate inputs are locked);
  *   2. consent per source (form submitters asked to hear from us; prospects did not), suppression always wins;
  *   3. the CRM keeps the full text of what is sent and received;
- *   4. Google Contacts: a dismissed entry is never stored;
+ *   4. Google Contacts: nothing reads them any more (TSK-217); one that came in before keeps its source, with no consent;
  *   5. duplicates: matched by email and domain, merged only by the explicit, logged call;
  *   6. visibility: `business` by default, `restricted` for full admins only;
  *   7. read-time adapters keep old identifiers and values, and collapse one email to one Person;
@@ -16,7 +16,7 @@
  */
 import { test } from "node:test"
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import type { ClientRecord, Lead } from "../../types/crm-types"
 import type { ContactFormSubmission } from "../firestore-contact-forms"
@@ -89,20 +89,6 @@ function lead(overrides: Partial<Lead> = {}): Lead {
     updated_at: AT,
     ...overrides,
   } as Lead
-}
-
-function googleContact(): Activity {
-  return {
-    id: "gc:people/c123",
-    type: "google_contact",
-    source: "google_contacts",
-    occurred_at: AT,
-    contact: { name: "Sam Ortiz", email: "sam@ortizfilms.test", company: "Ortiz Films" },
-    summary: "New Google contact",
-    triaged: false,
-    read_only: true,
-    created_at: AT,
-  }
 }
 
 // ── 1. The cold-outreach gate ───────────────────────────────────────────────────────────────────────────────
@@ -238,35 +224,29 @@ test("full text: the Activity store has no update or delete", () => {
 
 // ── 4. Google Contacts ──────────────────────────────────────────────────────────────────────────────────────
 
-test("google contacts: a dismissed entry is never stored", async () => {
-  const store = new MemoryStore()
-  const leads = new FakeLeadPath()
-  const r = await triageActivity(store, leads, { activity: googleContact(), decision: "dismiss", actor: "a@434media.com" }, COHORTS)
-  assert.equal(r.stored, false)
-  assert.equal(store.writes, 0)
-  assert.equal(store.people.size + store.activities.size + store.triage.size, 0)
-  assert.equal(leads.calls.length, 0)
+test("google contacts: nothing in the code reads them or asks Google for them", () => {
+  const walk = (dir: string): string[] =>
+    readdirSync(join(ROOT, dir), { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === "__tests__" ? [] : walk(`${dir}/${e.name}`)) : [`${dir}/${e.name}`]))
+  const found = ["app", "components", "lib"].flatMap(walk).filter((f) => /\.tsx?$/.test(f) && /people\.googleapis\.com|auth\/contacts|GOOGLE_CONTACTS_|google-contacts\//.test(read(f)))
+  assert.deepEqual(found, [])
+  assert.doesNotMatch(read("vercel.json"), /google-contacts/)
 })
 
-test("google contacts: a saved entry is stored as one Person and one Activity, with no consent", async () => {
-  const store = new MemoryStore()
-  const r = await triageActivity(store, new FakeLeadPath(), { activity: googleContact(), decision: "save", actor: "a@434media.com" }, COHORTS)
-  assert.equal(r.stored, true)
-  assert.equal(store.people.size, 1)
-  assert.equal(store.activities.size, 1)
-  const person = [...store.people.values()][0]
-  assert.equal(person.lifecycle_stage, "contact")
-  assert.equal(person.consent.email.status, "none")
-  assert.equal(store.orgs.size, 1, "the company domain makes an Organization")
-})
-
-test("google contacts: a promoted entry becomes a lead through the lead path", async () => {
+test("google contacts: one that came in before keeps its source, holds no consent, and becomes a lead through the lead path", async () => {
   const store = new MemoryStore()
   const leads = new FakeLeadPath("lead-9")
-  const r = await triageActivity(store, leads, { activity: googleContact(), decision: "promote", actor: "a@434media.com" }, COHORTS)
+  const { person, activity } = await recordArrival(
+    store,
+    { type: "google_contact", source: "google_contacts", occurred_at: AT, contact: { name: "Sam Ortiz", email: "sam@ortizfilms.test" }, summary: "Added on the phone" },
+    COHORTS,
+  )
+  assert.equal(person.source, "google_contacts")
+  assert.equal(person.consent.email.status, "none")
+  const r = await triageActivity(store, leads, { activity, decision: "promote", actor: "a@434media.com" }, COHORTS)
   assert.equal(r.leadId, "lead-9")
   assert.equal(leads.calls.length, 1)
-  assert.equal([...store.people.values()][0].lifecycle_stage, "lead")
+  assert.equal(store.people.size, 1)
+  assert.equal(store.people.get(person.id)?.lifecycle_stage, "lead")
 })
 
 // ── Triage of other arrivals ────────────────────────────────────────────────────────────────────────────────

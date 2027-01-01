@@ -6,7 +6,7 @@ import { viewerOf } from "@/lib/core-model/route-helpers"
 export const runtime = "nodejs"
 
 // GET /api/admin/core/inbox — the inbox is a view: every activity not yet triaged, from any way in (today the
-// website forms, including AIM's; later Google Contacts and Polí's mail), with its Person and its Organization's
+// website forms, including AIM's; later Polí's mail), with its Person and its Organization's
 // fit and grade. Visibility filtered. The view is cached for 30 s and built once per window.
 export async function GET() {
   const auth = await requireAdmin()

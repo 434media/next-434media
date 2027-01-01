@@ -552,7 +552,7 @@ test("links: a new company whose website belongs to a company in the Lookup is r
   assert.equal(store.orgs.size, 1)
 })
 
-test("google: an edit to a synced Person's address-book fields updates its address book and is stamped for latest edit wins", async () => {
+test("google: an edit to a synced Person's address-book fields updates its address book and is stamped", async () => {
   const store = new MemoryStore()
   const friend = await storedPersonal(store)
   store.people.set(friend.id, {
@@ -582,7 +582,7 @@ test("google: an edit to a synced Person's address-book fields updates its addre
     { value: "friend@example.test", type: "home" },
     { value: "friend.work@example.test", type: undefined },
   ])
-  assert.ok(edited.address_book_edited_at, "stamped, so latest edit wins and the sync can write it back")
+  assert.ok(edited.address_book_edited_at, "stamped")
 })
 
 test("emails: an address another Person holds is refused", async () => {

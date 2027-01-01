@@ -89,7 +89,7 @@ export interface AddressBook {
   custom_fields: Array<{ key: string; value: string }>
   /** Google's "Notes" (biographies). Not kept, and never a Person's own `notes`. */
   notes?: string
-  /** Contact group names, read from Google; the "Business" label decides `relationship` on arrival. */
+  /** Contact group names, as Google had them. */
   labels: string[]
   /** Not kept. */
   photo_url?: string
@@ -98,11 +98,10 @@ export interface AddressBook {
   organizations: Array<{ name?: string; title?: string; department?: string }>
 }
 
-/** The address-book fields the CRM and the phone both hold, merged by latest edit wins (`organizations`: the job title). Labels are Google's alone. */
-export const ADDRESS_BOOK_FIELDS = ["name", "emails", "phones", "organizations"] as const
-export type AddressBookField = (typeof ADDRESS_BOOK_FIELDS)[number]
-
-/** The link to the founder's Google contact. */
+/**
+ * The link a Google contact left on its Person. The sync that wrote it is gone (TSK-217): nothing writes one now, and
+ * lib/core-model/phone-contacts-unwind.ts takes off those still stored.
+ */
 export interface GoogleLink {
   /** People API `resourceName`, e.g. "people/c123". */
   resource_name: string
@@ -112,7 +111,7 @@ export interface GoogleLink {
   contact_source?: { id: string; etag: string }
   /** Google's own update time for the contact, from the last read. */
   update_time?: string
-  /** The address book as Google last held it: the base for telling who changed what (latest edit wins). */
+  /** The address book as Google last held it. */
   snapshot: AddressBook
   synced_at: string
   /** Set when the contact was deleted in Google. The Person is never deleted for it. */
@@ -171,7 +170,7 @@ export interface LookupEndedLink {
  * The Lookup mark (TSK-117, shared with TSK-116's remove). A record carrying it is out of the CRM: every CRM view,
  * Ask, Polí, outreach and the company lookup leave it out, and the Lookup view shows it. Nothing else about the record
  * changes, so a restore clears the mark and the record is back exactly as it was. A mark is never set or cleared by
- * the phone sync, the company lookup or any other automation: only a person's click (lib/core-model/lookup-move.ts).
+ * the company lookup or any other automation: only a person's click (lib/core-model/lookup-move.ts).
  */
 export interface LookupMark {
   /** When it was set (ISO). */
@@ -233,9 +232,9 @@ export interface Person {
   /** Typed in the CRM. A note on the phone never fills it (the founder's rule of 2026-12-28). */
   notes?: string
   added_by?: string
-  /** What the CRM keeps of the Google contact, for a Person synced with the founder's address book. */
+  /** What the sync kept of the Google contact, until the unwind takes it off (TSK-217). Nothing writes a new one. */
   address_book?: AddressBook
-  /** When a person last edited an address-book field in the CRM (latest edit wins against Google's time). */
+  /** When a person last edited an address-book field in the CRM. */
   address_book_edited_at?: string
   google?: GoogleLink
   legacy_refs: LegacyRef[]
@@ -350,7 +349,7 @@ export type ActivityType =
   | "meeting"
   | "note"
   | "google_contact"
-  /** A change to address-book fields, keeping the value that was overwritten (latest edit wins). */
+  /** A change the Google Contacts sync made to address-book fields, with the value it overwrote. History only (TSK-217). */
   | "address_book_change"
   /** A person's edit of a Person or Organization in the CRM, with each field's value before and after. */
   | "record_edit"
@@ -475,14 +474,12 @@ export interface Activity {
   legacy_ref?: LegacyRef
   created_by?: string
   /**
-   * Who may see the activity on its own, before it is linked to a Person (a phone arrival is `private`). An activity
+   * Who may see the activity on its own, before it is linked to a Person. An activity
    * linked to a Person is also hidden whenever that Person is. Missing reads as `business`.
    */
   visibility?: Visibility
-  /** The relationship an arrival is proposed with: a phone arrival is `personal`, a "Business"-labeled one `business`. */
+  /** The relationship an arrival is proposed with. Missing reads as `business`. */
   relationship?: Relationship
-  /** Read time only: what the CRM would keep of an address-book arrival still waiting in the inbox. Never stored. */
-  address_book?: AddressBook
   /** For an address-book change: the values before and after, by field. */
   change?: { field: string; before: unknown; after: unknown; winner: "crm" | "google" }[]
   /** Derived at read time; never stored on the activity. */

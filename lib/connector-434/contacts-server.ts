@@ -60,7 +60,7 @@ function founderOnly(caller: WorkCaller): void {
 const unreadable = () => new WorkRefused(`Part of the CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
 
 /** A source whose failed read hides no contact, so a write may go on without it. */
-const HIDES_NO_CONTACT = /^(ICP cohorts|Google Contacts arrivals|Contact form states) could not be read$/
+const HIDES_NO_CONTACT = /^(ICP cohorts|Contact form states) could not be read$/
 
 /**
  * The CRM and the Lookup as the founder may see them. For a write, a list that could not be read refuses it: the

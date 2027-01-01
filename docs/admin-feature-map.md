@@ -12,7 +12,7 @@ Routes are folders under `app/api/admin/`; outside routes are under `app/api/`.
 | To do | `/admin/todo`, `/admin` (redirects here), `/admin/review` (redirects here) | `todo`, `crm/tasks`, `review`, `crm/migrate-tasks`, `pilot-migration`, `refs` | all | `e2e/walkthrough/todo.spec.ts` |
 | Overview | `/admin/overview` | `crm` | all | `e2e/walkthrough/overview.spec.ts` |
 | Prospect | `/admin/prospect` | `prospecting` | all | `e2e/walkthrough/prospect.spec.ts` |
-| People and Inbox | `/admin/people`, `/admin/people/cleanup`, `/admin/inbox` (redirects here) | `core`, `core/cleanup`, `core/google-contacts`, `contact-forms` | all (`/admin/people`); founder (`/admin/people/cleanup`) | `e2e/walkthrough/people.spec.ts` |
+| People and Inbox | `/admin/people`, `/admin/people/cleanup`, `/admin/inbox` (redirects here) | `core`, `core/cleanup`, `contact-forms` | all (`/admin/people`); founder (`/admin/people/cleanup`) | `e2e/walkthrough/people.spec.ts` |
 | Leads | `/admin/leads`, `/admin/leads/import-partner-list` | `leads`, `followups` | all (`/admin/leads`); S, F, C (`/admin/leads/import-partner-list`) | `e2e/walkthrough/leads.spec.ts` |
 | Opportunities | `/admin/opportunities` | `crm/opportunities`, `crm/clients`, `crm/tags` | all | `e2e/walkthrough/opportunities.spec.ts` |
 | Funnel KPIs | `/admin/kpis` | `kpis` | all | `e2e/walkthrough/kpis.spec.ts` |
@@ -79,7 +79,7 @@ What a person does here: Find people and organizations; Triage website arrivals;
 | Find, create and edit people and organizations; triage website arrivals; Lookup and restore | edit | requireAdmin: every role (admin-route-roles.test.ts, PLAIN) |
 | Merge two people | delete | requireFullAdmin: full admins and super admins |
 | Reply to a contact form | send | requireSendCapable: full admins and super admins; the founder's own session also confirms with Touch ID (requireStepUpIfFounder) |
-| The founder's personal contacts and the Google Contacts sync | founder | requireContactsOwner: the founder |
+| The founder's personal contacts | founder | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 | The Cleanup screen: plan, move and undo a run | founder | requireFounder: the founder's own addresses (lib/founder-guard.ts) |
 
 ### Leads
