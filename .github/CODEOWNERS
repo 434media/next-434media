@@ -455,6 +455,7 @@ AGENTS.md                                    @434media/founder
 /app/api/admin/crm/generate-asset/           @434media/founder
 /app/api/admin/crm/content-posts/models/     @434media/founder
 /lib/__tests__/agent-intake.test.ts          @434media/founder
+/lib/__tests__/inquiry-sender.test.ts        @434media/founder
 # The founder-review queue: approvals and sends (V1 item 4, the proof slice). The page is code people see, but its
 # routes approve and send, so the strictest lane applies.
 /app/api/admin/review/                       @434media/founder

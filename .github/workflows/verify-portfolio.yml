@@ -243,6 +243,7 @@ jobs:
       - run: tsx --test lib/__tests__/send-approval.test.ts
       - run: tsx --test lib/__tests__/agent-controls.test.ts
       - run: tsx --test lib/__tests__/agent-intake.test.ts
+      - run: tsx --test lib/__tests__/inquiry-sender.test.ts
       - run: tsx --test lib/__tests__/agent-review.test.ts
       # The front door, slice 1 (2026-11-17): the Today card on To do.
       - run: tsx --test lib/__tests__/today.test.ts
