@@ -4,7 +4,7 @@ import { requireStepUpIfFounder } from "@/lib/founder-step-up-server"
 import { getContactFormById } from "@/lib/firestore-contact-forms"
 import { suppressionReason } from "@/lib/firestore-suppression"
 import { HARD_SUPPRESSIONS } from "@/lib/outbound-gates"
-import { getResend, OUTREACH_FROM, RESEND_DOMAIN, assertVerifiedSender } from "@/lib/resend"
+import { getResend, INQUIRY_REPLY_ADDRESS, assertInquirySender } from "@/lib/resend"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
 
@@ -13,7 +13,7 @@ import { contactFormReplyMessage } from "@/lib/core-model/message-paths"
 //
 // A hand-written answer to a website inquiry, from "Write reply" on an arrival in the People Inbox. One inquiry gets one
 // reply: the agent's draft for it is set aside before this one goes (setAsideDraft), and this one is refused when the
-// agent's has gone, is going or may have gone. Resend sends from OUTREACH_FROM with the sender's name; reply-to is the
+// agent's has gone, is going or may have gone. It goes from INQUIRY_REPLY_ADDRESS with the sender's name; reply-to is the
 // sender, so the answer comes back to them. The reply is recorded as a message, then the arrival leaves the People Inbox
 // exactly as after an approved draft (closeArrivalLive: saved as a contact). The close never fails the request: the
 // email has gone, and `closed: false` tells the page to say so.
@@ -81,14 +81,14 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   }
 
   // Personalized sender — recipient sees "Jesse Hernandez from 434 Media
-  // <hello@…>" rather than a generic "434media" tag. Same verified address
-  // (hello@send.434media.com), just a different display name. Falls back to
-  // the impersonal OUTREACH_FROM if session.name isn't populated.
+  // <build@…>" rather than a generic "434 Media" tag. Same address as the
+  // agent's replies, just a different display name; the plain name is used
+  // if session.name isn't populated.
   const senderName = auth.session.name?.trim()
   const from = senderName
-    ? `${senderName} from 434 Media <hello@${RESEND_DOMAIN}>`
-    : OUTREACH_FROM
-  assertVerifiedSender(from)
+    ? `${senderName} from 434 Media <${INQUIRY_REPLY_ADDRESS}>`
+    : `434 Media <${INQUIRY_REPLY_ADDRESS}>`
+  assertInquirySender(from)
   const replyTo = auth.session.email
 
   // Set aside first, send second, so the agent's draft can never go in between. Only the founder sees drafts: these

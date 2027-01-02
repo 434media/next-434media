@@ -27,7 +27,7 @@ export async function POST(request: NextRequest) {
       // The arrival is unlinked from a Lookup person at read time, so the person is found by its address.
       const arrival = (await getVisibleCoreView(viewer)).activities.find((a) => a.id === activityId)
       const email = normalizeEmail(arrival?.contact.email)
-      if (!arrival?.in_lookup || !email) return NextResponse.json({ error: "That arrival's sender is not in the Lookup" }, { status: 404 })
+      if (!arrival?.in_lookup || !email) return NextResponse.json({ error: "That arrival's sender is not in the Removed list" }, { status: 404 })
       kind = "person"
       id = (await getLookupView(viewer)).people.find((p) => !p.read_only && p.emails.includes(email))?.id
     } else {

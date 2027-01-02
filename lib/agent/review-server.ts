@@ -192,7 +192,7 @@ export async function closeArrivalAfterSend(approval: Pick<StoredApproval, "arri
     if (!activity) return { closed: false, reason: "The arrival is not in the inbox view" }
     // The sender is in the Lookup (TSK-117): saving would bring them back, which only a person's restore may do. The
     // arrival stays in the inbox for a person to restore the sender or dismiss it.
-    if (activity.in_lookup && !activity.triaged) return { closed: false, reason: "The sender is in the Lookup; the arrival stays in the inbox for a person to decide" }
+    if (activity.in_lookup && !activity.triaged) return { closed: false, reason: "The sender is in the Removed list; the arrival stays in the inbox for a person to decide" }
     if (!activity.triaged) await deps.triage(activity)
     return { closed: true, activityId }
   } catch (e) {
@@ -205,18 +205,17 @@ export async function closeArrivalAfterSend(approval: Pick<StoredApproval, "arri
 
 /** The live wiring: the core view as the founder sees it, and the core triage. */
 export async function closeArrivalLive(approval: Pick<StoredApproval, "arrival">, actor: string, viewer: Viewer): Promise<CloseArrivalResult> {
-  const [{ getVisibleCoreView, invalidateCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }, { pendingArrivals }] = await Promise.all([
+  const [{ getVisibleCoreView, invalidateCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }] = await Promise.all([
     import("../core-model/read"),
     import("../core-model/firestore-store"),
     import("../core-model/service"),
     import("../firestore-icp-cohorts"),
-    import("../google-contacts/server"),
   ])
   invalidateCoreView()
   const out = await closeArrivalAfterSend(approval, {
     activity: async (id) => (await getVisibleCoreView(viewer)).activities.find((a) => a.id === id) ?? null,
     triage: async (activity) => {
-      await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision: "save", actor, founder: true }, await listIcpCohorts(), pendingArrivals)
+      await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision: "save", actor, founder: true }, await listIcpCohorts())
     },
   })
   invalidateCoreView()
@@ -339,12 +338,11 @@ export async function dismissSolicitation(input: DismissInput, deps: DismissDeps
 
 /** The live wiring: the core view as the founder sees it, the core triage, and Firestore. */
 export async function dismissSolicitationLive(input: DismissInput, viewer: Viewer): Promise<DismissResult> {
-  const [{ getVisibleCoreView, invalidateCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }, { pendingArrivals }, { setSubmissionState }, { getDb }] = await Promise.all([
+  const [{ getVisibleCoreView, invalidateCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }, { setSubmissionState }, { getDb }] = await Promise.all([
     import("../core-model/read"),
     import("../core-model/firestore-store"),
     import("../core-model/service"),
     import("../firestore-icp-cohorts"),
-    import("../google-contacts/server"),
     import("../firestore-submission-states"),
     import("../firebase-admin"),
   ])
@@ -352,7 +350,7 @@ export async function dismissSolicitationLive(input: DismissInput, viewer: Viewe
   const out = await dismissSolicitation(input, {
     activity: async (id) => (await getVisibleCoreView(viewer)).activities.find((a) => a.id === id) ?? null,
     triage: async (activity) => {
-      await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision: "dismiss", actor: input.actor, founder: true }, await listIcpCohorts(), pendingArrivals)
+      await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision: "dismiss", actor: input.actor, founder: true }, await listIcpCohorts())
     },
     markSpam: (formId) => setSubmissionState("contact_forms", formId, "spam", input.actor),
     recordSender: async (row) => {

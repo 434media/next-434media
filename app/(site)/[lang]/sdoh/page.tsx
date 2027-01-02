@@ -1,5 +1,6 @@
 import { getDictionary } from "@/lib/dictionary"
-import type { Locale } from "@/i18n-config"
+import { notFound } from "next/navigation"
+import { i18n, type Locale } from "@/i18n-config"
 import { LanguageProvider } from "@/context/language-context"
 import SDOHClientPage from "./SDOHClientPage"
 import type { Metadata } from "next"
@@ -8,6 +9,7 @@ import type { Metadata } from "next"
 export async function generateMetadata(props: { params: Promise<{ lang: Locale }> | { lang: Locale } }): Promise<Metadata> {
   const awaited = 'then' in props.params ? await props.params : props.params
   const { lang } = awaited
+  if (!i18n.locales.includes(lang)) notFound()
   const baseUrl = process.env.NEXT_PUBLIC_SITE_URL || "https://www.434media.com"
   const isSpanish = lang === 'es'
   const title = isSpanish ? '¿Qué es SDOH? Salud Comunitaria y Determinantes Sociales de la Salud' : 'What is SDOH? Community Health & Social Determinants of Health'
@@ -51,6 +53,7 @@ export async function generateMetadata(props: { params: Promise<{ lang: Locale }
 export default async function SDOHPage(props: { params: Promise<{ lang: Locale }> | { lang: Locale } }) {
   const awaited = 'then' in props.params ? await props.params : props.params
   const { lang } = awaited
+  if (!i18n.locales.includes(lang)) notFound()
   const dictionary = await getDictionary(lang)
 
   return (

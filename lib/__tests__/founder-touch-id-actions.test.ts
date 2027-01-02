@@ -32,6 +32,7 @@ const PEOPLE = {
 type Person = keyof typeof PEOPLE
 
 process.env.ADMIN_SESSION_SECRET = randomBytes(32).toString("base64url")
+process.env.UNSUBSCRIBE_SECRET = "made-up-test-secret" // outreach is not sent without an opt-out link
 process.env.ADMIN_FOUNDER_EMAIL = PEOPLE.founder.email
 process.env.ADMIN_OWNER_EMAILS = `${PEOPLE.founder.email},${PEOPLE.owner.email}`
 process.env.VERCEL_ENV = "production" // the publisher's routes write on production only
@@ -95,6 +96,8 @@ stubModule(require.resolve("../resend"), {
   OUTREACH_FROM: "434 Media <hello@send.example.test>",
   RESEND_DOMAIN: "send.example.test",
   assertVerifiedSender: () => {},
+  INQUIRY_REPLY_ADDRESS: "build@example.test",
+  assertInquirySender: () => {},
 })
 stubModule(require.resolve("../outbound-gates"), {
   assertSendsRunning: async () => {},

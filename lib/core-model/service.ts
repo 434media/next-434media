@@ -5,8 +5,6 @@
 //   - duplicates: a Person is matched by email and an Organization by domain; a match is reused, never copied,
 //     and a merge is only ever the explicit mergePeople call, which is logged.
 //   - consent: set from the source of first touch and only ever moved forward (lib/core-model/consent.ts).
-//   - Google Contacts: an arrival from the address book is not stored until someone saves or promotes it; a
-//     dismissal writes nothing at all.
 //   - promote: the Person's stage moves to lead and the lead is created through the existing lead path, with its
 //     consent and suppression checks (build sequence, item 4 first step: "'Create Lead' goes through the
 //     existing lead path").
@@ -17,12 +15,12 @@
 //   - clients never revert: no write moves a stage back from `customer` (lib/core-model/lifecycle.ts).
 //   - automation never edits a person's own details (name, emails, phones, title, notes, the Google record): enrichment
 //     writes to the Organization only, so only people edit them.
-//   - from the phone, the CRM keeps a name, emails, phones, a job title and labels, and nothing else (the founder's rule
-//     of 2026-12-28; ./address-book.ts). A Person's `notes` are typed here, never filled from the phone.
+//   - nothing is brought in from the founder's phone (TSK-217). Contacts that came from it before keep the source
+//     `google_contacts`. A Person's `notes` are typed here.
 //   - the Lookup (TSK-117; lib/core-model/lookup-mark.ts): a record carrying the `archived` mark is out of the CRM.
-//     Only setLookupMark writes the mark (NewPerson and NewOrganization leave it out, so no ordinary update, sync
-//     merge or edit can set or clear it), and nothing here brings a marked Person back: an arrival that matches one by
-//     email is refused until someone restores them. The phone sync alone may match one, to keep its link.
+//     Only setLookupMark writes the mark (NewPerson and NewOrganization leave it out, so no ordinary update
+//     or edit can set or clear it), and nothing here brings a marked Person back: an arrival that matches one by
+//     email is refused until someone restores them.
 //   - the company rule (TSK-117; lib/core-model/company-rule.ts): a contact from the phone gets its Organization from
 //     a business email domain or a card the person supplied, never from the phone's company or notes field.
 
@@ -31,10 +29,8 @@ import { COLD_LEAD_SOURCES } from "@/lib/prospecting/scorer"
 import type {
   Activity,
   ActivityContact,
-  AddressBook,
   Affiliation,
   AffiliationRole,
-  GoogleLink,
   CoreRole,
   CoreSource,
   LifecycleStage,
@@ -51,7 +47,7 @@ import type {
   Visibility,
 } from "@/types/core-model"
 import { validateActivity, type ActivityInput } from "./activity"
-import { businessDetailsOnly, type PersonalDetail } from "./address-book"
+import type { PersonalDetail } from "./address-book"
 import { laterStage } from "./assemble"
 import { consentFromSource, mergeConsent } from "./consent"
 import { isOwnDomain, normalizeEmail, organizationDomain, organizationNameKey } from "./identity"
@@ -134,8 +130,8 @@ export function lookupMarkRefusal(current: { archived?: unknown; merged_into?: s
   if (!current) throw new CoreRuleError("Not found", 404, "not_found")
   if (current.merged_into) throw new CoreRuleError("That record was merged into another; move the one it was merged into.", 409, "merged")
   const marked = isInLookup(current)
-  if (mark && marked) throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
-  if (!mark && !marked) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
+  if (mark && marked) throw new CoreRuleError("That record is already in the Removed list.", 409, "already_in_lookup")
+  if (!mark && !marked) throw new CoreRuleError("That record is not in the Removed list.", 409, "not_in_lookup")
   if (opts.unchangedSince && current.updated_at !== opts.unchangedSince) throw new CoreRuleError("That record was changed since.", 409, "changed")
 }
 
@@ -233,21 +229,12 @@ export interface PersonArrival {
   relationship?: Relationship
   /** True only when the founder is acting: an arrival may then match (and update) a private Person. */
   allowPrivate?: boolean
-  /** The Google contact, for a Person created from the address book. Kept under the rule (`businessDetailsOnly`). */
-  address_book?: AddressBook
-  /** The Google link, written with a new Person in the same write (the sync's import). */
-  google?: GoogleLink
   /** The Cleanup add run making them (TSK-117), written with a new Person in the same write. */
   saved_by_run?: string
-  /**
-   * The phone sync only: an address-book contact may match a Person in the Lookup by email, to keep its link (the mark
-   * stays). Everything else that matches one is refused (`in_lookup`) until someone restores them.
-   */
-  allowLookup?: boolean
 }
 
 /** The message every refused arrival for a Lookup record carries. Says nothing a viewer could not already see. */
-export const IN_LOOKUP_MESSAGE = "That person is in the Lookup. Restore them first, or dismiss this."
+export const IN_LOOKUP_MESSAGE = "That person is in the Removed list. Restore them first, or dismiss this."
 
 /** The relationship and visibility a new record gets. Personal is always `private`. */
 export function relationshipAndVisibility(input: { relationship?: Relationship; visibility?: Visibility }): {
@@ -275,7 +262,7 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
     const existing = await store.findPersonByEmail(email)
     if (existing) {
       assertMayTouch(existing, input.allowPrivate)
-      if (isInLookup(existing) && !input.allowLookup) throw new CoreRuleError(IN_LOOKUP_MESSAGE, 409, "in_lookup")
+      if (isInLookup(existing)) throw new CoreRuleError(IN_LOOKUP_MESSAGE, 409, "in_lookup")
       const consent = mergeConsent(existing.consent, consentFromSource(input.source, input.at))
       const nextStage = laterStage(existing.lifecycle_stage, stage)
       const roles = Array.from(new Set([...existing.roles, ...(input.roles ?? [])]))
@@ -298,11 +285,10 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
   if (rv.relationship === "personal" && stage !== "contact") {
     throw new CoreRuleError("A lead or client is a business contact; add them as business.", 400)
   }
-  const book = input.address_book && businessDetailsOnly(input.address_book)
   const person = await store.createPerson({
     name,
-    emails: book ? Array.from(new Set(book.emails.map((e) => normalizeEmail(e.value)).filter(Boolean))) : email ? [email] : [],
-    phones: book ? book.phones.map((p) => p.value).filter(Boolean) : input.contact.phone ? [input.contact.phone] : [],
+    emails: email ? [email] : [],
+    phones: input.contact.phone ? [input.contact.phone] : [],
     title: input.contact.title || undefined,
     lifecycle_stage: stage,
     roles: input.roles ?? [],
@@ -311,8 +297,6 @@ export async function ensurePerson(store: CoreStore, input: PersonArrival): Prom
     country: input.contact.country || undefined,
     location: input.contact.location || undefined,
     ...rv,
-    address_book: book,
-    google: input.google,
     added_by: input.actor,
     legacy_refs: [],
     saved_by_run: input.saved_by_run,
@@ -492,9 +476,6 @@ export async function recordArrival(
     visibility?: Visibility
     relationship?: Relationship
     allowPrivate?: boolean
-    address_book?: AddressBook
-    google?: GoogleLink
-    allowLookup?: boolean
     /**
      * True when the contact may open a private company they belong to: a business arrival, or the founder's own add. Left
      * out for a staff member typing someone in, who cannot see that the company is there: it stays private, and what they
@@ -508,7 +489,7 @@ export async function recordArrival(
   },
   cohorts: CohortLike[],
 ): Promise<{ person: Person; organization: Organization | null; activity: Activity; created: boolean; company?: CompanyChoice }> {
-  const { stage, roles, visibility, relationship, allowPrivate, address_book, google, allowLookup, opensCompany, onOpened, card, ...activityInput } = input
+  const { stage, roles, visibility, relationship, allowPrivate, opensCompany, onOpened, card, ...activityInput } = input
   const problem = validateActivity({ ...activityInput })
   if (problem) throw new CoreRuleError(problem)
   const { person, created } = await ensurePerson(store, {
@@ -521,22 +502,19 @@ export async function recordArrival(
     visibility,
     relationship,
     allowPrivate,
-    address_book,
-    google,
-    allowLookup,
   })
-  const fromAddressBook = Boolean(address_book) || input.source === "google_contacts"
+  const fromPhone = input.source === "google_contacts"
   const mayOpen = opensCompany === true && staffSee(person)
   let organization: Organization | null
   let company: CompanyChoice | undefined
-  if (fromAddressBook) {
-    // The company rule: a business email domain, else a card the person supplied, else nothing (the founder is asked
-    // when he marks the contact business). Never the phone's company or notes field (contact.company here). A personal
+  if (fromPhone) {
+    // The company rule: a business email domain, else a card the person supplied, else nothing (a person adds it
+    // from Edit). Never the phone's company or notes field (contact.company here). A personal
     // contact gets no Organization at all.
     company =
       person.relationship === "personal"
         ? undefined
-        : companyFromContact({ emails: [...(address_book?.emails ?? []).map((e) => e.value), input.contact.email], card })
+        : companyFromContact({ emails: [input.contact.email], card })
     organization =
       company?.from === "email_domain"
         ? await ensureOrganization(store, { website: company.domain, location: input.contact.location, mayOpen, onOpened }, cohorts)
@@ -563,7 +541,7 @@ export async function recordArrival(
       cohorts,
     )
   }
-  const role: AffiliationRole = roles?.[0] ?? (fromAddressBook ? "works_at" : "prospect")
+  const role: AffiliationRole = roles?.[0] ?? (fromPhone ? "works_at" : "prospect")
   if (organization) {
     await ensureAffiliation(store, person.id, organization.id, affiliationRoleForDomain(organization.domain, role), input.contact.title)
   }
@@ -584,56 +562,32 @@ export async function recordArrival(
 
 export interface TriageResult {
   decision: TriageDecision
-  /** False only for a dismissed Google Contacts entry: nothing about it was written. */
-  stored: boolean
   person?: Person
   leadId?: string
-  /** The activity the decision was recorded on (a phone arrival gets a new one when saved): what an undo names. */
+  /** The activity the decision was recorded on: what an undo names. */
   activityId?: string
-  /** True when the decision put the Person in the Lookup (Personal on a phone arrival). */
+  /** True when the decision put the Person in the Lookup (a phone contact saved as personal, or dismissed). */
   inLookup?: boolean
-  /** Which company a phone contact kept as business got, by the company rule; `ask_founder` when nothing qualified. */
+  /** Which company a phone contact kept as business got, by the company rule; `ask_founder` when nothing qualified and it has none. */
   company?: CompanyChoice
 }
 
-/** True for a contact from the founder's phone, still waiting or already stored (after an undo). */
+/** True for the arrival of a contact that came from the founder's phone: one put back in the inbox by an undo. */
 export function isPhoneContact(activity: Pick<Activity, "source" | "type">): boolean {
   return activity.source === "google_contacts" && activity.type === "google_contact"
 }
 
-/** True for an address-book entry that is waiting in the inbox and has never been written to the store. */
-export function isPendingGoogleContact(activity: Pick<Activity, "source" | "type" | "read_only">): boolean {
-  return activity.source === "google_contacts" && Boolean(activity.read_only)
-}
-
 /**
- * The waiting address-book arrivals (lib/google-contacts/server.ts holds them until someone decides). `discard`
- * forgets one: after a dismissal nothing about it is left in the CRM. `link` ties a saved Person to its Google contact.
- */
-export interface PendingArrivals {
-  discard(activityId: string): Promise<void>
-  link(person: Person, activity: Activity): Promise<Person>
-}
-
-export const NO_PENDING_ARRIVALS: PendingArrivals = {
-  async discard() {},
-  async link(person) {
-    return person
-  },
-}
-
-/**
- * Promote (to lead), save (as a contact) or dismiss an inbox item. A Google Contacts entry that is dismissed is
- * never stored: this returns before any write to the store. Every other decision is recorded once, keyed on the
- * activity id.
+ * Promote (to lead), save (as a contact) or dismiss an inbox item. Every decision is recorded once, keyed on the activity
+ * id.
  *
  * Personal contacts: `founder` must be true to save one as personal, to act on anything linked to a private Person,
  * or to promote one. Promotion makes the Person `business` at that moment, before the lead path is reached, so a
  * personal Person never becomes a lead.
  *
- * A contact from the phone (TSK-117): **Personal** keeps the new Person in the Lookup, out of the CRM and private to the
- * founder; someone the CRM already had stays where they are. **Business** (or a lead) makes the Person business, and
- * `company` says whether the company rule found a company or the founder is to be asked.
+ * A contact that came from the phone (TSK-117) and is back in the inbox after an undo: saved as personal, or dismissed, the
+ * Person that arrival made goes to the Lookup; someone the CRM already had stays where they are. Saved as business (or a
+ * lead), the Person is business, and `company` says what the company rule found.
  *
  * Making a personal contact business here opens the private companies he had linked them to, as the People page does
  * (`openPrivateCompanies`; TSK-168). It is the last step, after the decision is recorded: if it fails he is told, and the
@@ -644,11 +598,10 @@ export async function triageActivity(
   leads: LeadPath,
   input: { activity: Activity; decision: TriageDecision; actor: string; founder?: boolean; relationship?: Relationship },
   cohorts: CohortLike[],
-  pending: PendingArrivals = NO_PENDING_ARRIVALS,
 ): Promise<TriageResult> {
   const { decision, actor } = input
   const founder = input.founder === true
-  let activity = input.activity
+  const activity = input.activity
   if (activity.triaged) throw new CoreRuleError("This item has already been triaged.", 409)
   if (decision === "promote" && !normalizeEmail(activity.contact.email)) {
     throw new CoreRuleError("A lead needs an email address; save this person as a contact instead.")
@@ -657,7 +610,7 @@ export async function triageActivity(
   // A phone contact back in the inbox after an undo: the Person that arrival made is already stored, so this decision is
   // about that Person. Without it, one with no email would be copied, and a dismissed one would stay in the CRM.
   const phone = isPhoneContact(activity)
-  const made = phone && !isPendingGoogleContact(activity) ? await personMadeByArrival(store, activity) : null
+  const made = phone ? await personMadeByArrival(store, activity) : null
   if (made && !founder && effectiveVisibility(made) === "private") throw new CoreRuleError("Not found", 404)
   // A lead is always business. Otherwise the decision's relationship, or the one the arrival came with.
   const relationship: Relationship =
@@ -692,61 +645,18 @@ export async function triageActivity(
     return business
   }
 
-  if (isPendingGoogleContact(activity)) {
-    if (decision === "dismiss") {
-      await pending.discard(activity.id)
-      return { decision, stored: false }
-    }
-    if (activity.relationship === "personal" && !founder) throw new CoreRuleError("Not found", 404)
-    // Saved or promoted: only now is the entry written, as a Person and its Activity.
-    const { read_only: _r, triaged: _t, id: pendingId, created_at: _c, visibility: _v, relationship: _rel, address_book: _b, ...rest } = activity
-    const book = activity.address_book
-    const arrival = await recordArrival(
-      store,
-      {
-        ...rest,
-        type: "google_contact",
-        legacy_ref: undefined,
-        created_by: actor,
-        stage: decision === "promote" ? "lead" : "contact",
-        relationship,
-        allowPrivate: founder,
-        opensCompany: true,
-        onOpened,
-        address_book: book,
-      },
-      cohorts,
-    )
-    let linked = await pending.link(arrival.person, activity)
-    company = arrival.company
-    if (relationship === "business" && linked.relationship === "personal") {
-      // The address matched someone he held as personal: his Business (or Lead) is the promotion, company and all.
-      linked = await makeBusiness(linked)
-      company = await companyForPhoneContact(store, linked, activity.contact, cohorts, onOpened)
-    }
-    const toLookup = relationship === "personal" && arrival.created
-    if (toLookup) linked = await keepInLookup(store, linked, actor, "personal")
-    await pending.discard(pendingId)
-    activity = { ...arrival.activity }
-    if (decision === "save") {
-      await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: linked.id, undo: undoOf(linked, false, toLookup) })
-      await openPrivateCompanies(store, linked.id, toOpen, { founder, actor })
-      return { decision, stored: true, person: linked, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
-    }
-  } else {
-    const existing = await store.getTriage(activity.id)
-    if (existing) throw new CoreRuleError("This item has already been triaged.", 409)
-  }
+  const existing = await store.getTriage(activity.id)
+  if (existing) throw new CoreRuleError("This item has already been triaged.", 409)
 
   if (made && (decision === "dismiss" || (decision === "save" && relationship === "personal"))) {
     const person = await keepInLookup(store, made, actor, decision === "dismiss" ? "marked" : "personal")
     await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), person_id: person.id, undo: undoOf(person, false, true) })
-    return { decision, stored: true, person, activityId: activity.id, inLookup: true }
+    return { decision, person, activityId: activity.id, inLookup: true }
   }
 
   if (decision === "dismiss") {
     await store.recordTriage({ id: activity.id, decision, by: actor, at: now(), undo: undoOf(undefined, false) })
-    return { decision, stored: true, activityId: activity.id }
+    return { decision, activityId: activity.id }
   }
 
   let person: Person
@@ -808,7 +718,7 @@ export async function triageActivity(
     undo: undoOf(person, leadCreated, toLookup),
   })
   await openPrivateCompanies(store, person.id, toOpen, { founder, actor })
-  return { decision, stored: true, person, leadId, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
+  return { decision, person, leadId, activityId: activity.id, inLookup: toLookup, ...(company ? { company } : {}) }
 }
 
 /**
@@ -937,7 +847,7 @@ export async function promoteToBusiness(store: CoreStore, person: Person, founde
 
 /** A Person's own details. Automation (enrichment, agents) never writes them. */
 export const ADDRESS_BOOK_PERSON_FIELDS = ["name", "emails", "phones", "title", "notes", "address_book"] as const
-/** Those the phone holds too: an edit to one is stamped, for latest edit wins. Notes are the CRM's alone. */
+/** Those an address book holds too: an edit to one is stamped. Notes are the CRM's alone. */
 const PHONE_PERSON_FIELDS = ADDRESS_BOOK_PERSON_FIELDS.filter((f) => f !== "notes")
 
 /** Null when an automated patch may be written; otherwise the fields it may not touch. */
@@ -948,8 +858,8 @@ export function automationPatchRefusal(patch: Record<string, unknown>): string |
 
 /**
  * Edit a stored Person. Refuses a backward move from `customer` (clients never revert) and, for anyone but the
- * founder, any change to a private Person or to `relationship`. When `byPerson` is set and a field the phone holds too
- * changes, the edit time is stamped for latest-edit-wins against Google.
+ * founder, any change to a private Person or to `relationship`. When `byPerson` is set and a field an address
+ * book holds too changes, the edit time is stamped.
  */
 export async function editPerson(
   store: CoreStore,

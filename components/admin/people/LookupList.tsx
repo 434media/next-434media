@@ -42,7 +42,7 @@ export const LOOKUP_REASON_LABEL: Record<LookupReason, string> = {
   "not-tied": "Tied to nothing",
   personal: "Personal",
   "phone-note": "Phone note",
-  removed: "Removed",
+  removed: "Taken out on request",
   marked: "Marked by hand",
 }
 
@@ -51,9 +51,9 @@ export function LookupPill() {
   return (
     <span
       className="inline-flex items-center gap-1 rounded-full bg-neutral-100 px-2 py-0.5 text-[10px] font-medium text-neutral-600"
-      title="This sender is in the Lookup. Restore them to save or promote the arrival, or dismiss it."
+      title="This sender is in the Removed list. Restore them to save or promote the arrival, or dismiss it."
     >
-      <Archive className="w-2.5 h-2.5" /> In the Lookup
+      <Archive className="w-2.5 h-2.5" /> In the Removed list
     </span>
   )
 }
@@ -157,9 +157,9 @@ export function LookupList({
       {data === null ? (
         <Empty text="Loading…" />
       ) : data.total.people + data.total.organizations === 0 ? (
-        <Empty text="The Lookup is empty." />
+        <Empty text="The Removed list is empty." />
       ) : data.matched.people + data.matched.organizations === 0 ? (
-        <Empty text="Nothing in the Lookup matches." />
+        <Empty text="Nothing in the Removed list matches." />
       ) : (
         <>
           {data.matched.people > 0 && (

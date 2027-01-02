@@ -28,7 +28,7 @@ const PAGES = join(ROOT, "app", "admin")
 const METHODS = "GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS"
 
 /** A guard that narrows who may act: a role, the founder, the content permission, or ownership (hasFullAdmin). */
-const STRONG = /\b(requireFullAdmin|requireSuperAdmin|requireFounder|requireSendCapable|requireContentRunner|requireContactsOwner|requireStaff|hasFullAdmin|isCrmSuperAdmin|canRunContent|canSend|isOwnerEmail|founderPageAccess)\s*\(/
+const STRONG = /\b(requireFullAdmin|requireSuperAdmin|requireFounder|requireSendCapable|requireContentRunner|requireStaff|hasFullAdmin|isCrmSuperAdmin|canRunContent|canSend|isOwnerEmail|founderPageAccess)\s*\(/
 /** A guard that admits every signed-in role. */
 const PLAIN_GUARD = /\b(requireAdmin|getSession|getSessionWithExpiry)\s*\(/
 
@@ -310,7 +310,7 @@ const FOUNDER_ONLY = [
   "core/cleanup GET", "core/cleanup/[runId]/add POST", "core/cleanup/[runId]/move POST", "core/cleanup/[runId]/undo POST",
   "core/cleanup/add-plan POST", "core/cleanup/plan POST",
   // Taking the phone's personal details out of the CRM (his rule of 2026-12-28).
-  "core/contact-trim GET", "core/contact-trim POST",
+  // Taking the phone's contacts back out of the CRM, for good (TSK-217).
   // A brand's yearly goal is the company's (TSK-179).
   "crm/brand-goals GET", "crm/brand-goals PATCH",
   "engine/exam GET", "engine/exam POST",
@@ -648,11 +648,11 @@ const OUTSIDE: Record<string, Outside> = {
   "search GET": { guard: null, why: "the public shop search" },
   "cron/agent-sweep GET": CRON, "cron/company-lookup GET": CRON, "cron/content-exceptions GET": CRON,
   "cron/content-pipeline GET": CRON, "cron/cron-watchdog GET": CRON, "cron/feed-publish GET": CRON,
-  "cron/ga4-snapshot GET": CRON, "cron/google-contacts-sync GET": CRON, "cron/instagram-snapshot GET": CRON,
+  "cron/ga4-snapshot GET": CRON, "cron/instagram-snapshot GET": CRON,
   "cron/mailchimp-push GET": CRON, "cron/mailchimp-sync GET": CRON,
   "cron/outreach-sequence GET": CRON, "cron/owned-meta-continue GET": CRON,
   "cron/skill-scout GET": CRON, "cron/story-list GET": CRON, "cron/weekly-digest GET": CRON,
-  "contact-form POST": HUMAN, "lead-with-ops/feedback POST": HUMAN, "newsletter POST": HUMAN,
+  "contact-form POST": HUMAN, "newsletter POST": HUMAN,
   "public/contact-form POST": HUMAN, "public/email-signup POST": HUMAN, "public/painpoint-intake POST": HUMAN,
   "sdoh-impact-report POST": HUMAN, "sdoh-newsletter POST": HUMAN, "thefeed-newsletter POST": HUMAN,
   "txmx-newsletter POST": HUMAN,

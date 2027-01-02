@@ -594,7 +594,7 @@ export const CONTENT_PROPERTIES: ContentProperty[] = [...BRANDS, "MilCityUSA"]
 // non-cohort staff. Distinct from AdminRole (access) and from a painpoint vertical.
 export type SquadKey = "domain" | "build" | "story_media" | "gtm" | "analytics"
 
-// Display names track the squads-page roster. Keys stay stable (no data
+// Display names are the program's team names. Keys stay stable (no data
 // migration) — only the labels follow the program's current naming.
 export const SQUAD_LABELS: Record<SquadKey, string> = {
   domain: "Underwriter Onboarding",

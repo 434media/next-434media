@@ -28,6 +28,7 @@ export function Select({
   placeholder = "Select one",
   invalid = false,
   describedBy,
+  onChange,
 }: {
   name: string
   id: string
@@ -35,9 +36,11 @@ export function Select({
   placeholder?: string
   invalid?: boolean
   describedBy?: string
+  /** Told of each choice, for a field that depends on it. The value still submits with the form. */
+  onChange?: (value: string) => void
 }) {
   return (
-    <Listbox name={name} defaultValue="" invalid={invalid}>
+    <Listbox name={name} defaultValue="" invalid={invalid} onChange={onChange}>
       {({ value }) => (
         <div className="relative mt-1.5">
           <ListboxButton

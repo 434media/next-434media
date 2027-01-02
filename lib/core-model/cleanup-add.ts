@@ -208,19 +208,19 @@ export function addLine(c: AddCounts): string {
   const total = LEFT_OUT.reduce((sum, why) => sum + out[why], 0)
   const why = [
     out.possible_match && countOf(out.possible_match, "possible match: the same full name as someone in the CRM", "possible matches: the same full name as someone in the CRM"),
-    out.persons_choice && `${n(out.persons_choice)} in the Lookup by a person's choice`,
+    out.persons_choice && `${n(out.persons_choice)} in the Removed list by a person's choice`,
     out.own_address && countOf(out.own_address, "434 address", "434 addresses"),
     out.invalid_address && countOf(out.invalid_address, "unusable address", "unusable addresses"),
     out.not_found && `${n(out.not_found)} not found`,
   ].filter(Boolean)
   const companies = [
     `${n(c.companies.new)} new`,
-    `${n(c.companies.restore)} restored from the Lookup`,
+    `${n(c.companies.restore)} restored from the Removed list`,
     `${n(c.companies.already)} already there`,
-    c.companies.persons_choice ? `${n(c.companies.persons_choice)} left in the Lookup by a person's choice` : "",
+    c.companies.persons_choice ? `${n(c.companies.persons_choice)} left in the Removed list by a person's choice` : "",
   ].filter(Boolean)
   return [
-    `People: ${n(c.people.new)} new, ${n(c.people.restore)} restored from the Lookup, ${n(c.people.already)} already in the CRM, ${n(total)} left out${why.length ? ` (${why.join("; ")})` : ""}.`,
+    `People: ${n(c.people.new)} new, ${n(c.people.restore)} restored from the Removed list, ${n(c.people.already)} already in the CRM, ${n(total)} left out${why.length ? ` (${why.join("; ")})` : ""}.`,
     `Their companies: ${companies.join(", ")}.`,
   ].join(" ")
 }

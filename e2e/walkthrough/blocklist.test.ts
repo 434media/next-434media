@@ -7,7 +7,7 @@ import { BLOCKED, blockedBy } from "./support/blocklist"
 /**
  * Keeps the walkthrough's block list (support/blocklist.ts) in step with the code (TSK-86). It follows every route
  * under app/api through its imports, at any depth, to the modules that actually reach a third party (SINKS: Resend,
- * Mailchimp, Slack, Apollo, a model, Blob storage, Meta, Canva, QuickBooks, Google Contacts), and fails when a route
+ * Mailchimp, Slack, Apollo, a model, Blob storage, Meta, Canva, QuickBooks), and fails when a route
  * that reaches one, or that calls requireFounder, has a write the block list lets through. A flagged route that is
  * safe to write to has an entry in EXEMPT saying why.
  *
@@ -19,7 +19,7 @@ import { BLOCKED, blockedBy } from "./support/blocklist"
 const ROOT = join(__dirname, "..", "..")
 const API = join(ROOT, "app", "api")
 
-type Kind = "send" | "spend" | "publish" | "finance" | "connect" | "founder"
+type Kind = "send" | "spend" | "publish" | "finance" | "founder"
 
 /** Modules and packages that talk to a third party, by what reaching them means. */
 const SINKS: { kind: Kind; modules: string[]; packages?: RegExp }[] = [
@@ -45,7 +45,6 @@ const SINKS: { kind: Kind; modules: string[]; packages?: RegExp }[] = [
   },
   { kind: "publish", modules: ["lib/instagram-publishing.ts", "lib/owned-meta-connection.ts", "lib/canva-export.ts"] },
   { kind: "finance", modules: ["lib/quickbooks.ts"] },
-  { kind: "connect", modules: ["lib/google-contacts/client.ts"] },
 ]
 
 /**
@@ -239,7 +238,6 @@ test("blockedBy refuses writes and lets a page's own reads through", () => {
   assert.ok(blockedBy("post", "/api/admin/leads/abc/send-outreach/"))
   assert.equal(blockedBy("GET", "/api/admin/leads/abc/sequence"), null)
   assert.ok(blockedBy("GET", "/api/admin/finance"), "finance is blocked for reads too")
-  assert.ok(blockedBy("GET", "/api/admin/core/google-contacts/connect"))
   assert.equal(blockedBy("PUT", "/api/admin/crm/tasks"), null, "the To do journey comments on its own task")
   assert.equal(blockedBy("POST", "/api/auth/signin/firebase"), null, "signing in is not blocked")
 })

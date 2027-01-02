@@ -5,7 +5,7 @@
 // person match (`enrichByEmail` in lib/prospecting/apollo.ts), which spends one credit per match.
 //
 // The rules, each tested in lib/__tests__/company-lookup.test.ts:
-//   - business arrivals only: a personal or private contact, and anything from the founder's Google Contacts, is
+//   - business arrivals only: a personal or private contact, and anything that came from the founder's phone, is
 //     never looked up;
 //   - nothing in the Lookup (TSK-117): an arrival from a person there, and a domain whose Organization is there, are
 //     never looked up, so no credit is spent on a record nobody restored;

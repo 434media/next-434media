@@ -8,6 +8,7 @@ import { getLeadById, appendLeadActivity, updateLeadSequenceTx } from "@/lib/fir
 import { decideControl, decideEnrol, unansweredStep, type ControlDecision, type EnrolDecision } from "@/lib/outreach-claim"
 import { advanceSequence, runSequenceStep } from "@/lib/outreach-sequence"
 import { assertSendsRunning, isSendsStopped, lookupWall } from "@/lib/outbound-gates"
+import { unfilledPlaceholders } from "@/lib/outreach-footer"
 import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { centralDay } from "@/lib/task-rule"
 import type { Lead, OutreachSequence, OutreachSequenceStep } from "@/types/crm-types"
@@ -161,7 +162,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       if (lookup.kind === "hold") console.error(`[sequence enroll ${id}] ${lookup.why}`)
       return NextResponse.json(
         {
-          error: lookup.kind === "refuse" ? `Not enrolled: ${lookup.why}.` : `Not enrolled: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+          error: lookup.kind === "refuse" ? `Not enrolled: ${lookup.why}.` : `Not enrolled: the Removed list could not be checked (${lookup.why}). Try again shortly.`,
           code: lookup.code,
         },
         { status: 409 },
@@ -178,6 +179,10 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       const text = (s?.body || "").trim()
       if (!subject || !text) {
         return NextResponse.json({ error: `Step ${n} needs a subject and body` }, { status: 400 })
+      }
+      const unfilled = unfilledPlaceholders(subject, text)
+      if (unfilled.length) {
+        return NextResponse.json({ error: `Not enrolled: fill in ${unfilled.join(", ")} in step ${n} first.`, code: "unfilled_placeholder" }, { status: 400 })
       }
       steps.push({ n, subject, body: text })
     }

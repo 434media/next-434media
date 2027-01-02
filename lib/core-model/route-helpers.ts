@@ -18,6 +18,9 @@ export async function viewerOf(session: User): Promise<Viewer> {
   }
 }
 
+/** The CRM holds business contacts only (TSK-217). An old personal record stays the founder's alone; none is made. */
+export const NO_PERSONAL = "The CRM keeps business contacts only. Nothing was saved."
+
 /**
  * 400/404/409/502 for a broken rule, 409 for a duplicate, 500 for anything else. A duplicate names the record that holds
  * the email or website only when `session` is given and may see it (`duplicateAnswer`).

@@ -2,7 +2,7 @@ import { Resend } from "resend"
 
 /**
  * Verified sending domain in Resend.
- * All `from` addresses MUST end with this domain or Resend will reject the send.
+ * Every `from` address ends with this domain, except answers to an inquiry (INQUIRY_REPLY_ADDRESS).
  * Configured in: https://resend.com/domains
  */
 export const RESEND_DOMAIN = "send.434media.com"
@@ -18,6 +18,14 @@ export const DEFAULT_FROM = `434media CRM <crm@${RESEND_DOMAIN}>`
  * Separate inbox so replies route to the BD team rather than CRM ops.
  */
 export const OUTREACH_FROM = `434media <hello@${RESEND_DOMAIN}>`
+
+/**
+ * The address an answer to an inquiry comes from: the agent's approved reply and a reply written by hand in the inbox.
+ * It is the address the person can write back to (register IMP-17). It needs 434media.com itself verified in Resend;
+ * the subdomain above does not cover it. Nothing else sends from it: cold, bulk and system email stay on the subdomain,
+ * so a complaint about them does not touch the company's own email.
+ */
+export const INQUIRY_REPLY_ADDRESS = "build@434media.com"
 
 let _client: Resend | null = null
 
@@ -42,5 +50,13 @@ export function assertVerifiedSender(from: string): void {
     throw new Error(
       `Sender "${from}" must use the verified Resend domain @${RESEND_DOMAIN}`,
     )
+  }
+}
+
+/** Validate an inquiry answer's `from`: exactly the one address above, with or without a display name. */
+export function assertInquirySender(from: string): void {
+  const address = (/<([^<>]*)>\s*$/.exec(from)?.[1] ?? from).trim().toLowerCase()
+  if (address !== INQUIRY_REPLY_ADDRESS) {
+    throw new Error(`Sender "${from}" must use the inquiry reply address ${INQUIRY_REPLY_ADDRESS}`)
   }
 }

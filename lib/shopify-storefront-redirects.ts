@@ -11,6 +11,14 @@
 
 type Redirect = { source: string; destination: string; permanent: true }
 
+/**
+ * Collections that exist in Shopify with nothing to sell, taken off the site (founder, 2026-12-31). Their addresses go
+ * to the shop, and lib/shopify leaves them out of every list. To bring one back, take its handle out of here, then
+ * give it a banner film in lib/collection-images.ts and a tile in the search panel.
+ */
+export const REMOVED_COLLECTIONS = ["milcityusa", "devsa", "434-media"]
+const REMOVED = REMOVED_COLLECTIONS.join("|")
+
 export const SHOPIFY_STOREFRONT_REDIRECTS: Redirect[] = [
   // A product, alone or inside a collection.
   { source: "/products/:handle", destination: "/product/:handle", permanent: true },
@@ -19,6 +27,9 @@ export const SHOPIFY_STOREFRONT_REDIRECTS: Redirect[] = [
   { source: "/products", destination: "/shop", permanent: true },
   { source: "/collections", destination: "/shop", permanent: true },
   { source: "/collections/all", destination: "/shop", permanent: true },
+  // A collection that was taken off the site, at Shopify's address and at this site's own.
+  { source: `/collections/:collection(${REMOVED})`, destination: "/shop", permanent: true },
+  { source: `/search/:collection(${REMOVED})`, destination: "/shop", permanent: true },
   // A collection: the site lists one at /search/<handle>, the same handle.
   { source: "/collections/:collection", destination: "/search/:collection", permanent: true },
   // The cart lives in a drawer on the shop pages, not at its own address.

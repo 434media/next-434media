@@ -213,17 +213,16 @@ export function liveAskData(session: User, viewer: Viewer, origin = "https://www
     },
 
     async triage(activityId: string, decision: TriageDecisionValue) {
-      const [{ getVisibleCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }, { pendingArrivals }] = await Promise.all([
+      const [{ getVisibleCoreView }, { firestoreCoreStore, firestoreLeadPath }, { triageActivity }, { listIcpCohorts }] = await Promise.all([
         import("../core-model/read"),
         import("../core-model/firestore-store"),
         import("../core-model/service"),
         import("../firestore-icp-cohorts"),
-        import("../google-contacts/server"),
       ])
       const view = await getVisibleCoreView(viewer)
       const activity = view.activities.find((a) => a.id === activityId)
       if (!activity) throw new AskRefused("That arrival was not found.", 404)
-      const result = await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision, actor: session.email, founder: viewer.founder === true }, await listIcpCohorts(), pendingArrivals)
+      const result = await triageActivity(firestoreCoreStore, firestoreLeadPath, { activity, decision, actor: session.email, founder: viewer.founder === true }, await listIcpCohorts())
       const who = activity.contact.name || activity.contact.email || "Arrival"
       return { activityId: result.activityId ?? activity.id, label: `${who}: ${decision === "promote" ? "made a lead" : decision === "save" ? "saved as a contact" : "dismissed"}` }
     },

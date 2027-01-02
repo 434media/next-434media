@@ -20,7 +20,6 @@ import { adaptClient, adaptContactForm, adaptLead, type CoreBundle } from "./ada
 import { assembleCoreView, onPersonTimeline, type CoreView } from "./assemble"
 import { scoreOrganization } from "./score"
 import { filterViewFor, lookupViewFor, type Viewer } from "./view-filter"
-import { listArrivalActivities } from "@/lib/google-contacts/server"
 
 export interface BuiltCoreView extends CoreView {
   warnings: string[]
@@ -50,7 +49,7 @@ async function settle<T>(label: string, p: Promise<T>, fallback: T, warnings: st
 
 async function build(): Promise<BuiltCoreView> {
   const warnings: string[] = []
-  const [people, organizations, affiliations, activities, triage, leads, clients, forms, formStates, cohorts, arrivals] = await Promise.all([
+  const [people, organizations, affiliations, activities, triage, leads, clients, forms, formStates, cohorts] = await Promise.all([
     listPeople(),
     listOrganizations(),
     listAffiliations(),
@@ -61,7 +60,6 @@ async function build(): Promise<BuiltCoreView> {
     settle("Contact forms", getContactForms(), [], warnings),
     settle("Contact form states", getAllStatesForSource("contact_forms"), new Map(), warnings),
     settle("ICP cohorts", listIcpCohorts(), [], warnings),
-    settle("Google Contacts arrivals", listArrivalActivities(), [], warnings),
   ])
 
   const stored: CoreBundle = { people, organizations, affiliations, activities }
@@ -72,8 +70,6 @@ async function build(): Promise<BuiltCoreView> {
       const state = f.id ? formStates.get(f.id) : undefined
       return adaptContactForm(f, Boolean(state && state !== "new"))
     }),
-    // Phone arrivals waiting for a decision: read only, never stored as Activities until someone saves them.
-    { people: [], organizations: [], affiliations: [], activities: arrivals },
   ]
   const view = assembleCoreView(stored, adapted, new Set(triage.keys()))
 

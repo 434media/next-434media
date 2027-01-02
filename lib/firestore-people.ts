@@ -78,13 +78,6 @@ function normalizeGoogle(raw: unknown): Person["google"] {
   }
 }
 
-/** The stored Person linked to this Google contact, if any. */
-export async function findPersonByResourceName(resourceName: string): Promise<Person | null> {
-  if (!resourceName) return null
-  const snap = await getDb().collection(COLLECTION).where("google.resource_name", "==", resourceName).limit(1).get()
-  return snap.empty ? null : normalize(snap.docs[0].id, snap.docs[0].data())
-}
-
 /** Every stored Person, including merged-away ones (the read layer resolves those). */
 export async function listPeople(): Promise<Person[]> {
   if (listCache && Date.now() - listCache.ts < CACHE_TTL) return listCache.data
@@ -161,7 +154,7 @@ export async function updatePerson(id: string, patch: Partial<NewPerson>): Promi
 
 /**
  * Set or clear a Person's Lookup mark (TSK-117), in one transaction on its own read (lookupMarkRefusal). Their email
- * claims, links and history are untouched, so the phone sync still finds them and a restore loses nothing.
+ * claims, links and history are untouched, so a restore loses nothing.
  */
 export async function setPersonLookupMark(id: string, mark: LookupMark | null, opts?: LookupMarkOptions): Promise<void> {
   const db = getDb()

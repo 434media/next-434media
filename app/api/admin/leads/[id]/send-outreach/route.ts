@@ -14,6 +14,7 @@ import { coldOutreachGateForLead } from "@/lib/prospecting/scorer"
 import { assertSendsRunning, isSendsStopped, lookupWall, outreachConsentDecision, type OutreachConsentReaders } from "@/lib/outbound-gates"
 import { recordMessage } from "@/lib/core-model/messages-server"
 import { leadOutreachMessage } from "@/lib/core-model/message-paths"
+import { outreachEmail, unfilledPlaceholders, type OutreachEmail } from "@/lib/outreach-footer"
 import { centralDay } from "@/lib/task-rule"
 
 export const runtime = "nodejs"
@@ -80,6 +81,11 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     )
   }
 
+  const unfilled = unfilledPlaceholders(subject, emailBody)
+  if (unfilled.length) {
+    return NextResponse.json({ error: `Not sent: fill in ${unfilled.join(", ")} first.`, code: "unfilled_placeholder" }, { status: 400 })
+  }
+
   if (!lead.email) {
     return NextResponse.json({ error: "Lead has no email address" }, { status: 400 })
   }
@@ -111,7 +117,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
     if (lookup.kind === "hold") console.error(`[send-outreach] lead ${id}: ${lookup.why}`)
     return NextResponse.json(
       {
-        error: lookup.kind === "refuse" ? `Not sent: ${lookup.why}.` : `Not sent: the Lookup could not be checked (${lookup.why}). Try again shortly.`,
+        error: lookup.kind === "refuse" ? `Not sent: ${lookup.why}.` : `Not sent: the Removed list could not be checked (${lookup.why}). Try again shortly.`,
         code: lookup.code,
       },
       { status: 409 },
@@ -146,6 +152,15 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
 
   const replyTo = auth.session.email // replies route to the sending rep
 
+  // The postal address and a working opt-out go on every outreach email. No link, no send.
+  let mail: OutreachEmail
+  try {
+    mail = outreachEmail(lead.email, emailBody)
+  } catch (err) {
+    console.error(`[send-outreach] lead ${id}: no opt-out link:`, err instanceof Error ? err.message : "unknown")
+    return NextResponse.json({ error: "Not sent: the unsubscribe link could not be made.", code: "no_opt_out" }, { status: 500 })
+  }
+
   // Stop all (V1 item 4), read immediately before the send.
   try {
     await assertSendsRunning()
@@ -161,7 +176,8 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
       to: lead.email,
       replyTo,
       subject,
-      text: emailBody,
+      text: mail.text,
+      headers: mail.headers,
     })
     if (error) {
       throw new Error(error.message ?? JSON.stringify(error))
@@ -181,7 +197,7 @@ export async function POST(req: NextRequest, ctx: { params: Promise<{ id: string
   const now = new Date()
   // The CRM keeps the full text (V1 item 4): the message as sent, as its own record. The lead keeps only its id.
   const record = await recordMessage(
-    leadOutreachMessage({ from, to: lead.email, replyTo, subject, text: emailBody, messageId: emailId, at: now.toISOString(), sentBy: auth.session.email, source: lead.source }),
+    leadOutreachMessage({ from, to: lead.email, replyTo, subject, text: mail.recordText, messageId: emailId, at: now.toISOString(), sentBy: auth.session.email, source: lead.source }),
   )
 
   // Schedule the follow-up reminder, counted from the day it is in San Antonio

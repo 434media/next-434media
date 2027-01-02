@@ -3,6 +3,7 @@ import { isShopifyError } from "../type-guards"
 import { ensureStartsWith } from "../utils"
 import { revalidateTag } from "next/cache"
 import { secretMatches } from "../secret-compare"
+import { REMOVED_COLLECTIONS } from "../shopify-storefront-redirects"
 import { NextResponse, NextRequest } from "next/server"
 import { cookies, headers } from "next/headers"
 import { cache } from "react"
@@ -54,8 +55,9 @@ const domain = process.env.SHOPIFY_STORE_DOMAIN ? ensureStartsWith(process.env.S
 const endpoint = `${domain}${SHOPIFY_GRAPHQL_API_ENDPOINT}`
 const key = process.env.SHOPIFY_STOREFRONT_ACCESS_TOKEN!
 const HIDDEN_PRODUCT_TAG = "nextjs-frontend-hidden"
-// Collections of a retired brand that still exist in Shopify. The site never lists one, and its page is "not found".
-const RETIRED_COLLECTIONS = ["vemosvamos"]
+// Collections that still exist in Shopify but not on the site: it never lists one. A retired brand's page is "not found";
+// the address of a removed collection goes to the shop (lib/shopify-storefront-redirects.ts).
+const UNLISTED_COLLECTIONS = ["vemosvamos", ...REMOVED_COLLECTIONS]
 
 interface Connection<T> {
   edges: Array<{ node: T }>
@@ -159,7 +161,7 @@ const reshapeCart = (shopifyCart: any): Cart => {
 const reshapeCollection = (
   shopifyCollection: any
 ): Collection | undefined => {
-  if (!shopifyCollection || RETIRED_COLLECTIONS.includes(shopifyCollection.handle)) {
+  if (!shopifyCollection || UNLISTED_COLLECTIONS.includes(shopifyCollection.handle)) {
     return undefined;
   }
 

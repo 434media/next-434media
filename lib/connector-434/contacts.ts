@@ -296,7 +296,7 @@ export function bookkeeperStored({ people, affiliations }: StoredContacts): bool
 
 /** The same words whoever holds the title, so nothing says it is a personal contact, or who. */
 export const bookkeeperHeld = () =>
-  new WorkRefused(`An assistant adds the bookkeeper's contact only while the CRM and the Lookup hold none, and there is one. The founder adds or changes it in the admin. ${NOTHING}`, "bookkeeper")
+  new WorkRefused(`An assistant adds the bookkeeper's contact only while the CRM and the Removed list hold none, and there is one. The founder adds or changes it in the admin. ${NOTHING}`, "bookkeeper")
 
 // ── What a caller reads ──────────────────────────────────────────────────────────────────────────────────────────
 
@@ -414,7 +414,7 @@ export function removedNote(open: OpenItems | null): string {
   const n = (count: number, one: string) => (count ? [`${count} open ${one}${count === 1 ? "" : "s"}`] : [])
   const items = open ? [...n(open.tasks, "task"), ...n(open.deals, "deal"), ...(open.open_lead ? ["an open lead"] : [])] : []
   return [
-    "They are in the Lookup, out of the CRM's lists. Nothing was deleted; restore them at any time.",
+    "They are in the Removed list, out of the CRM's lists. Nothing was deleted; restore them at any time.",
     !open ? "What is still open for them could not be read: check their tasks, deals and lead." : items.length ? `Still open, and not closed by this: ${items.join(", ")}.` : "No open task, deal or lead was found for them.",
     ...(open?.live_outreach ? ["Their outreach sequence stops at its next step, and a restore does not restart it."] : []),
     "This is not an opt-out: whether they get newsletters has not changed.",
@@ -450,12 +450,12 @@ export function duplicateRefusal(d: FoundContact | null, bookkeeper = false): Wo
   if (!d) return new WorkRefused(`That email is already on file and cannot be used here. The founder can look it up on the admin's People page. ${NOTHING}`, "duplicate")
   const { person, inLookup } = d
   return inLookup
-    ? new WorkRefused(`That email belongs to ${person.name} (id ${person.id}), who was removed and is in the Lookup. Offer to restore them with remove_contact, action restore.${bookkeeper ? " Only the founder then gives them that title, in the admin." : ""} ${NOTHING}`, "in-lookup", loggableId(person.id))
+    ? new WorkRefused(`That email belongs to ${person.name} (id ${person.id}), who was removed and is in the Removed list. Offer to restore them with remove_contact, action restore.${bookkeeper ? " Only the founder then gives them that title, in the admin." : ""} ${NOTHING}`, "in-lookup", loggableId(person.id))
     : new WorkRefused(`That email already belongs to ${person.name} (id ${person.id}). ${bookkeeper ? "Only the founder gives them that title, in the admin." : "Change that contact with update_contact instead."} ${NOTHING}`, "duplicate", loggableId(person.id))
 }
 
 export function alikeRefusal(alike: FoundContact[]): WorkRefused {
-  const who = alike.slice(0, 5).map(({ person, inLookup }) => `${person.name} (id ${person.id}${inLookup ? ", in the Lookup" : ""})`).join("; ")
+  const who = alike.slice(0, 5).map(({ person, inLookup }) => `${person.name} (id ${person.id}${inLookup ? ", in the Removed list" : ""})`).join("; ")
   return new WorkRefused(`There may already be a contact for this person, by name or phone: ${who}. Ask the founder. If it is someone else, call again with different_person true. ${NOTHING}`, "possible-duplicate")
 }
 
@@ -485,7 +485,7 @@ export function companiesNamed(v: ContactViews, company: string): Organization[]
   const key = organizationNameKey(company)
   return key ? v.crm.organizations.filter((o) => organizationNameKey(o.name) === key) : []
 }
-export const companyInLookup = () => new WorkRefused(`That company is in the Lookup. The founder restores it in the admin's Lookup tab first. ${NOTHING}`, "company-in-lookup")
+export const companyInLookup = () => new WorkRefused(`That company is in the Removed list. The founder restores it in the admin's Removed tab first. ${NOTHING}`, "company-in-lookup")
 
 /**
  * The edit to make, with only what differs from the contact as it stands, and the names of the fields it changes. A new

@@ -60,7 +60,7 @@ function founderOnly(caller: WorkCaller): void {
 const unreadable = () => new WorkRefused(`Part of the CRM could not be read just now. Try again in a minute. ${NOTHING}`, "crm-unreadable")
 
 /** A source whose failed read hides no contact, so a write may go on without it. */
-const HIDES_NO_CONTACT = /^(ICP cohorts|Google Contacts arrivals|Contact form states) could not be read$/
+const HIDES_NO_CONTACT = /^(ICP cohorts|Contact form states) could not be read$/
 
 /**
  * The CRM and the Lookup as the founder may see them. For a write, a list that could not be read refuses it: the
@@ -296,7 +296,7 @@ export async function updateContact(deps: ContactDeps, caller: WorkCaller, input
   const v = await views(deps, caller, "write")
   const found = changeable(v, c.id, caller)
   const { person } = found
-  if (found.inLookup) throw new WorkRefused(`That contact was removed and is in the Lookup. Restore them first, with remove_contact, action restore. ${NOTHING}`, "in-lookup", loggableId(person.id))
+  if (found.inLookup) throw new WorkRefused(`That contact was removed and is in the Removed list. Restore them first, with remove_contact, action restore. ${NOTHING}`, "in-lookup", loggableId(person.id))
   if (contactRevision(v, found) !== c.revision) throw changedSince(person.id)
   if (reachesProtected(protectedContacts(v), { company: c.company, website: c.website, emails: c.emails })) throw bookkeeperRefusal(person.id)
 

@@ -3,18 +3,17 @@
 import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
-import { Archive, ArchiveRestore, Building2, CheckCircle2, AlertCircle, Inbox, Search, UserPlus, Users, Flag, Bookmark, X, Lock, Briefcase, RefreshCw, Contact, Pencil, Plus, Power, FileText, Reply } from "lucide-react"
+import { Archive, ArchiveRestore, Building2, CheckCircle2, AlertCircle, Inbox, Search, UserPlus, Users, Flag, Bookmark, X, Lock, Briefcase, Pencil, Plus, Power, FileText, Reply } from "lucide-react"
 import { DetailDrawer } from "@/components/admin/DetailDrawer"
 import { DraftDrawer, dismissOutcome, type DraftItem } from "@/components/admin/review/DraftDrawer"
 import { InboxReplyModal } from "@/components/admin/people/InboxReplyModal"
 import { WaitingOnYou, type HeldArrival, type PoliRow } from "@/components/admin/people/WaitingOnYou"
 import { TodayCard } from "@/components/admin/people/TodayCard"
-import { CompanyAsk, type CompanyQuestion } from "@/components/admin/people/CompanyAsk"
 import { LookupList, LookupPill } from "@/components/admin/people/LookupList"
 import { mineTaskRows, waitingRows, type AssignedTaskRow } from "@/lib/core-model/waiting"
 import { WAITING_UNREAD, todoNotice } from "@/lib/task-rule"
 import { searchMatcher } from "@/lib/admin-search"
-import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person, Relationship } from "@/types/core-model"
+import type { Activity, Affiliation, AffiliationRole, AddressBook, CoreRole, InboxItem, LifecycleStage, Organization, Person } from "@/types/core-model"
 import { AFFILIATION_ROLES, CORE_ROLES } from "@/types/core-model"
 
 type Tab = "waiting" | "inbox" | "people" | "organizations" | "lookup"
@@ -27,29 +26,8 @@ const UNDO_MS = 6000
 interface AgentsLine { stopped: boolean; mode: string; sends: boolean }
 /** `restore`: an arrival from someone in the Lookup (TSK-117) restores the sender, and the arrival is then decided. */
 type Decision = "promote" | "save" | "dismiss" | "restore"
-type Triage = (i: InboxItem, d: Decision, relationship?: Relationship) => void
+type Triage = (i: InboxItem, d: Decision) => void
 
-interface SyncStatus {
-  configured: boolean
-  missing: string[]
-  connected: boolean
-  connected_at?: string
-  /** False while Google's grant is the broader one from before TSK-117: he reconnects once. */
-  read_only: boolean
-  phase: "import" | "sync" | "resync"
-  last_run_at?: string
-  last_result?: { imported: number; linked: number; updated: number; arrivals: number; errors: string[] }
-  linked: number
-}
-
-const GOOGLE_RETURN: Record<string, Toast> = {
-  connected: { type: "success", message: "Google Contacts connected. It can read your contacts, never change them." },
-  declined: { type: "error", message: "Google Contacts was not connected: consent was declined." },
-  expired: { type: "error", message: "That connect link expired. Connect again." },
-  scope: { type: "error", message: "Google granted more than read-only access, so the connection was refused. Connect again." },
-  failed: { type: "error", message: "Google Contacts could not be connected. Try again." },
-  not_configured: { type: "error", message: "Google Contacts is not configured on this deployment yet." },
-}
 type PersonRow = Person & { organizations: string[] }
 type OrgRow = Organization & { people_count: number }
 
@@ -62,18 +40,15 @@ const SOURCE_LABEL: Record<string, string> = {
   partner: "Partner list",
   social: "Social",
   prospected: "Prospected",
-  google_contacts: "Google Contacts",
+  // Contacts that came from the founder's phone before the import was taken out (TSK-217): a stored value, so it is still read.
+  google_contacts: "Phone contacts",
 }
 
 const STAGE_LABEL: Record<string, string> = { contact: "Contact", lead: "Lead", customer: "Customer" }
 
 /** A website inquiry's Activity id is its contact-form id under this prefix (lib/agent/review.ts, arrivalActivityId). */
 const CONTACT_FORM_PREFIX = "contact_forms:"
-/** A phone arrival still waiting: nothing about it is stored yet, so a dismissal keeps nothing. */
-const isPhoneArrival = (a: Activity) => a.source === "google_contacts" && Boolean(a.read_only)
-/** Any contact from the phone in the inbox, one put back by Undo included: the founder's four choices. */
-const isPhoneContact = (a: Activity) => a.source === "google_contacts" && a.type === "google_contact"
-interface TriageAnswer { activityId?: string; inLookup?: boolean; companyNeeded?: boolean; person?: Person }
+interface TriageAnswer { activityId?: string; inLookup?: boolean }
 
 function when(iso: string): string {
   if (!iso) return ""
@@ -134,11 +109,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [query, setQuery] = useState("")
   const [busy, setBusy] = useState<string | null>(null)
   const [openPerson, setOpenPerson] = useState<string | null>(null)
-  /**
-   * The phone contact just kept as business whose company nothing could tell: he is asked once. `saved` is the triage
-   * toast with its Undo, shown when he closes the question, because the drawer would cover it.
-   */
-  const [companyFor, setCompanyFor] = useState<{ question: CompanyQuestion; saved: Toast } | null>(null)
   const [openOrg, setOpenOrg] = useState<string | null>(null)
   const [openActivity, setOpenActivity] = useState<InboxItem | null>(null)
   const [adding, setAdding] = useState(false)
@@ -155,29 +125,10 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   const [assignedNotice, setAssignedNotice] = useState<string | undefined>(undefined)
   const [confirmingDismiss, setConfirmingDismiss] = useState<string | null>(null)
   const [agents, setAgents] = useState<AgentsLine | null>(null)
-  // A phone arrival's dismissal is held for the undo window: once sent, nothing about it is left to restore.
   const pendingOpen = useRef<string | null>(null)
-  const heldDismiss = useRef<{ timer: ReturnType<typeof setTimeout>; send: () => void } | null>(null)
-  // The founder is whoever the Google Contacts status answers for (founder only on the server); everyone else gets
-  // 401/403 and sees no personal controls. The server enforces the rule either way.
-  const [sync, setSync] = useState<SyncStatus | null>(null)
-  const founder = sync !== null
-
-  const loadSync = useCallback(async () => {
-    try {
-      setSync((await api<{ data: SyncStatus }>("/api/admin/core/google-contacts")).data)
-    } catch {
-      setSync(null)
-    }
-  }, [])
-  useEffect(() => {
-    void loadSync()
-    const code = new URLSearchParams(window.location.search).get("google")
-    if (code && GOOGLE_RETURN[code]) {
-      setToast(GOOGLE_RETURN[code])
-      window.history.replaceState(null, "", window.location.pathname)
-    }
-  }, [loadSync])
+  // The founder is whoever the agent controls answer for (founder only on the server); everyone else gets 401/403 and sees
+  // no personal controls. The server enforces the rule either way.
+  const founder = agents !== null
 
   useEffect(() => {
     if (!toast) return
@@ -196,14 +147,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     if (search) setQuery(search)
     const open = params.get("open")
     if (open) pendingOpen.current = open
-    // Leaving the page sends a held dismissal at once, so the decision is not lost.
-    return () => {
-      const held = heldDismiss.current
-      if (held) {
-        clearTimeout(held.timer)
-        held.send()
-      }
-    }
   }, [view])
 
   const loadDrafts = useCallback(async () => {
@@ -313,20 +256,16 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
   }, [tab, inbox, people, orgs, loadInbox, loadPeople, loadOrgs])
 
   const whoOf = (item: InboxItem) => item.person?.name || item.activity.contact.name || item.activity.contact.email || "Item"
-  const doneMessage = (item: InboxItem, decision: Decision, relationship?: Relationship, answer?: TriageAnswer) =>
+  const doneMessage = (item: InboxItem, decision: Decision, answer?: TriageAnswer) =>
     decision === "promote"
       ? `${whoOf(item)} is now a lead.`
       : decision === "restore"
         ? `${whoOf(item)} is back in the CRM. Decide the arrival now.`
       : decision === "save"
-        ? relationship !== "personal"
-          ? `${whoOf(item)} saved as a contact.`
-          : answer?.inLookup
-            ? `${whoOf(item)} is in the Lookup, private to you.`
-            : `${whoOf(item)} was already in the CRM, so they stay there.`
-        : isPhoneArrival(item.activity)
-          ? "Dismissed. Nothing was kept; the contact stays on the phone."
-          : "Dismissed."
+        ? answer?.inLookup
+          ? `${whoOf(item)} is in the Removed list, private to you.`
+          : `${whoOf(item)} saved as a contact.`
+        : "Dismissed."
   const putBack = (item: InboxItem) =>
     setInbox((cur) => (cur && !cur.some((i) => i.activity.id === item.activity.id) ? [item, ...cur].sort((a, b) => b.activity.occurred_at.localeCompare(a.activity.occurred_at)) : cur))
 
@@ -365,39 +304,8 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     }
   }
 
-  const triage: Triage = async (item, decision, relationship) => {
+  const triage: Triage = async (item, decision) => {
     const remove = () => setInbox((cur) => (cur ?? []).filter((i) => i.activity.id !== item.activity.id))
-    // A phone arrival's dismissal stores nothing, so there would be nothing to restore: it is held for the undo
-    // window and sent when the window closes (or at once if the page is left).
-    if (decision === "dismiss" && isPhoneArrival(item.activity)) {
-      const prior = heldDismiss.current
-      if (prior) {
-        clearTimeout(prior.timer)
-        prior.send()
-      }
-      const send = () => {
-        heldDismiss.current = null
-        void api(`/api/admin/core/inbox/${encodeURIComponent(item.activity.id)}/triage`, { method: "POST", keepalive: true, body: JSON.stringify({ decision }) }).catch((e) => {
-          putBack(item)
-          setToast({ type: "error", message: (e as Error).message })
-        })
-      }
-      heldDismiss.current = { timer: setTimeout(send, UNDO_MS), send }
-      remove()
-      setOpenActivity(null)
-      setToast({
-        type: "success",
-        message: doneMessage(item, decision),
-        undo: () => {
-          const held = heldDismiss.current
-          if (held) clearTimeout(held.timer)
-          heldDismiss.current = null
-          putBack(item)
-          setToast({ type: "success", message: `Undone. ${whoOf(item)} is back in the inbox.` })
-        },
-      })
-      return
-    }
     setBusy(item.activity.id)
     if (decision === "restore") {
       // A person's click restores the sender (the spec: "until someone restores them"); the arrival stays to be decided.
@@ -419,22 +327,18 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     try {
       const r = await api<{ data?: TriageAnswer }>(`/api/admin/core/inbox/${encodeURIComponent(item.activity.id)}/triage`, {
         method: "POST",
-        body: JSON.stringify({ decision, relationship }),
+        body: JSON.stringify({ decision }),
       })
       remove()
       setPeople(null)
       setOpenActivity(null)
       const decidedOn = r.data?.activityId
       if (r.data?.inLookup) setLookupCount(undefined)
-      const saved: Toast = {
+      setToast({
         type: "success",
-        message: doneMessage(item, decision, relationship, r.data),
+        message: doneMessage(item, decision, r.data),
         ...(decidedOn ? { undo: () => void undoTriage(decidedOn, item) } : {}),
-      }
-      // A phone contact kept as business with no work email: ask him which company, once, now (the company rule).
-      if (r.data?.companyNeeded && r.data.person) {
-        setCompanyFor({ question: { person: r.data.person }, saved })
-      } else setToast(saved)
+      })
     } catch (e) {
       setToast({ type: "error", message: (e as Error).message })
     } finally {
@@ -462,7 +366,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
     { id: "inbox", label: "Inbox", icon: Inbox, count: inbox?.length },
     { id: "people", label: "People", icon: Users, count: people?.length },
     { id: "organizations", label: "Organizations", icon: Building2, count: orgs?.length },
-    { id: "lookup", label: "Lookup", icon: Archive, count: lookupCount },
+    { id: "lookup", label: "Removed", icon: Archive, count: lookupCount },
   ]
 
   return (
@@ -559,8 +463,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
           )}
         </div>
 
-        {founder && sync && <GoogleContactsBar status={sync} onChange={loadSync} onToast={setToast} />}
-
         {warnings.length > 0 && (
           <p className="mb-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">
             Partial view: {warnings.join("; ")}.
@@ -574,7 +476,7 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             loading={drafts === null || inbox === null || (view === "todo" && assigned === null)}
             onOpen={setOpenDraft}
             onOpenArrival={setOpenActivity}
-            actions={(item) => <TriageButtons item={item} busy={busy === item.activity.id} founder={founder} onTriage={triage} />}
+            actions={(item) => <TriageButtons item={item} busy={busy === item.activity.id} onTriage={triage} />}
             sourceLabel={(item) => `${SOURCE_LABEL[item.activity.source] ?? item.activity.source}${item.activity.channel ? ` · ${item.activity.channel}` : ""}`}
             holds={holds}
             poli={poliRows}
@@ -598,7 +500,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
             items={shownInbox}
             loading={inbox === null}
             busy={busy}
-            founder={founder}
             drafts={draftFor}
             onTriage={triage}
             onOpen={(i) => {
@@ -636,7 +537,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       <ActivityDrawer
         item={openActivity}
         busy={busy}
-        founder={founder}
         onClose={() => setOpenActivity(null)}
         onTriage={triage}
         onReplied={(closed) => {
@@ -667,19 +567,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
           }
         }}
       />
-      <CompanyAsk
-        question={companyFor?.question ?? null}
-        onClose={() => {
-          if (companyFor) setToast(companyFor.saved)
-          setCompanyFor(null)
-        }}
-        onSaved={(message) => {
-          setCompanyFor(null)
-          setPeople(null)
-          setOrgs(null)
-          setToast({ type: "success", message })
-        }}
-      />
       <PersonDrawer
         id={openPerson}
         founder={founder}
@@ -707,7 +594,6 @@ export function PeopleWorkspace({ view = "records", switcher, mineVersion = 0 }:
       />
       <AddPersonDrawer
         open={adding}
-        founder={founder}
         onClose={() => setAdding(false)}
         onAdded={(name) => {
           setAdding(false)
@@ -755,7 +641,6 @@ function InboxList({
   items,
   loading,
   busy,
-  founder,
   drafts,
   onTriage,
   onOpen,
@@ -763,7 +648,6 @@ function InboxList({
   items: InboxItem[]
   loading: boolean
   busy: string | null
-  founder: boolean
   drafts: Map<string, DraftItem>
   onTriage: Triage
   onOpen: (i: InboxItem) => void
@@ -795,7 +679,7 @@ function InboxList({
               <Fit org={item.organization} />
               <span className="ml-auto md:ml-0">{when(a.occurred_at)}</span>
             </div>
-            <TriageButtons item={item} busy={busy === a.id} founder={founder} onTriage={onTriage} />
+            <TriageButtons item={item} busy={busy === a.id} onTriage={onTriage} />
           </li>
         )
       })}
@@ -814,12 +698,10 @@ function PersonalPill() {
 function TriageButtons({
   item,
   busy,
-  founder,
   onTriage,
 }: {
   item: InboxItem
   busy: boolean
-  founder: boolean
   onTriage: Triage
 }) {
   const hasEmail = Boolean(item.activity.contact.email)
@@ -830,41 +712,11 @@ function TriageButtons({
       <div className="flex gap-1.5">
         <button
           disabled={busy}
-          title="Bring this person back from the Lookup, as they were"
+          title="Bring this person back from the Removed list, as they were"
           onClick={() => onTriage(item, "restore")}
           className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
         >
           <ArchiveRestore className="w-3.5 h-3.5" /> Restore
-        </button>
-        <button
-          disabled={busy}
-          onClick={() => onTriage(item, "dismiss")}
-          className="rounded-md px-2.5 py-1.5 text-xs font-medium text-neutral-500 hover:bg-neutral-100 disabled:opacity-40"
-        >
-          Dismiss
-        </button>
-      </div>
-    )
-  }
-  // A contact from the phone: one tap decides personal, business or lead (spec, "How a person gets in"). Personal keeps
-  // them in the Lookup, out of the CRM, and is the founder's alone.
-  if (isPhoneContact(item.activity) && founder) {
-    const btn = "inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
-    return (
-      <div className="flex flex-wrap gap-1.5">
-        <button
-          disabled={busy || !hasEmail}
-          title={hasEmail ? "Make this person a business lead" : "A lead needs an email address"}
-          onClick={() => onTriage(item, "promote")}
-          className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
-        >
-          <Flag className="w-3.5 h-3.5" /> Lead
-        </button>
-        <button disabled={busy} title="Keep them in the Lookup, private to you" onClick={() => onTriage(item, "save", "personal")} className={btn}>
-          <Lock className="w-3.5 h-3.5" /> Personal
-        </button>
-        <button disabled={busy} title="Add them to the CRM" onClick={() => onTriage(item, "save", "business")} className={btn}>
-          <Briefcase className="w-3.5 h-3.5" /> Business
         </button>
         <button
           disabled={busy}
@@ -1001,7 +853,7 @@ function short(v: unknown): string {
   return t.length > 120 ? `${t.slice(0, 119)}…` : t
 }
 
-/** What the CRM keeps of the Google contact (lib/core-model/address-book.ts). Read only here; edits go through the Person's fields. */
+/** The copy of the phone's contact an old record may still hold (lib/core-model/address-book.ts). Read only here; edits go through the Person's fields. */
 function AddressBookFields({ book }: { book: AddressBook }) {
   const rows: Array<[string, string]> = [
     ["Emails", book.emails.map((e) => (e.type ? `${e.value} (${e.type})` : e.value)).join(", ")],
@@ -1040,7 +892,6 @@ function Field({ label, children }: { label: string; children: React.ReactNode }
 function ActivityDrawer({
   item,
   busy,
-  founder,
   onClose,
   onTriage,
   onReplied,
@@ -1048,7 +899,6 @@ function ActivityDrawer({
 }: {
   item: InboxItem | null
   busy: string | null
-  founder: boolean
   onClose: () => void
   onTriage: Triage
   /** After a hand-written reply is sent; `closed` says whether the arrival left the inbox. */
@@ -1082,7 +932,7 @@ function ActivityDrawer({
             ) : (
               <span />
             )}
-            <TriageButtons item={item} busy={busy === item.activity.id} founder={founder} onTriage={onTriage} />
+            <TriageButtons item={item} busy={busy === item.activity.id} onTriage={onTriage} />
           </div>
         ) : undefined
       }
@@ -1109,14 +959,10 @@ function ActivityDrawer({
             <Field label="Stage">{item?.person ? STAGE_LABEL[item.person.lifecycle_stage] : "New"}</Field>
             {a.relationship && <Field label="Arrives as">{a.relationship === "personal" ? "Personal" : "Business"}</Field>}
           </dl>
-          {a.address_book ? (
-            <AddressBookFields book={a.address_book} />
-          ) : (
-            <div>
-              <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Message</h3>
-              <p className="whitespace-pre-wrap text-sm text-neutral-800">{a.body || a.summary}</p>
-            </div>
-          )}
+          <div>
+            <h3 className="mb-2 text-xs font-medium uppercase tracking-wider text-neutral-400">Message</h3>
+            <p className="whitespace-pre-wrap text-sm text-neutral-800">{a.body || a.summary}</p>
+          </div>
         </div>
       )}
     </DetailDrawer>
@@ -1209,7 +1055,6 @@ function PersonDrawer({
       {p && detail && editing && (
         <PersonEditForm
           detail={detail}
-          founder={founder}
           onCancel={() => setEditing(false)}
           onSaved={(saved) => {
             setEditing(false)
@@ -1230,14 +1075,12 @@ function PersonDrawer({
             <Field label="Cold outreach">{detail.cold_gate.cold ? `${detail.cold_gate.allowed ? "Allowed" : "Blocked"}: ${detail.cold_gate.reason}` : "Not cold"}</Field>
             <Field label="Email">{p.emails.join(", ")}</Field>
             <Field label="Phone">{p.phones.join(", ")}</Field>
-            <Field label="Relationship">{p.relationship === "personal" ? "Personal (founder only)" : "Business"}</Field>
+            {p.relationship === "personal" && <Field label="Relationship">Personal (founder only)</Field>}
             <Field label="Visibility">{p.visibility === "private" ? "Private" : p.visibility === "restricted" ? "Restricted" : "Business"}</Field>
             <Field label="Roles">{p.roles.join(", ")}</Field>
             <Field label="Originally from">{p.legacy_refs.map((r) => RECORD_SOURCE_LABEL[r.collection] ?? r.collection).filter((c, i, all) => all.indexOf(c) === i).join(", ") || "Saved here"}</Field>
             {p.google && (
-              <Field label="Google Contacts">
-                {p.google.deleted_at ? "Deleted in Google; kept here" : "Synced"}
-              </Field>
+              <Field label="Phone contact">Came from the phone; no longer synced</Field>
             )}
           </dl>
           {p.notes && (
@@ -1462,13 +1305,11 @@ type LinkRow = { organization_id: string; new_name: string; new_domain: string; 
 
 function PersonEditForm({
   detail,
-  founder,
   onCancel,
   onSaved,
   onError,
 }: {
   detail: PersonDetail
-  founder: boolean
   onCancel: () => void
   onSaved: (person: Person) => void
   onError: (message: string) => void
@@ -1480,7 +1321,6 @@ function PersonEditForm({
   const [title, setTitle] = useState(p.title ?? "")
   const [stage, setStage] = useState<LifecycleStage>(p.lifecycle_stage)
   const [roles, setRoles] = useState<CoreRole[]>(p.roles)
-  const [relationship, setRelationship] = useState<Relationship>(p.relationship)
   const [links, setLinks] = useState<LinkRow[]>(
     detail.affiliations.map((a) => ({ organization_id: a.organization_id, new_name: "", new_domain: "", role: a.role, title: a.title ?? "" })),
   )
@@ -1516,7 +1356,6 @@ function PersonEditForm({
             : { create: { name: l.new_name, domain: l.new_domain }, role: l.role, title: l.title },
         ),
       }
-      if (founder) body.relationship = relationship
       const r = await api<{ data: Person }>(`/api/admin/core/people/${encodeURIComponent(p.id)}`, { method: "PATCH", body: JSON.stringify(body) })
       onSaved(r.data)
     } catch (e) {
@@ -1535,7 +1374,7 @@ function PersonEditForm({
       )}
       {p.google && (
         <p className="rounded-lg border border-neutral-200 bg-neutral-50 px-3 py-2 text-xs text-neutral-600">
-          Synced from your phone. What you change here stays in the CRM; nothing is written to the phone.
+          Came from the phone; no longer synced. What you change here stays in the CRM.
         </p>
       )}
       <FormRow label="Name"><input value={name} onChange={(e) => setName(e.target.value)} className={inputClass} /></FormRow>
@@ -1551,25 +1390,6 @@ function PersonEditForm({
         <span className="mb-1 block text-xs font-medium text-neutral-600">Roles</span>
         <RolePicker all={CORE_ROLES} value={roles} onChange={setRoles} />
       </div>
-      {founder && (
-        <fieldset>
-          <legend className="mb-1 block text-xs font-medium text-neutral-600">Personal or business</legend>
-          <div role="radiogroup" className="flex gap-1 rounded-lg border border-neutral-200 bg-white p-1">
-            {(["personal", "business"] as const).map((r) => (
-              <button
-                key={r}
-                type="button"
-                role="radio"
-                aria-checked={relationship === r}
-                onClick={() => setRelationship(r)}
-                className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium ${relationship === r ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
-              >
-                {r === "personal" ? "Personal (only you)" : "Business"}
-              </button>
-            ))}
-          </div>
-        </fieldset>
-      )}
       <div>
         <span className="mb-1 block text-xs font-medium text-neutral-600">Organizations</span>
         <div className="space-y-2">
@@ -1673,20 +1493,16 @@ function OrgEditForm({
 
 function AddPersonDrawer({
   open,
-  founder,
   onClose,
   onAdded,
   onError,
 }: {
   open: boolean
-  founder: boolean
   onClose: () => void
   onAdded: (name: string) => void
   onError: (message: string) => void
 }) {
   const [form, setForm] = useState({ name: "", email: "", phone: "", company: "", website: "", title: "", notes: "" })
-  // The founder's adds default to personal; staff adds are always business (the server enforces both).
-  const [relationship, setRelationship] = useState<Relationship>("personal")
   const [stage, setStage] = useState<"contact" | "lead" | "customer">("contact")
   const [saving, setSaving] = useState(false)
   const set = (k: keyof typeof form) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setForm({ ...form, [k]: e.target.value })
@@ -1695,8 +1511,7 @@ function AddPersonDrawer({
     try {
       await api("/api/admin/core/people", {
         method: "POST",
-        // A lead or customer is always business.
-        body: JSON.stringify({ ...form, source: "manual", lifecycle_stage: stage, relationship: founder && stage === "contact" ? relationship : "business" }),
+        body: JSON.stringify({ ...form, source: "manual", lifecycle_stage: stage }),
       })
       onAdded(form.name || form.email)
       setForm({ name: "", email: "", phone: "", company: "", website: "", title: "", notes: "" })
@@ -1730,25 +1545,6 @@ function AddPersonDrawer({
       }
     >
       <div className="space-y-3">
-        {founder && stage === "contact" && (
-          <fieldset>
-            <legend className="mb-1 block text-xs font-medium text-neutral-600">Personal or business</legend>
-            <div role="radiogroup" className="flex gap-1 rounded-lg border border-neutral-200 bg-white p-1">
-              {(["personal", "business"] as const).map((r) => (
-                <button
-                  key={r}
-                  type="button"
-                  role="radio"
-                  aria-checked={relationship === r}
-                  onClick={() => setRelationship(r)}
-                  className={`flex-1 rounded-md px-3 py-1.5 text-xs font-medium ${relationship === r ? "bg-neutral-900 text-white" : "text-neutral-600 hover:bg-neutral-100"}`}
-                >
-                  {r === "personal" ? "Personal (only you)" : "Business"}
-                </button>
-              ))}
-            </div>
-          </fieldset>
-        )}
         <label className="block">
           <span className="mb-1 block text-xs font-medium text-neutral-600">Stage</span>
           <select value={stage} onChange={(e) => setStage(e.target.value as typeof stage)} className={input}>
@@ -1778,113 +1574,5 @@ function AddPersonDrawer({
         </label>
       </div>
     </DetailDrawer>
-  )
-}
-
-// ── Google Contacts (the founder only) ──────────────────────────────────────────────────────────────────────────
-
-const CONNECT_PATH = "/api/admin/core/google-contacts/connect"
-
-function GoogleContactsBar({ status, onChange, onToast }: { status: SyncStatus; onChange: () => void; onToast: (t: Toast) => void }) {
-  const [busy, setBusy] = useState(false)
-  const call = async (url: string, init: RequestInit, done: string) => {
-    setBusy(true)
-    try {
-      await api(url, init)
-      onToast({ type: "success", message: done })
-      onChange()
-    } catch (e) {
-      onToast({ type: "error", message: (e as Error).message })
-    } finally {
-      setBusy(false)
-    }
-  }
-  /**
-   * Replace the broader grant with the read-only one: the old token is revoked with Google and dropped first, because a
-   * revoke removes everything the account granted the project, then he consents again.
-   */
-  const reconnect = async () => {
-    setBusy(true)
-    try {
-      const r = await api<{ data?: { revoked?: boolean } }>("/api/admin/core/google-contacts/disconnect", { method: "POST" })
-      if (r.data?.revoked) {
-        window.location.href = CONNECT_PATH
-        return
-      }
-      onToast({ type: "error", message: "Disconnected here, but Google did not confirm it removed the old access. Remove it at myaccount.google.com/connections, then Connect." })
-      onChange()
-    } catch (e) {
-      onToast({ type: "error", message: (e as Error).message })
-    }
-    setBusy(false)
-  }
-  const last = status.last_result
-  const line = !status.configured
-    ? "Not configured on this deployment."
-    : !status.connected
-      ? "Not connected. Connect your personal Google account to bring your contacts in."
-      : status.phase === "import"
-        ? `Importing your contacts: ${status.linked} so far.`
-        : `${status.linked} contacts synced.${status.last_run_at ? ` Last run ${when(status.last_run_at)}` : ""}${last ? `, ${last.arrivals} new in the inbox` : ""}.`
-  return (
-    <div className="mb-4 flex flex-col gap-3 rounded-xl border border-neutral-200 bg-white px-4 py-3 sm:flex-row sm:items-center">
-      <div className="flex min-w-0 flex-1 items-start gap-2">
-        <Contact className="mt-0.5 h-4 w-4 shrink-0 text-neutral-500" />
-        <div className="min-w-0">
-          <p className="text-sm font-medium text-neutral-900">Google Contacts</p>
-          <p className="text-xs text-neutral-500">
-            {line}
-            {status.connected && status.read_only && " It can read your contacts, never change them."}
-          </p>
-          {status.connected && !status.read_only && (
-            <p className="mt-0.5 text-xs text-amber-800">
-              Google still allows more than reading. Reconnect once, with your personal Gmail, to make it read only.
-            </p>
-          )}
-        </div>
-      </div>
-      {status.configured && (
-        <div className="flex flex-wrap gap-1.5">
-          {!status.connected ? (
-            <a
-              href={CONNECT_PATH}
-              className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800"
-            >
-              Connect
-            </a>
-          ) : (
-            <>
-              {!status.read_only && (
-                <button
-                  disabled={busy}
-                  onClick={() => void reconnect()}
-                  className="inline-flex items-center gap-1 rounded-md bg-neutral-900 px-2.5 py-1.5 text-xs font-medium text-white hover:bg-neutral-800 disabled:opacity-40"
-                >
-                  Reconnect read only
-                </button>
-              )}
-              <button
-                disabled={busy}
-                onClick={() => call("/api/admin/core/google-contacts/sync", { method: "POST" }, "Sync finished.")}
-                className="inline-flex items-center gap-1 rounded-md border border-neutral-200 px-2.5 py-1.5 text-xs font-medium text-neutral-700 hover:bg-neutral-50 disabled:opacity-40"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> Sync now
-              </button>
-              <button
-                disabled={busy}
-                onClick={() => {
-                  if (window.confirm("Disconnect Google Contacts? Saved people stay; nothing in Google changes.")) {
-                    void call("/api/admin/core/google-contacts/disconnect", { method: "POST" }, "Google Contacts disconnected.")
-                  }
-                }}
-                className="rounded-md px-2.5 py-1.5 text-xs font-medium text-neutral-500 hover:bg-neutral-100 disabled:opacity-40"
-              >
-                Disconnect
-              </button>
-            </>
-          )}
-        </div>
-      )}
-    </div>
   )
 }

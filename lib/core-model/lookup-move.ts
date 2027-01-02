@@ -113,17 +113,30 @@ const REASON_WORDS: Record<LookupReason, string> = {
   "not-tied": "not tied to a business",
   personal: "a personal contact",
   "phone-note": "made from a note on the phone",
-  removed: "removed",
+  removed: "taken out on request",
   marked: "marked by hand",
+}
+
+/**
+ * Reopen or end again a link a mark lists. One that is no longer stored is passed over: the contact or company at its
+ * other end was deleted for good (TSK-217, 2027-01-01), and the record itself still comes back.
+ */
+async function setListedLink(store: CoreStore, id: string, active: boolean): Promise<void> {
+  try {
+    await store.updateAffiliation(id, { active })
+  } catch (e) {
+    // gRPC NOT_FOUND (5).
+    if ((e as { code?: unknown } | null)?.code !== 5) throw e
+  }
 }
 
 /** Move a stored record into the Lookup. Returns the mark as written. */
 export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Promise<LookupMark> {
-  if (!LOOKUP_REASONS.includes(input.reason)) throw new CoreRuleError("Unknown reason for the Lookup.", 400, "bad_reason")
-  if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way into the Lookup.", 400, "bad_via")
+  if (!LOOKUP_REASONS.includes(input.reason)) throw new CoreRuleError("Unknown reason for the Removed list.", 400, "bad_reason")
+  if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way into the Removed list.", 400, "bad_via")
   if (!input.actor) throw new CoreRuleError("A move needs who made it.", 400)
   const record = await visibleRecord(store, input.kind, input.id, input.viewer)
-  if (isInLookup(record)) throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
+  if (isInLookup(record)) throw new CoreRuleError("That record is already in the Removed list.", 409, "already_in_lookup")
   const at = (input.now ?? (() => new Date().toISOString()))()
 
   const ended: LookupEndedLink[] = []
@@ -154,7 +167,7 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
       contact: contactOf(input.kind, record),
       person_id: input.kind === "person" ? record.id : undefined,
       organization_id: input.kind === "organization" ? record.id : undefined,
-      summary: "Kept as a note when this moved to the Lookup",
+      summary: "Kept as a note when this moved to the Removed list",
       body: note,
       visibility: effectiveVisibility(record),
       created_by: input.actor,
@@ -178,7 +191,7 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
   // of the CRM either way (the view filter hides links that touch a Lookup record), and a restore setting it active
   // again changes nothing.
   for (const link of ended) await store.updateAffiliation(link.id, { active: false })
-  await logEdit(store, input.kind, record, at, input.actor, `Moved to the Lookup: ${REASON_WORDS[input.reason]}`, [
+  await logEdit(store, input.kind, record, at, input.actor, `Moved to the Removed list: ${REASON_WORDS[input.reason]}`, [
     { field: "archived", before: null, after: { reason: input.reason, via: input.via, run_id: input.run_id ?? null, ...(input.assistant ? { assistant: input.assistant } : {}), ended_links: ended.length } },
   ])
   return mark
@@ -189,22 +202,22 @@ export async function moveToLookup(store: CoreStore, input: LookupMoveInput): Pr
  * cleared and the links its move ended are reopened.
  */
 export async function restoreFromLookup(store: CoreStore, input: LookupRestoreInput): Promise<LookupRecord> {
-  if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way out of the Lookup.", 400, "bad_via")
+  if (!LOOKUP_VIAS.includes(input.via)) throw new CoreRuleError("Unknown way out of the Removed list.", 400, "bad_via")
   if (!input.actor) throw new CoreRuleError("A restore needs who made it.", 400)
   const addRun = input.forAddRun ? input.run_id : undefined
   const record = await visibleRecord(store, input.kind, input.id, input.viewer)
   const inLookup = normalizeArchivedMark(record.archived)
   // This add run already brought it back, in a batch that stopped before the history entry: only that is left.
   const mark = inLookup ?? (addRun && record.restored_by_run?.run_id === addRun ? record.restored_by_run.mark : undefined)
-  if (!mark) throw new CoreRuleError("That record is not in the Lookup.", 409, "not_in_lookup")
+  if (!mark) throw new CoreRuleError("That record is not in the Removed list.", 409, "not_in_lookup")
   const at = (input.now ?? (() => new Date().toISOString()))()
   if (inLookup) {
     // While they are still out of the CRM, so no one there ever sees the details. A stop after this leaves them in the
     // Lookup, trimmed, for the next try.
-    if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at, restoring: true })
+    if (input.kind === "person") await trimContact(store, { id: record.id, actor: input.actor, at })
     // Links first, then the mark. A stop in between leaves the mark, and the list of its links, for the next try; an open
     // link to a Lookup record shows nowhere. The other way round, a stop left a link ended with nothing to say so.
-    for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: true })
+    for (const link of mark.before.ended_links) await setListedLink(store, link.id, true)
     await store.setLookupMark(input.kind, record.id, null, addRun ? { restoredByRun: addRun } : undefined)
   }
   await logEdit(
@@ -213,7 +226,7 @@ export async function restoreFromLookup(store: CoreStore, input: LookupRestoreIn
     record,
     at,
     input.actor,
-    "Restored from the Lookup",
+    "Restored from the Removed list",
     [
       {
         field: "archived",
@@ -251,16 +264,16 @@ export async function returnToLookup(store: CoreStore, input: LookupReturnInput)
   const current = normalizeArchivedMark(record.archived)
   if (!current) await store.setLookupMark(kind, record.id, mark, { unchangedSince: input.unchangedSince })
   else if (current.at !== mark.at || current.by !== mark.by || current.run_id !== mark.run_id) {
-    throw new CoreRuleError("That record is already in the Lookup.", 409, "already_in_lookup")
+    throw new CoreRuleError("That record is already in the Removed list.", 409, "already_in_lookup")
   }
-  for (const link of mark.before.ended_links) await store.updateAffiliation(link.id, { active: false })
+  for (const link of mark.before.ended_links) await setListedLink(store, link.id, false)
   await logEdit(
     store,
     kind,
     record,
     new Date().toISOString(),
     input.actor,
-    "Moved to the Lookup: the add was undone",
+    "Moved to the Removed list: the add was undone",
     [{ field: "archived", before: null, after: { reason: mark.reason, via: "cleanup", run_id: input.run_id, ended_links: mark.before.ended_links.length } }],
     `cleanup-undo_${input.run_id}_${kind}_${record.id}`,
   )

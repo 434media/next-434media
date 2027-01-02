@@ -159,22 +159,3 @@ export function brandShareMessage(s: { from: string; to: string; replyTo: string
     redactions: ["share link: its token opens the brand book and is never stored (the share keeps only its hash)"],
   }
 }
-
-/** The Lead with Ops call request sent to the partner (app/api/lead-with-ops/feedback). */
-export function callRequestRecord(m: { from: string; to: string[]; cc: string[]; replyTo: string; subject: string; text: string; html: string; messageId: string; at: string }): MessageInput {
-  return {
-    path: "call_request",
-    direction: "sent",
-    from: m.from,
-    to: m.to,
-    cc: m.cc,
-    replyTo: m.replyTo,
-    subject: m.subject,
-    text: m.text,
-    html: m.html,
-    at: m.at,
-    messageId: m.messageId,
-    source: "event",
-    createdBy: "system",
-  }
-}

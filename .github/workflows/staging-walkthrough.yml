@@ -18,7 +18,7 @@ name: staging-walkthrough
 #
 # It never sends, publishes, generates, spends or touches finance: e2e/walkthrough/support/blocklist.ts stops those
 # requests in the browser and in the API helper, and e2e/walkthrough/blocklist.test.ts (in verify) fails when a route
-# that reaches Resend, Mailchimp, Slack, Apollo, a model, Blob storage, Meta, Canva, QuickBooks or Google Contacts is
+# that reaches Resend, Mailchimp, Slack, Apollo, a model, Blob storage, Meta, Canva or QuickBooks is
 # not blocked. Nothing is uploaded: no traces, videos, screenshots or report; the sessions stay in the runner's
 # temporary folder.
 on:

@@ -185,7 +185,7 @@ test("the counts line says who is left out and why, in plain words", () => {
   const { counts } = plan({ people: [person("here", "Nia Sample", ["nia@crm-example.test"])] }, { people: [asked("ada@newfirm-example.test"), asked("nia@crm-example.test"), asked("n@x-example.test", "Nia Sample"), asked("nope")] })
   assert.equal(
     addLine(counts),
-    "People: 1 new, 0 restored from the Lookup, 1 already in the CRM, 2 left out (1 possible match: the same full name as someone in the CRM; 1 unusable address). Their companies: 1 new, 0 restored from the Lookup, 0 already there.",
+    "People: 1 new, 0 restored from the Removed list, 1 already in the CRM, 2 left out (1 possible match: the same full name as someone in the CRM; 1 unusable address). Their companies: 1 new, 0 restored from the Removed list, 0 already there.",
   )
 })
 

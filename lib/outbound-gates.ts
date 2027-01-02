@@ -153,10 +153,10 @@ export async function lookupWall(email: string, read: LookupWallReaders = liveLo
   try {
     person = await read.personByEmail(email)
   } catch (err) {
-    return { kind: "hold", code: "lookup_unreadable", why: `Lookup check failed: ${err instanceof Error ? err.message : String(err)}` }
+    return { kind: "hold", code: "lookup_unreadable", why: `Removed list check failed: ${err instanceof Error ? err.message : String(err)}` }
   }
   if (person && isInLookup(person)) {
-    return { kind: "refuse", code: "in_lookup", why: "this person is in the Lookup; restore them to the CRM before writing to them" }
+    return { kind: "refuse", code: "in_lookup", why: "this person is in the Removed list; restore them to the CRM before writing to them" }
   }
   // "Never in a sequence, broadcast or any outbound path" (lib/core-model/consent.ts canEmail): only the founder writes
   // to a personal contact, one to one, from his own mail.

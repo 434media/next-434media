@@ -33,7 +33,7 @@ const SCOPE = ["app/api", "lib/connector-434", "lib/ask"]
 /** A module whose reads return every record, whatever the caller may see. */
 const UNFILTERED_MODULE = /(?:^|\/)(?:core-model\/read|core-model\/firestore-store|firestore-people|firestore-activities|firestore-organizations)$/
 const UNFILTERED_CALL =
-  /\b(getCoreView|listPeople|getPerson|findPersonByEmail|findPersonByResourceName|listActivities|getActivity|listTriage|getTriage|listOrganizations|getOrganization|findOrganizationByDomain|findOrganizationByName)\s*\(/
+  /\b(getCoreView|listPeople|getPerson|findPersonByEmail|listActivities|getActivity|listTriage|getTriage|listOrganizations|getOrganization|findOrganizationByDomain|findOrganizationByName)\s*\(/
 const VIEWER_HELPER = /\b(getVisibleCoreView|rebuildVisibleCoreView|filterViewFor|visibleOnly|canSee)\s*\(/
 const SPECIFIER = /(?:\bfrom\s*|\bimport\s*\(\s*)["']([^"']+)["']/g
 
